@@ -115,22 +115,24 @@ def _stop_the_sequence(bypass) -> bool:
     tcpdump for up to a minute there. Dropping the reference without
     clearing it left the sequence to reach the rewrite rules afterwards.
 
-    **The teardown only when something was installed.** `stop()` takes
+    **The teardown only when something is installed.** `stop()` takes
     the bridge down to put this implant's own address back, and a Linux
-    bridge with its master down does not forward -- so on a sequence that
-    never reached `apply_rewrite_rules` it would interrupt the downstream
-    host's network for nothing, on the one path that is still working.
-    `victim_mac` cannot answer that question: it is set two steps
-    earlier, at discovery, which is this file's own comment above -- and
-    keying on it was a fix that still bounced the bridge through the
-    whole of `_discover_via_arp`. `_rewrite_attempted` is the fact.
+    bridge with its master down does not forward -- so on a sequence
+    with nothing in the tables it would interrupt the downstream host's
+    network for nothing, on the one path that is still working. Two
+    fields were tried and both were the wrong question: `victim_mac` is
+    set two steps early, at discovery, which is this file's own comment
+    above; and `_rewrite_attempted` is a *historical* fact, true after
+    the sequence has already torn itself down -- which is the state the
+    deadline finds it in every time. `_installed` is the present tense,
+    cleared by `stop()`.
 
     Never raises: both callers run on this process's own thread, and a
     teardown that cannot run must not cost the record of an irreversible
     move.
     """
     bypass._running = False
-    if not getattr(bypass, "_rewrite_attempted", False):
+    if not getattr(bypass, "_installed", False):
         return False
     try:
         bypass.stop()

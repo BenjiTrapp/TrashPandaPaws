@@ -31,8 +31,15 @@ def _make_config(**overrides):
     return cfg
 
 
-def _make_nac(config=None, **overrides):
+def _make_nac(config=None, running=True, **overrides):
     nac = NACBypass(config or _make_config(**overrides))
+    # A sequence `start()` has run, which is the only way
+    # `apply_rewrite_rules` and `configure_network` are reached in
+    # production -- and both now read this flag, because a rung-4
+    # refusal that landed while they were running was undone by the
+    # sequence carrying on. `running=False` is for the cases that are
+    # *about* a sequence nobody started.
+    nac._running = running
     return nac
 
 
@@ -576,6 +583,63 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
+    def test_stop_lets_this_implants_own_traffic_out_again(self, mock_rq,
+                                                           mock_run):
+        # `_go_silent`'s four OUTPUT DROPs are in the **filter** tables
+        # and `stop()` flushes `-t nat`, a different table -- so every
+        # caller of `stop()` that was not `apply_rewrite_rules`' own
+        # refusal left them behind: an implant whose own output was
+        # dropped on both interfaces, for good, by the teardown that was
+        # meant to put it back. The way out's rung-4 teardown is such a
+        # caller, which is how this was found.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac._go_silent()
+        nac.stop()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        for table, iface in (("arptables", "eth0"), ("arptables", "eth1"),
+                             ("iptables", "eth0"), ("iptables", "eth1")):
+            rule = "%s -%%s OUTPUT -o %s -j DROP" % (table, iface)
+            with self.subTest(drop="%s %s" % (table, iface)):
+                self.assertIn(rule % "A", ran)
+                self.assertIn(rule % "D", ran)
+        # And last of all, which is round eleven's ruling: output stays
+        # dropped while the bridge is still wearing the host's address,
+        # and the restore of this implant's own MAC is above.
+        self.assertTrue(
+            all(" -D OUTPUT " in command and command.endswith("-j DROP")
+                for command in ran[-4:]),
+            "the drops did not come off last: %r" % (ran[-4:],))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_stop_clears_the_present_tense_flag(self, mock_rq, mock_run):
+        # The teardown's gate, and why it is not `_rewrite_attempted`:
+        # that one is the historical fact the rung-4 record is keyed on
+        # and stays true after the sequence has torn itself down, so a
+        # teardown keyed on it ran a second time on empty tables -- which
+        # takes the bridge down and back up under a host that is using
+        # it.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+        self.assertTrue(nac._installed)
+
+        nac.stop()
+        self.assertFalse(nac._installed, "a second teardown would run")
+        self.assertTrue(nac._rewrite_attempted,
+                        "the historical fact was cleared with it")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
     def test_stop_clears_running_before_anything_else(self, mock_rq,
                                                       mock_run):
         # What makes `stop()` effective against a sequence mid-flight,
@@ -673,10 +737,23 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
     kernel.
     """
 
-    def driven(self, nac, ran, stop_during_capture=False):
-        """Replace only the shell, and record every command."""
+    @staticmethod
+    def ok(value):
+        return bool(value)
+
+    def driven(self, nac, ran, stop_during_capture=False, stop_on=None):
+        """Replace only the shell, and record every command.
+
+        `stop_on` is a command fragment: the caller refuses the identity
+        the moment the sequence runs it. That is how a refusal landing
+        *inside* `apply_rewrite_rules` is reproduced -- the window
+        between `_run_sequence`'s second check and the bridge taking the
+        host's address, which nothing read the flag in.
+        """
         def run_quiet(command, *_args, **_kwargs):
             ran.append(command)
+            if stop_on and stop_on in command:
+                nac._running = False
             return _completed()
 
         def run(command, *_args, **_kwargs):
@@ -775,6 +852,83 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
         self.assertFalse(nac._running,
                          "stop() left the sequence believing it may "
                          "continue")
+
+    def test_a_stop_inside_the_rewrite_rules_takes_no_identity(self):
+        # The window the two checks in `_run_sequence` do not cover, and
+        # the one a 1 Hz poller lands in: `victim_mac` is set immediately
+        # before a capture that can end inside a single poll period -- a
+        # busy segment, or a capture that fails fast, after which
+        # `discover_hosts` still returns True -- so the caller's first
+        # sight of the MAC can fall *inside* `apply_rewrite_rules`.
+        # Nothing there read the flag, so the refusal was undone by the
+        # sequence carrying on: the bridge took the unpriced host's
+        # address, nine rules went in, and `dhclient` asked for a lease
+        # as that host.
+        nac = _make_nac()
+        ran = []
+        patchers = self.driven(nac, ran, stop_on="bridge-nf-call-iptables=1")
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        nac._running = True
+        nac._run_sequence()
+
+        self.assertTrue([c for c in ran if "bridge-nf-call-iptables=1" in c],
+                        "the sequence never reached the rewrite rules, so "
+                        "this test is not about the window it is for")
+        self.assertEqual(nac.victim_mac, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual([c for c in ran if "link set dev br0 address aa:" in c],
+                         [], "the bridge took the refused host's address: %r"
+                             % (ran,))
+        self.assertEqual([c for c in ran if "snat" in c or "dnat" in c], [],
+                         "rewrite rules went in after the refusal")
+        self.assertEqual([c for c in ran if "dhclient" in c], [],
+                         "a lease was requested under the refused identity")
+        self.assertNotEqual(nac._phase, "active")
+        # And the four OUTPUT DROPs it had already installed are gone,
+        # because `stop()` ends with `_go_live` now: an implant whose own
+        # output stays dropped on both interfaces is an implant with no
+        # way out at all.
+        for table, iface in (("arptables", "eth0"), ("iptables", "eth1")):
+            rule = "%s -%%s OUTPUT -o %s -j DROP" % (table, iface)
+            self.assertIn(rule % "A", ran)
+            self.assertIn(rule % "D", ran)
+
+    def test_a_stop_before_the_address_asks_for_no_address(self):
+        # The other half of the same window: the rules are in, and
+        # `configure_network` is the other half of taking the identity --
+        # it puts the host's own address and default route on the bridge
+        # when discovery learned them, and asks DHCP for one as that host
+        # when it did not. A refusal between the two still did that.
+        #
+        # All three commands asserted, because the first form of this
+        # test asserted only `dhclient` -- and discovery here learns a
+        # victim IP *and* a gateway, which is the static branch, so the
+        # assertion was about a command this arrangement never reaches.
+        # A mutation that removed the check survived it.
+        nac = _make_nac()
+        ran = []
+        # The *last* command `apply_rewrite_rules` runs, so the refusal
+        # lands between it and `configure_network` and not inside
+        # `_go_silent` -- whose own first command is also an
+        # `arptables -A OUTPUT`.
+        patchers = self.driven(nac, ran, stop_on="--opcode reply -j mangle")
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        nac._running = True
+        nac._run_sequence()
+
+        self.assertTrue(self.ok(nac.victim_ip) and self.ok(nac.gateway_ip),
+                        "this arrangement is the static branch, and it "
+                        "needs both addresses for that to be true")
+        for fragment in ("ip addr add", "ip route add default", "dhclient"):
+            with self.subTest(command=fragment):
+                self.assertEqual(
+                    [c for c in ran if fragment in c], [],
+                    "`%s` ran as the refused host: %r" % (fragment, ran))
 
     def test_a_sequence_nobody_stopped_still_applies_its_rules(self):
         # The other half, so the guard cannot be "do nothing ever".

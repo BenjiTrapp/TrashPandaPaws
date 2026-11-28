@@ -3637,8 +3637,11 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "reaches the rewrite rules afterwards",
                    "why the deadline tears the sequence down")
         self.claim("tears down only",
-                   "nothing in the tables to undo",
-                   "that the deadline undoes only what was installed")
+                   "a sequence that refused already put itself back",
+                   "that the deadline undoes only what is installed now")
+        self.claim("a refusal is read everywhere it can still be free",
+                   "before the bridge takes the host's address",
+                   "where the sequence reads a refusal")
         self.claim("a request that could not be written is reported as the "
                    "failure it is",
                    "will never see the request",

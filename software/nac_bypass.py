@@ -70,15 +70,23 @@ class NACBypass:
         self._phase = "idle"
         # Whether this sequence ever began **installing** anything: set
         # where the first rule goes in, and never cleared, because it is
-        # a historical fact about this object and not a state. Two
-        # callers in the way out's rung 4 need it and neither can get it
-        # from `victim_mac` or from `_phase`: `victim_mac` is set two
-        # steps earlier, at discovery, and `stop()` ends at
-        # `_phase = "idle"` -- the same phase as "never got that far".
-        # A teardown on a bridge with nothing in its tables is not free:
-        # `stop()` takes the bridge down to re-address it, and a Linux
-        # bridge with its master down does not forward.
+        # a historical fact about this object and not a state. The way
+        # out's rung-4 deadline reads it to tell "the bridge was asked
+        # for the host's address and refused" from "the sequence never
+        # got that far", and neither `victim_mac` -- set two steps
+        # earlier, at discovery -- nor `_phase` can answer that:
+        # `stop()` ends at `_phase = "idle"`, the same phase as "never
+        # started".
         self._rewrite_attempted = False
+        # And whether something is installed **now**, which is the
+        # present-tense question a teardown has to ask. The two differ in
+        # exactly the state that matters: the read-back refusal and the
+        # `_running` check in `apply_rewrite_rules` both tear down and
+        # leave the historical flag true, and a teardown keyed on *that*
+        # took the bridge down, re-addressed it and brought it up with
+        # nothing in the tables -- which is the downstream host's
+        # forwarding, for three commands, for nothing.
+        self._installed = False
 
     # ── Phase 1: EAPOL forwarding ──
 
@@ -246,18 +254,20 @@ class NACBypass:
         # From here there is something in the tables, so a teardown is
         # not a no-op. Set after `_go_silent` and not before it, because
         # those four DROP rules are the first thing this sequence
-        # installs; never cleared, so a caller can still tell "the bridge
-        # was asked and refused" from "the sequence never got there"
-        # after `stop()` has run.
+        # installs. `_rewrite_attempted` is never cleared -- it answers
+        # "was the bridge ever asked" for the rung-4 deadline's record --
+        # and `_installed` is cleared by `stop()`, because it answers "is
+        # there anything to undo" for the teardown.
         #
-        # Moving this line *above* `_go_silent()` is a mutation no test
+        # Moving these lines *above* `_go_silent()` is a mutation no test
         # can kill, and it is recorded here rather than engineered away:
         # `_go_silent` goes through `_run_quiet`, which swallows
         # everything, so it cannot raise -- and nothing observes this
         # object between the two statements. The order is still the right
-        # one to write, because the claim the flag makes is "something is
+        # one to write, because the claim the flags make is "something is
         # installed".
         self._rewrite_attempted = True
+        self._installed = True
 
         # Enable bridge-nf-call-iptables so iptables SNAT works on bridged traffic.
         # Write state file so bridge_tap._sync_bridge_nf() preserves this setting.
@@ -269,6 +279,24 @@ class NACBypass:
             pass
 
         # Spoof the bridge MAC to match the victim
+        #
+        # **The last place a refusal can still be free**, and the reason
+        # this check is here as well as twice in `_run_sequence`: nothing
+        # below reads `_running`, so a caller that refused while this
+        # method was running had the identity taken anyway -- the bridge
+        # re-addressed, nine rules in, `dhclient` out under a host
+        # nothing priced. The way out's rung 4 refuses from a 1 Hz poller
+        # in two places, the restore that finds a different host on the
+        # port and the deadline, and `victim_mac` is set immediately
+        # before a capture that can end inside one poll period. So the
+        # window is the ordinary climb and not a corner.
+        if not self._running:
+            logger.info(
+                "NAC bypass was stopped before the bridge took %s, so no "
+                "address was changed and everything this sequence "
+                "installed is being torn down", self.victim_mac)
+            self.stop()
+            return False
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")
@@ -289,20 +317,20 @@ class NACBypass:
                 "rewrite rule has been applied and everything this "
                 "sequence installed is being torn down",
                 self._bridge_mac(), self.victim_mac)
-            # `stop` first and `_go_live` last, so output stays dropped
-            # for the whole teardown: `_go_silent` exists to keep traffic
-            # off the wire "while rewrite rules are being configured",
-            # and `stop` restores this implant's own MAC at the end of
-            # it. Going live first would have let traffic out under the
-            # host's address while the record says the take failed.
+            # `stop` and nothing else: it ends with `_go_live`, so output
+            # stays dropped for the whole teardown -- `_go_silent` exists
+            # to keep traffic off the wire "while rewrite rules are being
+            # configured", and `stop` restores this implant's own MAC
+            # before letting anything out again. Going live first would
+            # have let traffic leave under the host's address while the
+            # record says the take failed.
             #
-            # And `_go_live` at all, because `stop` flushes `-t nat` and
-            # those four DROP rules are in the **filter** tables: without
-            # this they were left behind, and the way out's restore
-            # re-runs this sequence at every boot, so four more were
-            # appended each time and nothing ever removed them.
+            # The `_go_live` used to be here, beside this call, which
+            # left the four filter-table DROP rules behind for every
+            # *other* caller of `stop()` -- including the way out's
+            # rung-4 teardown, where it meant an implant whose own OUTPUT
+            # was dropped on both interfaces for good.
             self.stop()
-            self._go_live()
             return False
         self._phase = "active"
         logger.info("Bridge MAC spoofed to %s", self.victim_mac)
@@ -427,6 +455,19 @@ class NACBypass:
 
             if not self.apply_rewrite_rules():
                 return
+            # One more read, because `configure_network` is the other
+            # half of taking the identity: it puts the host's own address
+            # and default route on the bridge when discovery learned
+            # them, and asks DHCP for one as that host when it did not.
+            # A refusal that landed between these two calls was a refusal
+            # that still did that.
+            if not self._running:
+                logger.info(
+                    "NAC bypass was stopped once the rewrite rules were in, "
+                    "so no address was requested as %s and everything is "
+                    "being torn down", self.victim_mac)
+                self.stop()
+                return
             self.configure_network()
 
             from software.notifications import get_notifier
@@ -479,6 +520,19 @@ class NACBypass:
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
         self.enable_eapol_forwarding()
+
+        # **And let this implant's own traffic out again, last of all.**
+        # `_go_silent`'s four OUTPUT DROPs are in the *filter* tables,
+        # which nothing above flushes -- `-t nat` is a different table --
+        # so every caller of `stop()` that was not `apply_rewrite_rules`
+        # left them behind: an implant whose own output was dropped on
+        # both interfaces, for good, by the teardown that was meant to
+        # put it back. Last rather than first because `_go_silent` exists
+        # to keep traffic off the wire while the bridge is wearing the
+        # host's address, and the restore of this implant's own MAC is
+        # three lines above.
+        self._go_live()
+        self._installed = False
 
         self._phase = "idle"
         logger.info("NAC bypass rules cleared, original MAC restored, bridge transparent")

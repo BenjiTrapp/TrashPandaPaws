@@ -935,6 +935,9 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
         # declines. The three that are not zero are the three with a
         # failing seam behind them.
         asserted = {verb: 0 for verb in module.EGRESS_VERBS}
+        # Which stand-ins fired at all, over the whole sweep: the thing
+        # the floor below is really for.
+        fired = []
         for shape, given in shapes.items():
             extra = dict(given)
             latched = extra.pop("latched", False)
@@ -992,7 +995,7 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             acted = []
                             beacon._radio_run = (
                                 lambda argv, timeout=30:
-                                (acted.append(argv[0]),
+                                (acted.append("radio_run " + argv[0]),
                                  (1, "%s failed" % argv[0]))[1])
                             beacon._proxy.discover_all = (
                                 lambda: (acted.append("discover_all"),
@@ -1027,6 +1030,13 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # The real verb, and nothing else in this
                             # cycle.
                             answer = beacon._exec_egress(task)
+                            # Per cell for the assertion, and collected
+                            # for the sweep: the second is how "every
+                            # stand-in fired at least once" is checked
+                            # after the loop, which is what keeps a seam
+                            # that silently stopped being reached from
+                            # emptying this property.
+                            fired.extend(acted)
                             if not answer.startswith("[error]"):
                                 continue
                             # An error **after** the verb acted is an
@@ -1042,14 +1052,28 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                                 "spend an attempt of the budget to find out"
                                 % (task, answer.split(".")[0][:90]))
 
-        for verb, floor in (("portal", 40), ("radio", 24), ("identity", 80)):
-            self.assertGreaterEqual(
-                asserted[verb], floor,
-                "only %d cells of `egress %s` reached the assertion, where "
-                "%d did when this floor was measured -- a stand-in that "
-                "succeeds instead of failing makes this property vacuous "
-                "and says nothing about it: %r"
-                % (asserted[verb], verb, floor, asserted))
+        # The tripwire for vacuity, and **not** a measured cardinality:
+        # a floor equal to today's count fires on any change that lowers
+        # one -- including a new decline, which is the improvement this
+        # whole property exists to encourage -- and blames the stand-ins
+        # while doing it. What it has to protect is that each verb with a
+        # failing seam behind it is asserted about at all, and that every
+        # stand-in fired.
+        for verb in ("portal", "radio", "identity"):
+            self.assertTrue(
+                asserted[verb],
+                "no cell of `egress %s` reached the assertion, so this "
+                "property says nothing about it: a stand-in that succeeds "
+                "instead of failing empties this test. Counts: %r"
+                % (verb, asserted))
+        for seam in ("radio_run", "discover_all", "post_raw", "write",
+                     "gsocket_spawn"):
+            self.assertTrue(
+                any(entry.split()[0] == seam for entry in fired),
+                "the %r stand-in never fired, so the seam it stands for is "
+                "not being exercised -- and an `[error]` from behind it "
+                "would read here as a refusal that cost nothing: %r"
+                % (seam, sorted(set(fired))))
 
     def test_a_proxy_argument_is_not_declined_against_an_empty_list(self):
         # The limit of the check above, and it has to be a limit: with no

@@ -358,13 +358,15 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._phase = "idle"
                 self._running = False
                 self.victim_mac = None
-                # The real class's historical fact: whether the sequence
-                # ever began installing anything. It is modelled here
-                # because rung 4's two teardown callers key on it, and a
-                # fake that lacked it made both of them unconditional in
-                # every test -- which is how a bridge bounce on a bridge
-                # with nothing in its tables survived two rounds.
+                # The real class's two flags: `_rewrite_attempted` is
+                # the historical fact the deadline's record is keyed on,
+                # and `_installed` is the present tense the teardown is
+                # keyed on. Both are modelled because a fake that lacked
+                # them made every teardown unconditional in every test --
+                # which is how a bridge bounce on a bridge with nothing
+                # in its tables survived three rounds.
                 self._rewrite_attempted = False
+                self._installed = False
                 log.append(config)
                 case.last = self
 
@@ -389,6 +391,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 """
                 self.discover()
                 self._rewrite_attempted = True
+                self._installed = True
                 self.stop()
 
             def become_active(self):
@@ -400,17 +403,20 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 # the fact needed is about the kernel.
                 if self._running:
                     self._rewrite_attempted = True
+                    self._installed = True
                     self._phase = "active"
 
             def become_active_as(self, mac):
                 """A different host on the port: a swapped laptop."""
                 self.victim_mac = mac
                 self._rewrite_attempted = True
+                self._installed = True
                 self._phase = "active"
 
             def stop(self):
                 log.append("stop")
                 self._running = False
+                self._installed = False
                 self._phase = "idle"
 
         return FakeBypass
@@ -690,14 +696,24 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         from software import nac_bypass as nac_mod
         self.beacon()._exec_egress("identity")
 
-        with mock.patch.object(nac_mod, "NACBypass", self.fake([])):
+        log = []
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
             poller = main_mod.way_out_identity_poller(self.config())
             self.assertIsNone(poller())
             self.last.refuse_the_address()  # discovered, the rules went
-            later = time.time() + 1e6       # in, the bridge kept its own
+            del log[:]                      # in, the bridge kept its own
+            later = time.time() + 1e6
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
 
+        # **And no second teardown.** The refused path tears itself down
+        # -- `apply_rewrite_rules` calls `stop()` -- so the deadline
+        # arrives at a sequence with nothing in the tables. A teardown
+        # keyed on `_rewrite_attempted`, which is still true there, took
+        # the bridge down, re-addressed it and brought it up: the
+        # downstream host's forwarding, for three commands, for nothing.
+        self.assertNotIn("stop", log,
+                         "the deadline tore down a second time: %r" % (log,))
         self.assertEqual(self.last._phase, "idle",
                          "this case is only the one it is for while the "
                          "refused path ends where `stop()` leaves it")
