@@ -695,6 +695,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         from software import main as main_mod
         from software import nac_bypass as nac_mod
         self.beacon()._exec_egress("identity")
+        logged = self.main_log()
 
         log = []
         with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
@@ -714,6 +715,15 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         # downstream host's forwarding, for three commands, for nothing.
         self.assertNotIn("stop", log,
                          "the deadline tore down a second time: %r" % (log,))
+        # And the line says which of the three states this was: "had
+        # installed nothing to tear down" denied the record written
+        # beside it, because being asked for the address means
+        # `_go_silent` ran.
+        self.assertTrue(
+            any("already torn itself down" in message
+                for message in logged.warnings),
+            "the line does not say the sequence had torn itself down: %r"
+            % (logged.warnings,))
         self.assertEqual(self.last._phase, "idle",
                          "this case is only the one it is for while the "
                          "refused path ends where `stop()` leaves it")

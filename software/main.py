@@ -338,12 +338,22 @@ def way_out_identity_poller(config):
         # this effective, and they are why clearing the flag is the half
         # that matters.
         stopped = _stop_the_sequence(bypass)
+        # Three states and three clauses, because the second and third
+        # read the same from `stopped` alone: a sequence that refused
+        # *had* installed four DROP rules and has already put them back,
+        # so "had installed nothing to tear down" denied the record
+        # written beside it -- being asked for the address means
+        # `_go_silent` ran.
+        if stopped:
+            did = "has been torn down"
+        elif getattr(bypass, "_rewrite_attempted", False):
+            did = "was stopped, and had already torn itself down"
+        else:
+            did = "was stopped, and had installed nothing to tear down"
         logger.error(
             "nac_bypass did not take the host's identity within %d s (phase "
             "%r): %s. The sequence %s, so it cannot take the identity after "
-            "this line.", _SEQUENCE_DEADLINE, phase, why,
-            "has been torn down" if stopped else
-            "was stopped, and had installed nothing to tear down")
+            "this line.", _SEQUENCE_DEADLINE, phase, why, did)
         if not attempt["restoring"]:
             # Recorded as the failure it is, so the rung is spent and the
             # restore path is **not** armed: re-running this at every boot

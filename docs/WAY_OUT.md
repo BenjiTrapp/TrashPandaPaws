@@ -238,6 +238,18 @@ the state directory and `software/main.py` polls it.
   never see the request, so the verb answers with that and the trail
   records it — the rung is still spent for this beacon's life, because
   this process is then the only thing that knows it tried.
+- **The teardown gives back the address as well as the MAC.** Taking the
+  identity is two moves: the bridge wears the host's MAC, and then the
+  host's own IP and default route go on it — or a DHCP lease is taken as
+  that host when discovery learned no addresses. A teardown that undid
+  only the first left this implant answering ARP for an authenticated
+  workstation's address under a second MAC, which is this page's own
+  definition of a NAC violation; `ip link set <bridge> down` does not
+  drop an IPv4 address. So the teardown deletes exactly what it added,
+  releases the lease it took, and does **not** flush the bridge — a
+  flush takes an operator's own address with it. **What it cannot put
+  back** is `/etc/resolv.conf` on the DHCP arm: `dhclient`'s default
+  script rewrites it, and nothing here snapshots it first.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 

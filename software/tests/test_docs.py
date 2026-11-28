@@ -3642,6 +3642,14 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("a refusal is read everywhere it can still be free",
                    "before the bridge takes the host's address",
                    "where the sequence reads a refusal")
+        self.claim("the teardown gives back the address as well as the mac",
+                   "taking the identity is two moves",
+                   "that the teardown undoes both halves")
+        self.claim("what it cannot put back", "/etc/resolv.conf",
+                   "the one residue the teardown leaves")
+        self.denies("so the teardown deletes exactly what it added",
+                    "flush the bridge, which",
+                    "that the teardown does not flush")
         self.claim("a request that could not be written is reported as the "
                    "failure it is",
                    "will never see the request",
