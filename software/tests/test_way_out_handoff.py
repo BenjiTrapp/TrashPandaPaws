@@ -518,6 +518,52 @@ class TestWhoDecides(WayOutCase):
                              recommendation=bad)
                 self.assertEqual(beacon._egress_decide(), "rediscover")
 
+    def test_an_argument_that_is_not_a_string_is_dropped(self):
+        # The field is the other process's JSON and `_egress_task` calls
+        # `.strip()` on it, outside the `try` that `_egress_act` wraps
+        # `_exec_egress` in -- so a truthy non-string raised
+        # `AttributeError` out of `_beacon_loop`, a bare thread target
+        # with no guard of its own, and cost the implant its loop on the
+        # one cycle this feature exists for. Checked here beside `verb`,
+        # which is where this document's fields are checked.
+        for bad in (5, True, ["GuestWifi"], {"ssid": "GuestWifi"}, 1.5):
+            with self.subTest(argument=bad):
+                beacon = self.beacon(policy=self.POLICY)
+                asked = []
+                beacon._exec_egress = \
+                    lambda task: asked.append(task) or "recorded"
+                beacon._stuck_cycles = 24 * 12
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": "radio",
+                                             "chose": "model",
+                                             "argument": bad})
+
+                self.assertTrue(beacon._egress_act())
+                self.assertEqual(asked, ["radio"],
+                                 "the argument was taken as given")
+                self.assertTrue(
+                    any("not a string" in message
+                        for message in self.logged.warnings),
+                    "nothing said the argument was dropped: %r"
+                    % (self.logged.warnings,))
+
+    def test_a_loop_cycle_survives_an_argument_of_the_wrong_type(self):
+        # The stake, measured where it falls: `_beacon_loop` is the thread
+        # target and nothing above it catches anything, so this is about
+        # the access and not about one attempt.
+        beacon = self.beacon(policy=self.POLICY)
+        beacon._stuck_cycles = 24 * 12
+        self.publish(evidence=beacon._egress_state(),
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "argument": 5})
+        beacon._exec_egress = lambda task: "recorded"
+
+        try:
+            beacon._egress_act()
+        except Exception as exc:
+            self.fail("`_egress_act` raised %s: %s -- the beacon thread "
+                      "would have ended here" % (type(exc).__name__, exc))
+
     def test_an_estimate_is_dropped_when_this_builds_model_is_off(self):
         # The hole a review found in round seven's own fix.
         # `_way_out_keeps_a_ladder` refuses a configuration where a loud

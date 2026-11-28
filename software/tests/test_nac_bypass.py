@@ -519,6 +519,53 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
+    def test_stop_bounces_the_bridge_even_with_no_host_discovered(
+            self, mock_rq, mock_run):
+        # Not a defect of `stop()` -- it is the teardown and the bridge
+        # has to go down to be re-addressed -- but the fact the way out's
+        # rung-4 deadline branches on, recorded here because it is a fact
+        # about *this* class and `main.py`'s test uses a fake. The
+        # implant's own address is read at the top of `discover_hosts`,
+        # before the capture that may find nothing, so `implant_mac` is
+        # set on a sequence that never got a victim and this bounce
+        # happens on a bridge with nothing installed on it. A Linux
+        # bridge with its master down does not forward, so that is the
+        # downstream host's network for the length of three commands.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"      # discovery got this far
+        nac.victim_mac = None                       # and no further
+        nac.stop()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("ip link set br0 down", ran)
+        self.assertIn("ip link set dev br0 address 00:11:22:33:44:55", ran)
+        self.assertIn("ip link set br0 up", ran)
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_stop_clears_running_before_anything_else(self, mock_rq,
+                                                      mock_run):
+        # What makes `stop()` effective against a sequence mid-flight,
+        # and what the way out's deadline relies on when it clears the
+        # flag without calling the teardown: `_run_sequence` reads
+        # `_running` twice and the second read is after discovery.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac._running = True
+        seen = []
+        mock_rq.side_effect = lambda *a, **k: seen.append(nac._running)
+        nac.stop()
+
+        self.assertFalse(nac._running)
+        self.assertTrue(seen and not any(seen),
+                        "`_running` was still true while the teardown ran: "
+                        "%r" % (seen,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
     def test_stop_restores_original_mac(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()

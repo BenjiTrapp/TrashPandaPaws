@@ -120,6 +120,29 @@ class TestTheCredentialVerb(RungCase):
         self.assertIn("[error]", answer)
         self.assertIsNone(beacon._proxy_session)
 
+    def test_an_entry_with_no_kind_is_not_usable_either(self):
+        # Because the verb *reads* `kind`, in the sentence it answers with
+        # once the proxy and the `Proxy-Authorization` header are already
+        # installed. It was not required, so such an entry was borrowed in
+        # full and then the verb raised `KeyError` -- which the decider
+        # reports as an attempt that failed, while this implant is in fact
+        # posting through a stranger's proxy under a stranger's password.
+        # The owner of "usable" owns the whole shape the verb consumes.
+        beacon = self.beacon(borrow={"credentials": [
+            {"user": "corp\\alice", "secret": "s3cret",
+             "where": "10.0.0.1:3128"}]})
+        answer = beacon._exec_egress("credential")
+
+        self.assertIn("[error]", answer)
+        self.assertIsNone(beacon._proxy_session,
+                          "the credential was borrowed and then the verb "
+                          "failed on its own answer")
+        self.assertEqual(beacon._egress_nothing_to_work_on("credential"),
+                         "none of the credentials the scout captured "
+                         "carries a password",
+                         "the decline and the verb disagree about what is "
+                         "usable")
+
     def test_it_makes_the_credential_the_proxy_this_implant_posts_through(self):
         beacon = self.beacon(borrow={"credentials": [A_CREDENTIAL]})
         answer = beacon._exec_egress("credential")

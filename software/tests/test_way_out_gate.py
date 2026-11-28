@@ -114,6 +114,29 @@ class TestTheCopyIsHeldAgainstSafetysTable(unittest.TestCase):
                          safety.TIER_HARD)
 
 
+class _StubSession(object):
+    """A session that answers a request without making one.
+
+    The portal rung's single `post_raw` and the credential rung's two
+    writes, and nothing else: the invariant sweep below needs those verbs
+    to be able to *act* so that its claim about the budget is not vacuous,
+    and a sweep that posted to a portal would be a sweep that needs a
+    network.
+    """
+
+    def __init__(self, acted=None):
+        self.proxies = {}
+        self.headers = {}
+        self._acted = acted if acted is not None else []
+
+    def post_raw(self, _url, _body, _headers, timeout=None):
+        self._acted.append("post_raw")
+
+        class _Response(object):
+            status_code = 200
+        return _Response()
+
+
 class GateCase(_decider.DeciderCase):
     """A beacon whose stuck window is as long as a test needs."""
 
@@ -825,14 +848,34 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                 lambda beacon: handoff.write_borrow(
                     beacon._way_out_state_dir,
                     {"credentials": [], "portal": {"url": "ftp://x/"}}),
+            "everything the rungs want, published":
+                lambda beacon: (
+                    handoff.write_document(beacon._way_out_state_dir, {
+                        "version": handoff.DOCUMENT_VERSION,
+                        "published": time.time(),
+                        "evidence": beacon._egress_state(),
+                        "tap": {"flags": [], "ssids": [
+                            {"ssid": "GuestWifi", "open": True}]},
+                        "identity_pre_spent": False,
+                        "recommendation": None}),
+                    handoff.write_borrow(
+                        beacon._way_out_state_dir,
+                        {"credentials": [{"kind": "proxy-basic",
+                                          "user": "corp\\alice",
+                                          "secret": "s3cret",
+                                          "where": "10.0.0.1:3128"}],
+                         "portal": {"url": "http://portal.lan/login",
+                                    "body": "a=1"}})),
         }
-        # Every situation above is one where the rungs have **nothing**,
-        # which is what makes "any `[error]` is a refusal" sound here: a
-        # verb that declines never acts, so no error can be the report of
-        # a real attempt. The opposite case -- a published document that
-        # does offer something, where a named argument may still be
-        # absent from it -- cannot be run this way, because the verb then
-        # reaches real hardware and a real portal. It is the next test.
+        # The last situation is here because a review counted the cells:
+        # with only the scarce ones, `credential`, `portal` and `radio`
+        # declined in **every** cell of their 200 and the assertion below
+        # was never reached for them -- a property vacuous for three of
+        # its seven verbs. It needs the three seams those verbs act
+        # through to be stood in for, which is the one place this test
+        # takes anything on trust, and it is the right trade: the claim
+        # is about the *accounting*, and a cell that cannot run a task
+        # tests no accounting at all.
         # What a *model* can put in an argument, which is where this half
         # of the property comes from: a 0.5 b model names what it read in
         # its prompt, and this design's own measurements record it naming
@@ -865,6 +908,35 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # without a discovery running.
                             beacon._proxy._discovered = [
                                 dict(candidate) for candidate in candidates]
+                            # The seams the verbs act through, stood in
+                            # for and **recorded**. Recorded is the point:
+                            # it is what tells a refusal that cost nothing
+                            # from an error that is the report of an
+                            # attempt that really ran, so this property
+                            # needs no allow-list at all -- the previous
+                            # one named `proxy` on a reason that was
+                            # false. Stood in for because the claim is
+                            # about the accounting: `_radio_run` is "the
+                            # seam the radio rung is tested through" by
+                            # its own docstring, `post_raw` is the
+                            # portal's one request, and `discover_all` is
+                            # a *real* discovery -- DNS lookups for
+                            # `wpad` included -- which 150 of these cells
+                            # were running in a test whose own comment
+                            # says it may not touch the network.
+                            acted = []
+                            beacon._radio_run = (
+                                lambda argv, timeout=30:
+                                (acted.append(argv[0]), (0, ""))[1])
+                            beacon._proxy.discover_all = (
+                                lambda: (acted.append("discover_all"),
+                                         list(beacon._proxy.proxies))[1])
+                            beacon._bound_session = (
+                                lambda: _StubSession(acted))
+                            start = beacon._gsocket_start
+                            beacon._gsocket_start = (
+                                lambda: (acted.append("gsocket_start"),
+                                         start())[1])
                             if latched:
                                 beacon._gsocket_problem = \
                                     "the configured binary_path is not there"
@@ -877,11 +949,18 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # The real verb, and nothing else in this
                             # cycle.
                             answer = beacon._exec_egress(task)
-                            self.assertFalse(
-                                answer.startswith("[error]"),
-                                "`egress %s` refuses (%s) and the decider "
-                                "would spend an attempt of the budget to "
-                                "find out"
+                            if not answer.startswith("[error]"):
+                                continue
+                            # An error **after** the verb acted is an
+                            # attempt that failed, and attempts are what
+                            # the budget is for. An error with nothing
+                            # recorded is a refusal the decline should
+                            # have spared the budget.
+                            self.assertTrue(
+                                acted,
+                                "`egress %s` refuses (%s) without having "
+                                "done anything, and the decider would "
+                                "spend an attempt of the budget to find out"
                                 % (task, answer.split(".")[0][:90]))
 
     def test_a_proxy_argument_is_not_declined_against_an_empty_list(self):
@@ -935,15 +1014,39 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
             {"url": "http://10.0.0.9/wpad.dat", "source": "wpad",
              "is_pac": True}]
 
-        # What each verb's own selector would accept, by the rule each
-        # verb documents: an SSID the scout saw open; a usable credential
-        # by account or by its number; a discovered proxy by URL or by its
-        # number, and a PAC entry is not selectable at all.
+        # What each verb's own selector would accept, **asked of the
+        # owners** and not listed: a hand-written set here would be a
+        # second copy of the selection rule, which is the thing this
+        # branch keeps finding drifted. A review pointed at the literal
+        # that stood here and called it round twelve's own lesson one
+        # level down.
+        document = beacon._way_out_document()
+        borrow, _refusal = beacon._egress_borrow("anything")
+        usable = beacon._borrowable_credentials(borrow)
+        selectable = [candidate for candidate in beacon._proxy.proxies
+                      if not candidate.get("is_pac")]
         offered = {
-            "radio": {"GuestWifi"},
-            "credential": {"corp\\alice", "1"},
-            "proxy": {"http://10.0.0.1:3128", "1"},
+            # An SSID the scout saw open.
+            "radio": set(beacon._radio_open_ssids(document)),
+            # A usable credential by its account or by its number in that
+            # list, which is what `_egress_credential_named` selects on.
+            "credential": {entry["user"] for entry in usable}
+                          | {str(number)
+                             for number in range(1, len(usable) + 1)},
+            # A discovered proxy by URL or by its number in the *whole*
+            # discovered list -- and never a PAC entry, which the verb
+            # refuses and `_egress_proxy_target` skips.
+            "proxy": {candidate["url"] for candidate in selectable}
+                     | {str(number + 1) for number, candidate
+                        in enumerate(beacon._proxy.proxies)
+                        if not candidate.get("is_pac")},
         }
+        # And the owners have to have answered with something, or every
+        # cell below would be a decline and the test would pass on an
+        # empty set.
+        for verb, available in offered.items():
+            self.assertTrue(available, "nothing is on offer for `egress "
+                                       "%s`, so this measures nothing" % verb)
         arguments = ("GuestWifi", "CorpSecure", "corp\\alice", "nobody", "1",
                      "2", "9", "http://10.0.0.1:3128",
                      "http://10.0.0.9/wpad.dat", "http://nowhere:8080")

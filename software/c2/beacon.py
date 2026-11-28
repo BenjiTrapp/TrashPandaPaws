@@ -10492,13 +10492,23 @@ class Beacon:
         `_exec_egress` in -- and `_beacon_loop` is a bare thread target,
         so a `credentials` that is a scalar would have cost the implant
         its loop rather than one attempt.
+
+        **`kind` is required because the verb reads it**, in the sentence
+        it answers with once the proxy and the header are installed. It
+        was not, so an entry with a password and no `kind` was borrowed
+        -- session proxied, `Proxy-Authorization` set -- and *then* the
+        verb raised `KeyError`, which the decider reports as a failed
+        attempt. The owner of "usable" owns the whole shape the verb
+        consumes, or the two disagree about a credential belonging to a
+        third party.
         """
         entries = borrow.get("credentials")
         if not isinstance(entries, list):
             return []
         return [entry for entry in entries
                 if isinstance(entry, dict) and entry.get("secret")
-                and entry.get("user") and entry.get("where")]
+                and entry.get("user") and entry.get("where")
+                and entry.get("kind")]
 
     @staticmethod
     def _replayable_portal(borrow: dict) -> Optional[dict]:
@@ -11175,6 +11185,22 @@ class Beacon:
                 "main.py will not see the request at all",
                 self._way_out_path(_WAY_OUT_IDENTITY_NAME))
             self._way_out_identity_spent = True
+            # **And it is reported as the failure it is.** This fell
+            # through to the success sentence below, so the attempt's log
+            # line and the trail -- the one artefact meant to outlive the
+            # window -- both said the implant had asked its main process
+            # to take the host's identity, about the one irreversible
+            # rung, while nothing had been asked. Whoever recovered the
+            # device would have gone looking at `main.py`, `nac_bypass`
+            # and the switch for a request that was never there, when the
+            # cause is the state directory.
+            return ("[error] Rung 4 was not requested: %s could not be "
+                    "written, so main.py will never see the request. "
+                    "Nothing was asked and no identity was taken -- but "
+                    "the rung is spent until this beacon restarts, "
+                    "because this process is now the only thing that "
+                    "knows it tried.%s"
+                    % (self._way_out_path(_WAY_OUT_IDENTITY_NAME), rolled))
         return ("Identity requested: the implant has asked its own main "
                 "process to start nac_bypass, which forwards EAPOL and then "
                 "originates this implant's traffic as the downstream host. "
@@ -11564,6 +11590,28 @@ class Beacon:
                 "for other evidence than this cycle's, so the policy decides "
                 "instead", verb)
             return None
+        argument = advice.get("argument")
+        if argument is not None and not isinstance(argument, str):
+            # Checked **here**, beside `verb`, because this is where the
+            # other process's JSON enters: `_egress_task` calls `.strip()`
+            # on it and runs outside the `try` that `_egress_act` wraps
+            # `_exec_egress` in, so a truthy non-string raised
+            # `AttributeError` out of `_beacon_loop` -- a bare thread
+            # target with no guard -- and cost the implant its loop on the
+            # one cycle this whole feature exists for. The in-tree scout
+            # coerces this field, so it takes a document from a
+            # differently-built unit or a hand-written one; which is the
+            # same reachability `tap` and `credentials` were shape-checked
+            # for, and those two answer with a decline where this one
+            # raised.
+            advice = dict(advice)
+            advice.pop("argument")
+            logger.warning(
+                "way out: the scout's recommendation (`egress %s`) carries "
+                "an argument of %r, which is not a string, so the verb will "
+                "run with none. A document this beacon can read and only "
+                "half trust is a document from another build or another "
+                "hand", verb, argument)
         if advice.get("p_success") is not None and not (
                 (self._way_out.get("model") or {}).get("enabled") is True):
             advice = dict(advice)

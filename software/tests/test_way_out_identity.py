@@ -160,9 +160,19 @@ class TestTheVerb(IdentityCase):
         os.mkdir(handoff.identity_path(self.state))
         beacon = self.beacon()
 
-        self.assertNotIn("[error]", beacon._exec_egress("identity"))
+        # **And reported as the failure it is.** This answered with the
+        # success sentence, so the attempt's log line and the trail --
+        # the one artefact meant to outlive the window -- both said the
+        # implant had asked its main process to take the host's identity,
+        # about the one irreversible rung, while nothing had been asked.
+        answer = beacon._exec_egress("identity")
+        self.assertIn("[error]", answer)
+        self.assertIn("could not be written", answer)
+        self.assertIn("Nothing was asked", answer)
         self.assertIsNone(self.request(), "the write was supposed to fail")
 
+        # Spent all the same, and the second refusal is the latch's and
+        # not the file's.
         answer = beacon._exec_egress("identity")
         self.assertIn("[error]", answer)
         self.assertIn("once", answer)
@@ -515,9 +525,20 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         # to miss the deadline reaches the rewrite rules afterwards -- so
         # abandoning it took the identity with the record saying it had
         # not been taken, the one-shot spent and the restore disarmed.
-        self.assertIn("stop", started)
-        self.assertEqual(self.last._phase, "idle")
+        #
+        # Through `_running` and **not** through `stop()` on this path:
+        # with no `victim_mac` the sequence never reached
+        # `apply_rewrite_rules`, where everything it installs goes in, and
+        # `stop()` takes the bridge down and up -- which would interrupt
+        # the downstream host's network on a path whose own line calls the
+        # bridge still transparent. `_run_sequence`'s `_running` checks
+        # are what stop it, and they are the half that matters.
         self.assertFalse(self.last._running)
+        self.assertNotIn("stop", started,
+                         "the teardown ran on a bridge that had nothing "
+                         "installed on it")
+        self.assertEqual(self.last._phase, "discovery",
+                         "something re-addressed the bridge")
         # And the line still names the phase the sequence was **in**, not
         # the one `stop()` leaves behind: the phase is read before the
         # teardown, because "phase 'idle'" would tell whoever recovers

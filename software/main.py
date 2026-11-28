@@ -291,24 +291,38 @@ def way_out_identity_poller(config):
         # would then be taken with the record saying it was not, the
         # one-shot spent, the restore path disarmed, and the component
         # never appended -- so nothing puts the address back at shutdown
-        # either. `_run_sequence`'s own `_running` check is what makes
-        # this effective, and `stop()` restores this implant's MAC.
+        # either. `_run_sequence`'s own `_running` checks are what make
+        # this effective, and they are why clearing the flag is the half
+        # that matters.
+        #
+        # **And only the teardown the sequence has earned.** `stop()`
+        # takes the bridge down, re-addresses it and brings it up, which
+        # on a path whose own line says the bridge is still transparent
+        # would interrupt the downstream host's network for nothing: with
+        # no `victim_mac` the sequence never reached
+        # `apply_rewrite_rules`, so there is nothing installed to undo --
+        # `_go_silent`'s DROP rules go in there, not before -- and
+        # `stop()`'s `if self.implant_mac:` is true all the same, because
+        # that address is read at the top of discovery.
         stopped = False
-        try:
-            bypass.stop()
-            stopped = True
-        except Exception as exc:                    # pragma: no cover
-            # Never raised at an operator: this poller runs on main.py's
-            # own thread and a teardown that cannot run must not cost the
-            # record below, which is the one durable statement about an
-            # irreversible move.
-            logger.error("nac_bypass could not be stopped after the "
-                         "deadline: %s", exc)
+        bypass._running = False
+        if getattr(bypass, "victim_mac", None):
+            try:
+                bypass.stop()
+                stopped = True
+            except Exception as exc:                # pragma: no cover
+                # Never raised at an operator: this poller runs on
+                # main.py's own thread and a teardown that cannot run
+                # must not cost the record below, which is the one
+                # durable statement about an irreversible move.
+                logger.error("nac_bypass could not be stopped after the "
+                             "deadline: %s", exc)
         logger.error(
             "nac_bypass did not take the host's identity within %d s (phase "
             "%r): %s. The sequence %s, so it cannot take the identity after "
             "this line.", _SEQUENCE_DEADLINE, phase, why,
-            "has been stopped" if stopped else "could not be stopped")
+            "has been torn down" if stopped else
+            "was stopped, and had installed nothing to tear down")
         if not attempt["restoring"]:
             # Recorded as the failure it is, so the rung is spent and the
             # restore path is **not** armed: re-running this at every boot

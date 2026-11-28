@@ -225,8 +225,15 @@ the state directory and `software/main.py` polls it.
   device slow enough to miss the deadline reaches the rewrite rules
   afterwards — which would take the identity while the one durable record
   of that irreversible move says it was not taken, with the one-shot spent
-  and the restore disarmed. So the deadline tears the sequence down and
-  puts this implant's own address back.
+  and the restore disarmed. So the deadline stops it, and tears down only
+  what it had installed: with no host discovered there is nothing in the
+  tables to undo, and the bridge is left alone rather than taken down and
+  re-addressed under a host that is still using it.
+- **A request that could not be written is reported as the failure it
+  is.** A read-only `/opt` or a full disk means `software/main.py` will
+  never see the request, so the verb answers with that and the trail
+  records it — the rung is still spent for this beacon's life, because
+  this process is then the only thing that knows it tried.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 

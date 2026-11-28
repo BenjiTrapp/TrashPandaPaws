@@ -3636,6 +3636,13 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("is stopped, not left running",
                    "reaches the rewrite rules afterwards",
                    "why the deadline tears the sequence down")
+        self.claim("tears down only",
+                   "nothing in the tables to undo",
+                   "that the deadline undoes only what was installed")
+        self.claim("a request that could not be written is reported as the "
+                   "failure it is",
+                   "will never see the request",
+                   "what an unwritable rung-4 request answers with")
         self.claim("does **not** narrow", "who may send that mac",
                    "the limit of the sender anchor")
         self.claim("every http session the beacon builds",
