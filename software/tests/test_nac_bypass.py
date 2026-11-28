@@ -519,6 +519,37 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
+    def test_nothing_is_installed_until_the_rewrite_rules_are_attempted(
+            self, mock_rq, mock_run):
+        # The fact rung 4's two teardown callers key on, pinned where the
+        # real class is: `victim_mac` cannot answer "is there anything in
+        # the tables", because it is set at the top of discovery and
+        # `_discover_via_arp` then runs for up to a minute. Keying a
+        # teardown on it bounced the bridge through that whole window.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        self.assertFalse(nac._rewrite_attempted, "a fresh sequence")
+
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        self.assertFalse(nac._rewrite_attempted,
+                         "knowing the host's address is not installing "
+                         "anything")
+
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+        self.assertTrue(nac._rewrite_attempted)
+
+        # And it survives the teardown, because it is a historical fact:
+        # the refused path calls `stop()` itself, and a caller afterwards
+        # still has to tell "the bridge refused" from "we never asked".
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac.stop()
+        self.assertTrue(nac._rewrite_attempted)
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
     def test_stop_bounces_the_bridge_even_with_no_host_discovered(
             self, mock_rq, mock_run):
         # Not a defect of `stop()` -- it is the teardown and the bridge

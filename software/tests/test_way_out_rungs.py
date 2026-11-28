@@ -137,11 +137,16 @@ class TestTheCredentialVerb(RungCase):
         self.assertIsNone(beacon._proxy_session,
                           "the credential was borrowed and then the verb "
                           "failed on its own answer")
-        self.assertEqual(beacon._egress_nothing_to_work_on("credential"),
-                         "none of the credentials the scout captured "
-                         "carries a password",
-                         "the decline and the verb disagree about what is "
-                         "usable")
+        # And both sentences say what is actually missing. They named the
+        # password for every one of the owner's four fields, which is
+        # false about this entry -- it has one -- and sends whoever reads
+        # the log to the scout's capture instead of to the document.
+        self.assertIn("a kind", answer)
+        self.assertIn("all four", answer)
+        decline = beacon._egress_nothing_to_work_on("credential")
+        self.assertIn("a kind", decline,
+                      "the decline and the verb disagree about what is "
+                      "usable")
 
     def test_it_makes_the_credential_the_proxy_this_implant_posts_through(self):
         beacon = self.beacon(borrow={"credentials": [A_CREDENTIAL]})

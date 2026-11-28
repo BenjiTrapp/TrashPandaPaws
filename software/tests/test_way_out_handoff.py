@@ -518,14 +518,22 @@ class TestWhoDecides(WayOutCase):
                              recommendation=bad)
                 self.assertEqual(beacon._egress_decide(), "rediscover")
 
-    def test_an_argument_that_is_not_a_string_is_dropped(self):
+    def test_an_argument_that_is_not_a_string_sets_the_advice_aside(self):
         # The field is the other process's JSON and `_egress_task` calls
         # `.strip()` on it, outside the `try` that `_egress_act` wraps
         # `_exec_egress` in -- so a truthy non-string raised
         # `AttributeError` out of `_beacon_loop`, a bare thread target
         # with no guard of its own, and cost the implant its loop on the
-        # one cycle this feature exists for. Checked here beside `verb`,
-        # which is where this document's fields are checked.
+        # one cycle this feature exists for. Checked beside `verb`, which
+        # is where this document's fields are checked.
+        #
+        # **Set aside whole, for a verb that selects with its argument.**
+        # Dropping only the argument threw away the one fact that let the
+        # decline refuse for nothing, and turned a cycle that would have
+        # cost no budget into an attempt on a target nothing named -- here
+        # the first open SSID, because an object arrived instead of a
+        # name. A malformed `verb` falls back to the policy and so does
+        # this.
         for bad in (5, True, ["GuestWifi"], {"ssid": "GuestWifi"}, 1.5):
             with self.subTest(argument=bad):
                 beacon = self.beacon(policy=self.POLICY)
@@ -539,30 +547,61 @@ class TestWhoDecides(WayOutCase):
                                              "argument": bad})
 
                 self.assertTrue(beacon._egress_act())
-                self.assertEqual(asked, ["radio"],
-                                 "the argument was taken as given")
+                self.assertEqual(asked, ["rediscover"],
+                                 "the loud rung ran on an argument nothing "
+                                 "could read")
                 self.assertTrue(
-                    any("not a string" in message
+                    any("not a string" in message and "set aside" in message
                         for message in self.logged.warnings),
-                    "nothing said the argument was dropped: %r"
+                    "nothing said the recommendation was set aside: %r"
                     % (self.logged.warnings,))
+
+    def test_a_verb_that_ignores_its_argument_still_runs(self):
+        # The other half of the same check, and why it is two halves:
+        # `_exec_egress` does not pass an argument to `rediscover` at all,
+        # so there is nothing for a malformed one to select wrongly and
+        # setting the advice aside would throw away a usable decision.
+        beacon = self.beacon(policy=self.POLICY)
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "rediscover", "chose": "model",
+                                     "argument": 5})
+
+        advice = beacon._way_out_recommendation(state)
+        self.assertEqual(advice["verb"], "rediscover")
+        self.assertIsNone(advice.get("argument"),
+                          "the unreadable argument was kept")
+        self.assertEqual(beacon._egress_task("rediscover",
+                                             advice.get("argument") or ""),
+                         "rediscover")
+        # And it is still the *model's* decision that runs, which is the
+        # thing a whole set-aside would have thrown away.
+        beacon._exec_egress = lambda task: "recorded"
+        beacon._stuck_cycles = 24 * 12
+        beacon._way_out_publish_state()
+        self.assertTrue(beacon._egress_act())
+        self.assertEqual(self.trail()[-1]["chose"], "model")
 
     def test_a_loop_cycle_survives_an_argument_of_the_wrong_type(self):
         # The stake, measured where it falls: `_beacon_loop` is the thread
         # target and nothing above it catches anything, so this is about
-        # the access and not about one attempt.
-        beacon = self.beacon(policy=self.POLICY)
-        beacon._stuck_cycles = 24 * 12
-        self.publish(evidence=beacon._egress_state(),
-                     recommendation={"verb": "radio", "chose": "model",
-                                     "argument": 5})
-        beacon._exec_egress = lambda task: "recorded"
+        # the access and not about one attempt. Both verb classes, because
+        # they take different branches now.
+        for verb in ("radio", "rediscover"):
+            with self.subTest(verb=verb):
+                beacon = self.beacon(policy=self.POLICY)
+                beacon._stuck_cycles = 24 * 12
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": verb, "chose": "model",
+                                             "argument": 5})
+                beacon._exec_egress = lambda task: "recorded"
 
-        try:
-            beacon._egress_act()
-        except Exception as exc:
-            self.fail("`_egress_act` raised %s: %s -- the beacon thread "
-                      "would have ended here" % (type(exc).__name__, exc))
+                try:
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("`_egress_act` raised %s: %s -- the beacon "
+                              "thread would have ended here"
+                              % (type(exc).__name__, exc))
 
     def test_an_estimate_is_dropped_when_this_builds_model_is_off(self):
         # The hole a review found in round seven's own fix.

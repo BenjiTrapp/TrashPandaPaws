@@ -68,6 +68,17 @@ class NACBypass:
 
         self._running = False
         self._phase = "idle"
+        # Whether this sequence ever began **installing** anything: set
+        # where the first rule goes in, and never cleared, because it is
+        # a historical fact about this object and not a state. Two
+        # callers in the way out's rung 4 need it and neither can get it
+        # from `victim_mac` or from `_phase`: `victim_mac` is set two
+        # steps earlier, at discovery, and `stop()` ends at
+        # `_phase = "idle"` -- the same phase as "never got that far".
+        # A teardown on a bridge with nothing in its tables is not free:
+        # `stop()` takes the bridge down to re-address it, and a Linux
+        # bridge with its master down does not forward.
+        self._rewrite_attempted = False
 
     # ── Phase 1: EAPOL forwarding ──
 
@@ -232,6 +243,21 @@ class NACBypass:
         self._phase = "spoofing"
 
         self._go_silent()
+        # From here there is something in the tables, so a teardown is
+        # not a no-op. Set after `_go_silent` and not before it, because
+        # those four DROP rules are the first thing this sequence
+        # installs; never cleared, so a caller can still tell "the bridge
+        # was asked and refused" from "the sequence never got there"
+        # after `stop()` has run.
+        #
+        # Moving this line *above* `_go_silent()` is a mutation no test
+        # can kill, and it is recorded here rather than engineered away:
+        # `_go_silent` goes through `_run_quiet`, which swallows
+        # everything, so it cannot raise -- and nothing observes this
+        # object between the two statements. The order is still the right
+        # one to write, because the claim the flag makes is "something is
+        # installed".
+        self._rewrite_attempted = True
 
         # Enable bridge-nf-call-iptables so iptables SNAT works on bridged traffic.
         # Write state file so bridge_tap._sync_bridge_nf() preserves this setting.

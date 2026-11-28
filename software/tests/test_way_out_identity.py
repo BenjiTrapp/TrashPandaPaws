@@ -358,6 +358,13 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._phase = "idle"
                 self._running = False
                 self.victim_mac = None
+                # The real class's historical fact: whether the sequence
+                # ever began installing anything. It is modelled here
+                # because rung 4's two teardown callers key on it, and a
+                # fake that lacked it made both of them unconditional in
+                # every test -- which is how a bridge bounce on a bridge
+                # with nothing in its tables survived two rounds.
+                self._rewrite_attempted = False
                 log.append(config)
                 case.last = self
 
@@ -371,6 +378,19 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self.victim_mac = "aa:bb:cc:dd:ee:ff"
                 self._phase = "discovered"
 
+            def refuse_the_address(self):
+                """What the real sequence does when the bridge refuses.
+
+                `apply_rewrite_rules` installs `_go_silent`'s four DROP
+                rules -- which is where `_rewrite_attempted` is set --
+                reads the bridge's MAC back, finds its own, and tears
+                everything down. So the phase is `idle` and the fact that
+                the rules were attempted survives.
+                """
+                self.discover()
+                self._rewrite_attempted = True
+                self.stop()
+
             def become_active(self):
                 self.discover()
                 # As the real sequence does: a bypass that has been
@@ -379,11 +399,13 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 # test could assert -- a fact about this process where
                 # the fact needed is about the kernel.
                 if self._running:
+                    self._rewrite_attempted = True
                     self._phase = "active"
 
             def become_active_as(self, mac):
                 """A different host on the port: a swapped laptop."""
                 self.victim_mac = mac
+                self._rewrite_attempted = True
                 self._phase = "active"
 
             def stop(self):
@@ -453,6 +475,48 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertFalse(self.last._running)
         self.assertEqual(self.request()["detail"], taken["detail"])
         self.assertEqual(self.request()["victim_mac"], "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(IdentityTrigger(self.state).identity_taken(),
+                         "aa:bb:cc:dd:ee:ff")
+
+    def test_a_restore_that_finds_a_different_host_mid_discovery_waits(self):
+        # The same refusal one step earlier, which is where it happens in
+        # the field: the mismatch is "checked as soon as the MAC is
+        # known, which is two steps before the rules go in", and
+        # `_discover_via_arp` then runs for up to a minute. So the
+        # ordinary timing of this branch is a sequence that has installed
+        # **nothing** -- and a teardown there takes the bridge down to
+        # re-address it, which is the downstream host's network, on the
+        # one path this implant still has, at every boot of a swapped
+        # desk.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            first = main_mod.way_out_identity_poller(self.config())
+            first()
+            self.last.become_active()
+            self.assertIsNotNone(first())
+            taken = self.request()
+
+            restarted = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(restarted())
+            # Discovered, and no further: `victim_mac` is set and the
+            # rewrite rules were never attempted.
+            self.last.victim_mac = "de:ad:be:ef:00:01"
+            self.last._phase = "discovered"
+            del log[:]
+            self.assertIsNone(restarted())
+
+        self.assertNotIn("stop", log,
+                         "the teardown ran on a bridge with nothing "
+                         "installed on it")
+        self.assertFalse(self.last._running,
+                         "the sequence was left to reach the rewrite rules "
+                         "on the wrong identity")
+        self.assertEqual(self.request()["detail"], taken["detail"])
         self.assertEqual(IdentityTrigger(self.state).identity_taken(),
                          "aa:bb:cc:dd:ee:ff")
 
@@ -629,9 +693,8 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         with mock.patch.object(nac_mod, "NACBypass", self.fake([])):
             poller = main_mod.way_out_identity_poller(self.config())
             self.assertIsNone(poller())
-            self.last.discover()          # the host spoke; the rules were
-            self.last.stop()              # refused, so the sequence tore
-            later = time.time() + 1e6     # itself down -- back to `idle`
+            self.last.refuse_the_address()  # discovered, the rules went
+            later = time.time() + 1e6       # in, the bridge kept its own
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
 
@@ -646,8 +709,11 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             self):
         # The deadline landing *before* the rules were attempted at all:
         # the host spoke, the phase is `discovered`, and nothing has been
-        # torn down. The same sentence, because it is the same fact --
-        # the host was found and this implant is not wearing its address.
+        # installed. Its own sentence, and not the refused bridge's: the
+        # bridge was never asked for its address here, and a record that
+        # said it refused would be a false statement about the switch in
+        # the field `trigger.py` calls "read by whoever recovers the
+        # device".
         from software import main as main_mod
         from software import nac_bypass as nac_mod
         self.beacon()._exec_egress("identity")
@@ -662,13 +728,19 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
 
-        # Stopped here too: a sequence that has discovered the host is
-        # one step from the rewrite rules, which is the worst moment to
-        # walk away from it.
-        self.assertIn("stop", log)
+        # And **no teardown**, because there is nothing to tear down:
+        # `_go_silent`'s rules go in inside `apply_rewrite_rules`, which
+        # this sequence never reached, and `stop()` takes the bridge down
+        # to re-address it. Keying that on `victim_mac` -- set two steps
+        # earlier, at discovery -- left the bounce happening through the
+        # whole of `_discover_via_arp`, which is up to a minute of the
+        # downstream host's network for nothing.
+        self.assertNotIn("stop", log)
+        self.assertFalse(self.last._running)
         detail = self.request()["detail"]
-        self.assertIn("would not take its address", detail)
+        self.assertIn("did not reach the rewrite rules", detail)
         self.assertNotIn("never spoke", detail)
+        self.assertNotIn("would not take its address", detail)
 
     def test_a_restore_that_fails_does_not_erase_what_was_recorded(self):
         # The record says the identity *was* taken, which is a fact about

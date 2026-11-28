@@ -102,6 +102,45 @@ def _check_agent_beacon_conflict(config) -> None:
         "c2.sliver.enabled off.")
 
 
+def _stop_the_sequence(bypass) -> bool:
+    """Stop a running NAC bypass; did it have anything to tear down?
+
+    Two callers in rung 4 -- a restore that finds a different host on the
+    port, and the deadline -- and both want the same two things in the
+    same order.
+
+    **`_running` first and always**, because that is the half that stops
+    the sequence: `_run_sequence` reads the flag twice, the second time
+    after discovery, and the thread sits inside a `timeout`-bounded
+    tcpdump for up to a minute there. Dropping the reference without
+    clearing it left the sequence to reach the rewrite rules afterwards.
+
+    **The teardown only when something was installed.** `stop()` takes
+    the bridge down to put this implant's own address back, and a Linux
+    bridge with its master down does not forward -- so on a sequence that
+    never reached `apply_rewrite_rules` it would interrupt the downstream
+    host's network for nothing, on the one path that is still working.
+    `victim_mac` cannot answer that question: it is set two steps
+    earlier, at discovery, which is this file's own comment above -- and
+    keying on it was a fix that still bounced the bridge through the
+    whole of `_discover_via_arp`. `_rewrite_attempted` is the fact.
+
+    Never raises: both callers run on this process's own thread, and a
+    teardown that cannot run must not cost the record of an irreversible
+    move.
+    """
+    bypass._running = False
+    if not getattr(bypass, "_rewrite_attempted", False):
+        return False
+    try:
+        bypass.stop()
+        return True
+    except Exception as exc:
+        logging.getLogger("raccoon").error(
+            "nac_bypass could not be stopped: %s", exc)
+        return False
+
+
 def way_out_identity_poller(config):
     """A callable that starts the NAC bypass when the beacon asks, or None.
 
@@ -242,10 +281,7 @@ def way_out_identity_poller(config):
                 "would be a second irreversible move the arithmetic never "
                 "priced. nac_bypass has been stopped and the record is "
                 "unchanged.", attempt["was"], found)
-            try:
-                bypass.stop()
-            except Exception as exc:
-                logger.error("nac_bypass could not be stopped: %s", exc)
+            _stop_the_sequence(bypass)
             return None
         taken = (getattr(bypass, "_phase", "") == "active" and bool(found))
         if taken:
@@ -278,11 +314,16 @@ def way_out_identity_poller(config):
         # teardown does not overwrite: it is set where the host is
         # discovered and nothing clears it.
         phase = getattr(bypass, "_phase", "?")
-        why = ("the host was found and the bridge would not take its "
-               "address, so nothing was rewritten"
-               if getattr(bypass, "victim_mac", None)
-               else "the downstream host never spoke, so the bridge is "
-                    "still transparent")
+        if getattr(bypass, "_rewrite_attempted", False):
+            why = ("the host was found and the bridge would not take its "
+                   "address, so nothing was rewritten")
+        elif getattr(bypass, "victim_mac", None):
+            why = ("the host was found and the sequence did not reach the "
+                   "rewrite rules, so the bridge was never asked for its "
+                   "address")
+        else:
+            why = ("the downstream host never spoke, so the bridge is "
+                   "still transparent")
         # **Stopped and not merely let go of.** This used to drop the
         # reference and record the failure, which left the sequence
         # running: it is a thread inside one of two `timeout`-bounded
@@ -294,29 +335,7 @@ def way_out_identity_poller(config):
         # either. `_run_sequence`'s own `_running` checks are what make
         # this effective, and they are why clearing the flag is the half
         # that matters.
-        #
-        # **And only the teardown the sequence has earned.** `stop()`
-        # takes the bridge down, re-addresses it and brings it up, which
-        # on a path whose own line says the bridge is still transparent
-        # would interrupt the downstream host's network for nothing: with
-        # no `victim_mac` the sequence never reached
-        # `apply_rewrite_rules`, so there is nothing installed to undo --
-        # `_go_silent`'s DROP rules go in there, not before -- and
-        # `stop()`'s `if self.implant_mac:` is true all the same, because
-        # that address is read at the top of discovery.
-        stopped = False
-        bypass._running = False
-        if getattr(bypass, "victim_mac", None):
-            try:
-                bypass.stop()
-                stopped = True
-            except Exception as exc:                # pragma: no cover
-                # Never raised at an operator: this poller runs on
-                # main.py's own thread and a teardown that cannot run
-                # must not cost the record below, which is the one
-                # durable statement about an irreversible move.
-                logger.error("nac_bypass could not be stopped after the "
-                             "deadline: %s", exc)
+        stopped = _stop_the_sequence(bypass)
         logger.error(
             "nac_bypass did not take the host's identity within %d s (phase "
             "%r): %s. The sequence %s, so it cannot take the identity after "

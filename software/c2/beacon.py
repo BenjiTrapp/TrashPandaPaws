@@ -10544,17 +10544,22 @@ class Beacon:
                    if isinstance(entry, dict)]
         usable = self._borrowable_credentials(borrow)
         if not usable:
-            # Said as what it is. An NTLM or Negotiate header is a
-            # challenge-response and carries no password to borrow, so a
-            # verb that selected one would spend an attempt on a
-            # credential with an empty secret.
+            # Said as what it is, and **what is missing** rather than one
+            # guess at it: the usual reason is that an NTLM or Negotiate
+            # header is a challenge-response carrying no password, so a
+            # verb that selected one would spend an attempt on an empty
+            # secret -- but the owner requires four fields, and naming the
+            # password for all four sent a reader to the scout's capture
+            # when the answer was a malformed document.
             kinds = sorted({str(entry.get("kind", "?")) for entry in entries})
             return ("[error] Not borrowing a credential: the scout has "
-                    "captured %d, none of them usable%s. A proxy-NTLM or "
-                    "proxy-Negotiate header is a challenge-response and "
-                    "carries no password. Nothing was changed."
+                    "captured %d, none of them usable%s. One is usable when "
+                    "it carries all four of a kind, an account, a password "
+                    "and the proxy it was sent to%s. Nothing was changed."
                     % (len(entries),
-                       " (" + ", ".join(kinds) + ")" if kinds else ""))
+                       " (" + ", ".join(kinds) + ")" if kinds else "",
+                       "; a proxy-NTLM or proxy-Negotiate header is a "
+                       "challenge-response and carries no password"))
 
         chosen = self._egress_credential_named(target, usable)
         if chosen is None:
@@ -11284,6 +11289,15 @@ class Beacon:
     # reason a proxy verb is dropped on a build that forbids proxies.
     _EGRESS_SCOUT_VERBS = ("credential", "portal")
 
+    # The verbs that *select* with their argument: which SSID, which
+    # captured account, which discovered proxy. The others ignore theirs
+    # -- `_exec_egress` does not even pass it on -- and that difference
+    # decides what a malformed argument costs. For these, running bare is
+    # an attempt on something nothing named, so a recommendation carrying
+    # one this beacon cannot read is set aside whole. See
+    # `_way_out_recommendation`.
+    _EGRESS_SELECTING_VERBS = ("radio", "credential", "proxy")
+
     # The rung-2 verbs that are **about the tapped network**, and are
     # therefore not available while the radio rung holds a lease. A proxy
     # the host uses sits at an RFC1918 address on the host's segment; the
@@ -11604,14 +11618,35 @@ class Beacon:
             # same reachability `tap` and `credentials` were shape-checked
             # for, and those two answer with a decline where this one
             # raised.
+            #
+            # **And the whole recommendation goes**, not just the
+            # argument, when the verb is one that *selects* with it. The
+            # first fix dropped the argument and kept the verb -- which
+            # threw away the one fact that let the decline refuse for
+            # nothing, and turned a cycle that would have cost no budget
+            # into an attempt on a target nothing had named: `credential`
+            # borrowing entry 1 because `7` was a JSON number, `radio`
+            # associating with the first open SSID because an object was
+            # sent instead of a name. A malformed `verb` falls back to the
+            # policy and so does this.
+            if verb in self._EGRESS_SELECTING_VERBS:
+                logger.warning(
+                    "way out: the scout's recommendation (`egress %s`) "
+                    "carries an argument of %r, which is not a string, and "
+                    "this verb selects with its argument -- so the "
+                    "recommendation is set aside whole and the policy "
+                    "decides this cycle. Running it bare would be an "
+                    "attempt on something nothing named", verb, argument)
+                return None
             advice = dict(advice)
             advice.pop("argument")
             logger.warning(
                 "way out: the scout's recommendation (`egress %s`) carries "
                 "an argument of %r, which is not a string, so the verb will "
-                "run with none. A document this beacon can read and only "
-                "half trust is a document from another build or another "
-                "hand", verb, argument)
+                "run with none -- this one ignores its argument anyway. A "
+                "document this beacon can read and only half trust is a "
+                "document from another build or another hand",
+                verb, argument)
         if advice.get("p_success") is not None and not (
                 (self._way_out.get("model") or {}).get("enabled") is True):
             advice = dict(advice)
@@ -12306,8 +12341,16 @@ class Beacon:
             if verb == "credential":
                 usable = self._borrowable_credentials(borrow)
                 if not usable:
-                    return "none of the credentials the scout captured "\
-                           "carries a password"
+                    # The shape and not one of its four fields: the owner
+                    # requires a kind, an account, a password and the
+                    # proxy the password was sent to, and a sentence that
+                    # named the password for all four was false about a
+                    # document missing the kind -- which sends whoever
+                    # reads the log to the scout's capture instead of to
+                    # the document.
+                    return "none of the credentials the scout captured is "\
+                           "usable: one needs a kind, an account, a "\
+                           "password and the proxy it was sent to"
                 if argument and self._egress_credential_named(
                         argument, usable) is None:
                     return "%r is neither a number of the scout's usable "\

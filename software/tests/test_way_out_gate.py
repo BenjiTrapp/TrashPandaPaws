@@ -124,13 +124,20 @@ class _StubSession(object):
     network.
     """
 
-    def __init__(self, acted=None):
+    def __init__(self, acted=None, fail=False):
         self.proxies = {}
         self.headers = {}
         self._acted = acted if acted is not None else []
+        self._fail = fail
 
     def post_raw(self, _url, _body, _headers, timeout=None):
         self._acted.append("post_raw")
+        if self._fail:
+            # A request that was made and did not arrive, which is the
+            # situation a stuck implant is in: the sweep needs the verbs
+            # to *fail* after acting, or every cell answers without an
+            # `[error]` and skips the assertion.
+            raise OSError("the portal did not answer")
 
         class _Response(object):
             status_code = 200
@@ -848,6 +855,35 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                 lambda beacon: handoff.write_borrow(
                     beacon._way_out_state_dir,
                     {"credentials": [], "portal": {"url": "ftp://x/"}}),
+            # Rung 4's two one-shot states, which no other situation
+            # reaches: a cell writes the request itself only if the verb
+            # runs, and a mutation that removed either decline therefore
+            # survived this whole sweep. Found by a review counting which
+            # of the declines these rounds added the property can see.
+            "rung 4 already asked, and a document to read":
+                lambda beacon: (
+                    handoff.write_document(beacon._way_out_state_dir, {
+                        "version": handoff.DOCUMENT_VERSION,
+                        "published": time.time(),
+                        "evidence": beacon._egress_state(),
+                        "tap": {"flags": [], "ssids": [
+                            {"ssid": "GuestWifi", "open": True}]},
+                        "identity_pre_spent": False,
+                        "recommendation": None}),
+                    beacon._way_out_write(module._WAY_OUT_IDENTITY_NAME, {
+                        "version": module._WAY_OUT_STATE_VERSION,
+                        "requested": time.time(),
+                        "stuck_cycles": 288})),
+            "rung 4 pre-spent by this build's own nac_bypass":
+                lambda beacon: handoff.write_document(
+                    beacon._way_out_state_dir, {
+                        "version": handoff.DOCUMENT_VERSION,
+                        "published": time.time(),
+                        "evidence": beacon._egress_state(),
+                        "tap": {"flags": [], "ssids": [
+                            {"ssid": "GuestWifi", "open": True}]},
+                        "identity_pre_spent": True,
+                        "recommendation": None}),
             "everything the rungs want, published":
                 lambda beacon: (
                     handoff.write_document(beacon._way_out_state_dir, {
@@ -883,6 +919,22 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
         arguments = ("", "GuestWifi", "CorpSecure", "corp\\alice", "nobody",
                      "1", "9", "http://10.0.0.1:3128",
                      "http://10.0.0.9/wpad.dat", "http://nowhere:8080")
+        # How many cells of each verb got far enough to be *asserted*
+        # about, counted so that a change to the stand-ins cannot make
+        # this property vacuous again without saying so. It was: with the
+        # seams succeeding, six of the seven verbs answered without an
+        # `[error]` and skipped the assertion in every cell, and three of
+        # the declines these rounds added survived their own mutation
+        # under this test.
+        #
+        # Four verbs are zero on purpose, and each for the same reason:
+        # every way they can fail in-process is already a decline, so an
+        # error from them would *be* the defect this test looks for.
+        # `rediscover` reports an empty discovery as a success, `proxy`
+        # and `credential` select or decline, and `gsocket` spawns or
+        # declines. The three that are not zero are the three with a
+        # failing seam behind them.
+        asserted = {verb: 0 for verb in module.EGRESS_VERBS}
         for shape, given in shapes.items():
             extra = dict(given)
             latched = extra.pop("latched", False)
@@ -909,34 +961,60 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             beacon._proxy._discovered = [
                                 dict(candidate) for candidate in candidates]
                             # The seams the verbs act through, stood in
-                            # for and **recorded**. Recorded is the point:
-                            # it is what tells a refusal that cost nothing
-                            # from an error that is the report of an
-                            # attempt that really ran, so this property
-                            # needs no allow-list at all -- the previous
-                            # one named `proxy` on a reason that was
-                            # false. Stood in for because the claim is
+                            # for, **recorded, and made to fail**.
+                            #
+                            # Recorded is what tells a refusal that cost
+                            # nothing from an error that reports an
+                            # attempt which really ran, so this property
+                            # needs no allow-list at all -- the one it had
+                            # named `proxy` on a reason that was false.
+                            #
+                            # Failing is what gets the assertion
+                            # *reached*. With the seams succeeding, six of
+                            # the seven verbs answered without an
+                            # `[error]` and every cell `continue`d before
+                            # the assertion: a review counted 8 reached
+                            # out of 1680 and showed three of the eight
+                            # declines these rounds added surviving their
+                            # own mutation under this test. A failing seam
+                            # is also the honest arrangement -- a stuck
+                            # implant is one whose attempts fail.
+                            #
+                            # And stood in for at all because the claim is
                             # about the accounting: `_radio_run` is "the
-                            # seam the radio rung is tested through" by
-                            # its own docstring, `post_raw` is the
-                            # portal's one request, and `discover_all` is
-                            # a *real* discovery -- DNS lookups for
-                            # `wpad` included -- which 150 of these cells
-                            # were running in a test whose own comment
-                            # says it may not touch the network.
+                            # seam the radio rung is tested through" by its
+                            # own docstring, `post_raw` is the portal's one
+                            # request, `_way_out_write` is rung 4's, and
+                            # `discover_all` is a *real* discovery -- DNS
+                            # lookups for `wpad` included -- which 150 of
+                            # these cells were running in a test whose own
+                            # comment says it may not touch the network.
                             acted = []
                             beacon._radio_run = (
                                 lambda argv, timeout=30:
-                                (acted.append(argv[0]), (0, ""))[1])
+                                (acted.append(argv[0]),
+                                 (1, "%s failed" % argv[0]))[1])
                             beacon._proxy.discover_all = (
                                 lambda: (acted.append("discover_all"),
-                                         list(beacon._proxy.proxies))[1])
+                                         [])[1])
                             beacon._bound_session = (
-                                lambda: _StubSession(acted))
-                            start = beacon._gsocket_start
-                            beacon._gsocket_start = (
-                                lambda: (acted.append("gsocket_start"),
-                                         start())[1])
+                                lambda: _StubSession(acted, fail=True))
+                            write = beacon._way_out_write
+                            beacon._way_out_write = (
+                                lambda name, payload:
+                                (acted.append("write " + name),
+                                 False if name == module._WAY_OUT_IDENTITY_NAME
+                                 else write(name, payload))[1])
+                            # The *spawn* and not `_gsocket_start`, which
+                            # is where round 12's latch lives: a latched
+                            # leg returns False from that method having
+                            # touched nothing, so recording the call
+                            # itself called a refusal an attempt -- and
+                            # hid the very decline it was meant to pin.
+                            argv = beacon._gsocket_argv
+                            beacon._gsocket_argv = (
+                                lambda: (acted.append("gsocket_spawn"),
+                                         argv())[1])
                             if latched:
                                 beacon._gsocket_problem = \
                                     "the configured binary_path is not there"
@@ -956,12 +1034,22 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # the budget is for. An error with nothing
                             # recorded is a refusal the decline should
                             # have spared the budget.
+                            asserted[verb] += 1
                             self.assertTrue(
                                 acted,
                                 "`egress %s` refuses (%s) without having "
                                 "done anything, and the decider would "
                                 "spend an attempt of the budget to find out"
                                 % (task, answer.split(".")[0][:90]))
+
+        for verb, floor in (("portal", 40), ("radio", 24), ("identity", 80)):
+            self.assertGreaterEqual(
+                asserted[verb], floor,
+                "only %d cells of `egress %s` reached the assertion, where "
+                "%d did when this floor was measured -- a stand-in that "
+                "succeeds instead of failing makes this property vacuous "
+                "and says nothing about it: %r"
+                % (asserted[verb], verb, floor, asserted))
 
     def test_a_proxy_argument_is_not_declined_against_an_empty_list(self):
         # The limit of the check above, and it has to be a limit: with no
