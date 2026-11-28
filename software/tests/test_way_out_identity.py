@@ -266,6 +266,25 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             "c2": {"way_out": {"enabled": enabled, "state_dir": self.state}},
         }
 
+    def main_log(self):
+        """Every line `main.py` logged, and nothing printed at the suite.
+
+        The idiom `test_egress_decider._Collected` sets out, for the one
+        line here that is a statement to whoever recovers the device: the
+        deadline's, which names the phase the sequence was in.
+        """
+        from software import main as main_mod       # noqa: F401 -- the
+        # module under test; the logger itself is the named one it uses.
+        import logging
+        collected = _decider._Collected()
+        logger = logging.getLogger("raccoon")
+        propagate = logger.propagate
+        logger.addHandler(collected)
+        logger.propagate = False
+        self.addCleanup(setattr, logger, "propagate", propagate)
+        self.addCleanup(logger.removeHandler, collected)
+        return collected
+
     def test_importing_main_does_not_import_the_bypass(self):
         # The cost this lazy import exists for, measured rather than
         # asserted about the source: `nac_bypass` pulls in scapy, every
@@ -475,11 +494,14 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         from software.scout.trigger import IdentityTrigger
         self.beacon()._exec_egress("identity")
         started = []
+        logged = self.main_log()
 
         with mock.patch.object(nac_mod, "NACBypass", self.fake(started)):
             poller = main_mod.way_out_identity_poller(self.config())
             self.assertIsNone(poller())
-            # The sequence sat in discovery until the deadline passed.
+            self.assertEqual(self.last._phase, "discovery",
+                             "the sequence has to be mid-discovery when the "
+                             "deadline passes for this to be that case")
             later = time.time() + 1e6
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
@@ -488,7 +510,23 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertIn("taken", record)
         self.assertFalse(record["started"])
         self.assertIn("never spoke", record["detail"])
-        self.assertEqual(self.last._phase, "discovery")
+        # **And the sequence was stopped, not let go of.** It is a thread
+        # inside a bounded tcpdump at this point, and a device slow enough
+        # to miss the deadline reaches the rewrite rules afterwards -- so
+        # abandoning it took the identity with the record saying it had
+        # not been taken, the one-shot spent and the restore disarmed.
+        self.assertIn("stop", started)
+        self.assertEqual(self.last._phase, "idle")
+        self.assertFalse(self.last._running)
+        # And the line still names the phase the sequence was **in**, not
+        # the one `stop()` leaves behind: the phase is read before the
+        # teardown, because "phase 'idle'" would tell whoever recovers
+        # this device nothing about where it got to.
+        self.assertTrue(
+            any("phase 'discovery'" in message
+                for message in logged.warnings),
+            "the deadline's line does not say where the sequence was: %r"
+            % (logged.warnings,))
         self.assertFalse(IdentityTrigger(self.state).was_started(),
                          "a failure armed the restore path")
 
@@ -592,16 +630,21 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         from software import main as main_mod
         from software import nac_bypass as nac_mod
         self.beacon()._exec_egress("identity")
+        log = []
 
-        with mock.patch.object(nac_mod, "NACBypass", self.fake([])):
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
             poller = main_mod.way_out_identity_poller(self.config())
             self.assertIsNone(poller())
             self.last.discover()
+            self.assertEqual(self.last._phase, "discovered")
             later = time.time() + 1e6
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
 
-        self.assertEqual(self.last._phase, "discovered")
+        # Stopped here too: a sequence that has discovered the host is
+        # one step from the rewrite rules, which is the worst moment to
+        # walk away from it.
+        self.assertIn("stop", log)
         detail = self.request()["detail"]
         self.assertIn("would not take its address", detail)
         self.assertNotIn("never spoke", detail)

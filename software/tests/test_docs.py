@@ -3622,6 +3622,20 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("`beacon.log` and not `raccoon.log`",
                    "skips its embedded beacon",
                    "why the attempts are in the standalone beacon's own log")
+        self.claim("and neither does a move this host has nothing for",
+                   "declined before the attempt",
+                   "that a guaranteed refusal is declined and not made")
+        self.claim("the argument is part of what is checked",
+                   "declines instead of spending an attempt",
+                   "that a decision's argument is checked before the budget "
+                   "is spent")
+        self.claim("an estimate in a document is dropped and the "
+                   "recommendation is kept",
+                   "only when this build's model is on",
+                   "which build decides whether an estimate may be honoured")
+        self.claim("is stopped, not left running",
+                   "reaches the rewrite rules afterwards",
+                   "why the deadline tears the sequence down")
         self.claim("does **not** narrow", "who may send that mac",
                    "the limit of the sender anchor")
         self.claim("every http session the beacon builds",

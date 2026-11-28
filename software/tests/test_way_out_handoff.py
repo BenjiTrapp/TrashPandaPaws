@@ -518,17 +518,92 @@ class TestWhoDecides(WayOutCase):
                              recommendation=bad)
                 self.assertEqual(beacon._egress_decide(), "rediscover")
 
+    def test_an_estimate_is_dropped_when_this_builds_model_is_off(self):
+        # The hole a review found in round seven's own fix.
+        # `_way_out_keeps_a_ladder` refuses a configuration where a loud
+        # rung is available at base points, and it widens its bar by the
+        # clamp span **only when this build's model is on** -- so with the
+        # model off it accepts coefficients and thresholds that an
+        # estimate would open the radio rung with at ten minutes dark.
+        # The two units read the same file at their own start times and
+        # nothing makes them agree (`Restart=always` against
+        # `Restart=on-failure`, and the page's management commands restart
+        # neither), so an operator who turns the model off and restarts
+        # the beacon leaves a live scout publishing estimates into a
+        # beacon whose configuration was accepted on the promise that
+        # none could arrive.
+        #
+        # The recommendation itself still stands -- a verb is advice the
+        # arithmetic prices -- and only the number is dropped.
+        beacon = self.beacon(policy=self.POLICY)
+        self.assertFalse(
+            (beacon._way_out.get("model") or {}).get("enabled"),
+            "this case needs a build whose model is off")
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+
+        advice = beacon._way_out_recommendation(state)
+        self.assertEqual(advice["verb"], "radio")
+        self.assertIsNone(advice.get("p_success"),
+                          "the estimate was honoured on a build whose model "
+                          "is off")
+        self.assertTrue(
+            any("estimate" in message and "model is off" in message
+                for message in self.logged.warnings),
+            "nothing said the estimate was dropped: %r"
+            % (self.logged.warnings,))
+
+    def test_an_estimate_is_honoured_when_the_model_is_on(self):
+        beacon = self.beacon(
+            way_out={"enabled": True, "state_dir": self.root,
+                     "model": {"enabled": True, "name": "qwen2.5:0.5b"}},
+            policy=self.POLICY)
+        self.assertTrue((beacon._way_out.get("model") or {}).get("enabled"),
+                        "the block was refused, so this measures nothing")
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+
+        self.assertEqual(
+            beacon._way_out_recommendation(state).get("p_success"), 0.99)
+
+    def test_the_document_the_scout_wrote_is_not_rewritten(self):
+        # The estimate is dropped from this beacon's *copy*: the document
+        # is the scout's file and the trail's record of what was proposed
+        # has to keep saying what was proposed.
+        beacon = self.beacon(policy=self.POLICY)
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+        beacon._way_out_recommendation(state)
+
+        document = handoff.read_document(self.root)
+        self.assertEqual(document["recommendation"]["p_success"], 0.99)
+
     def test_a_recommendations_argument_reaches_the_verb(self):
         # The design's central justification for a model on the device is
         # that "once the moves take arguments -- which proxy, which
         # credential, which identity, which SSID -- the policy becomes a
         # table nobody maintains". A review found the argument collected,
         # carried and then dropped: every verb ran bare.
+        #
+        # The SSID is one the published tap carries as **open**, because
+        # the decline reads the argument now: a recommendation naming an
+        # SSID the scout saw closed is a refusal this beacon can read off
+        # the document it is holding, and it declines rather than spending
+        # an attempt. These two tests named one the tap did not carry and
+        # passed only because nothing looked.
         beacon = self.beacon(policy=self.POLICY)
         asked = []
         beacon._exec_egress = lambda task: asked.append(task) or "recorded"
         beacon._stuck_cycles = 24 * 12
         self.publish(evidence=beacon._egress_state(),
+                     tap={"flags": [],
+                          "ssids": [{"ssid": "Visitors", "open": True}]},
                      recommendation={"verb": "radio", "chose": "model",
                                      "argument": "Visitors"})
 
@@ -541,6 +616,8 @@ class TestWhoDecides(WayOutCase):
         beacon._stuck_cycles = 24 * 12
         beacon._way_out_publish_state()
         self.publish(evidence=beacon._egress_state(),
+                     tap={"flags": [],
+                          "ssids": [{"ssid": "Visitors", "open": True}]},
                      recommendation={"verb": "radio", "chose": "model",
                                      "argument": "Visitors"})
         beacon._egress_act()
@@ -705,6 +782,32 @@ class TestATapOfTheWrongShapeDoesNotCostTheLoop(WayOutCase):
                 self.publish(tap=tap)
                 beacon._way_out_absorb_flags()
                 self.assertEqual(beacon._rescue_flags, 0)
+
+    # The borrow file is the same argument, and a review found the one
+    # unshaped read left on this path: `_borrowable_credentials` trusted
+    # `credentials` to be a list where `_replayable_portal` beside it
+    # checks its own field.
+    BORROWS = (
+        {"credentials": 17, "portal": None},
+        {"credentials": "corp\\alice", "portal": None},
+        {"credentials": {"user": "corp\\alice"}, "portal": None},
+        {"credentials": [17, None, "x"], "portal": None},
+        {"credentials": None, "portal": 17},
+        {"credentials": [], "portal": "http://portal.lan/"},
+    )
+
+    def test_no_borrow_shape_raises_out_of_the_path_outside_the_guard(self):
+        beacon = self.beacon()
+        self.publish()
+        for borrow in self.BORROWS:
+            with self.subTest(borrow=borrow):
+                handoff.write_borrow(self.root, borrow)
+                for verb in ("credential", "portal"):
+                    self.assertIsNone(beacon._egress_task(verb),
+                                      "a rung ran on a borrow file it could "
+                                      "not read")
+                self.assertEqual(beacon._borrowable_credentials(borrow), [])
+                self.assertIsNone(beacon._replayable_portal(borrow))
 
 
 # ── one vocabulary, two files ──

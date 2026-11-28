@@ -684,6 +684,43 @@ class TestWhereThePolicyLands(PolicyCase):
                          {"enabled": True, "budget": 2,
                           "rules": [A_GOOD_RULE]})
 
+    def test_the_way_out_block_is_named_the_same_way(self):
+        # The likelier of the two mistakes, and it had no line at all: the
+        # whole feature is about what to do when every *fallback* leg is
+        # dead, so `c2.fallback` is where a reader expects to put it.
+        # Nested there it leaves the beacon's gate, the scout and
+        # `main.py`'s rung-4 poller all off, with a complete and plausible
+        # block in the file -- the one failure of this feature nobody can
+        # diagnose from a device they cannot reach.
+        logged = self.warnings()
+        built = beacon_mod.beacon_config_from_fallback(
+            {"fallback": {"enabled": True,
+                          "way_out": {"enabled": True,
+                                      "state_dir": "/opt/raccoon/state"}}},
+            env={})
+
+        self.assertEqual(len(logged.records), 1, logged.messages)
+        message = logged.messages[0]
+        self.assertIn("c2.fallback.way_out", message)
+        self.assertIn("c2.way_out", message)
+        self.assertIn("The way out is off", message)
+        self.assertFalse(built["c2"]["way_out"]["enabled"],
+                         "the misplaced block was read after all")
+
+    def test_a_stray_way_out_block_does_not_claim_the_way_out_is_off(self):
+        logged = self.warnings()
+        built = beacon_mod.beacon_config_from_fallback(
+            {"fallback": {"enabled": True,
+                          "way_out": {"enabled": True,
+                                      "state_dir": "/opt/raccoon/state"}},
+             "way_out": {"enabled": True, "state_dir": "/opt/raccoon/state"}},
+            env={})
+
+        self.assertEqual(len(logged.records), 1, logged.messages)
+        self.assertIn("c2.fallback.way_out", logged.messages[0])
+        self.assertNotIn("The way out is off", logged.messages[0])
+        self.assertTrue(built["c2"]["way_out"]["enabled"])
+
 
 class TestTheBeaconsCopyOfTheVocabulary(PolicyCase):
     """The names a rule may say are a copy of `dns_rescue.py`'s.

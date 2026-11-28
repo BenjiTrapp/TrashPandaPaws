@@ -3041,6 +3041,19 @@ def beacon_config_from_fallback(c2_cfg: dict, dropbox: bool = True,
             "c2.egress_decider, beside c2.fallback and not inside it. %s",
             "The block at c2.egress_decider is the one that was read"
             if "egress_decider" in c2_cfg else "The decider is off")
+    # And the same for the way out, which is the likelier of the two
+    # mistakes: the whole feature is about what to do when every fallback
+    # leg is dead, so `c2.fallback` is where a reader expects to write it.
+    # Nested there it leaves the beacon, the scout and `main.py`'s rung-4
+    # poller all off, with a complete and plausible block in the file and
+    # nothing in any log -- which is the one failure of this feature
+    # nobody can diagnose from a device they cannot reach.
+    if isinstance(fallback, dict) and "way_out" in fallback:
+        logger.warning(
+            "c2.fallback.way_out is not read: the block belongs at "
+            "c2.way_out, beside c2.fallback and not inside it. %s",
+            "The block at c2.way_out is the one that was read"
+            if "way_out" in c2_cfg else "The way out is off")
     # Not a transport, so not in the loop above. A policy that cannot be
     # used reads as off with its reason logged, and never raises: the
     # beacon is the access, and a refusal that stopped it would have cost
@@ -10269,25 +10282,17 @@ class Beacon:
             return ("[error] Nothing to select %r from: discovery found no "
                     "proxy on this host" % target)
 
-        chosen = None
-        if target.isdecimal():
-            index = int(target)
-            if not 1 <= index <= len(candidates):
+        chosen = self._egress_proxy_named(target, candidates)
+        if chosen is None:
+            if target.isdecimal():
                 return ("[error] There is no discovered proxy %s: the list "
                         "holds %d, numbered 1 to %d. 'egress rediscover' "
                         "prints it." % (target, len(candidates),
                                         len(candidates)))
-            chosen = candidates[index - 1]
-        else:
-            for candidate in candidates:
-                if candidate.get("url") == target:
-                    chosen = candidate
-                    break
-            if chosen is None:
-                return ("[error] %r is not a proxy discovery found on this "
-                        "host, and this verb selects only from that list. "
-                        "What it holds:\n%s"
-                        % (target, self._proxy.summary()))
+            return ("[error] %r is not a proxy discovery found on this "
+                    "host, and this verb selects only from that list. "
+                    "What it holds:\n%s"
+                    % (target, self._proxy.summary()))
 
         if chosen.get("is_pac"):
             # Refused for the reason `_init_proxy` filters these out
@@ -10480,8 +10485,18 @@ class Beacon:
         when it is empty rather than spending an attempt of the window's
         budget on a refusal nothing can change. An NTLM or Negotiate
         header is a challenge-response and carries no password.
+
+        Shape-checked for the reason `_radio_seen_ssids` is: this is a
+        different process's JSON, it is reached from the decline --
+        `_egress_task`, outside the `try` `_egress_act` wraps
+        `_exec_egress` in -- and `_beacon_loop` is a bare thread target,
+        so a `credentials` that is a scalar would have cost the implant
+        its loop rather than one attempt.
         """
-        return [entry for entry in (borrow.get("credentials") or [])
+        entries = borrow.get("credentials")
+        if not isinstance(entries, list):
+            return []
+        return [entry for entry in entries
                 if isinstance(entry, dict) and entry.get("secret")
                 and entry.get("user") and entry.get("where")]
 
@@ -10531,25 +10546,15 @@ class Beacon:
                     % (len(entries),
                        " (" + ", ".join(kinds) + ")" if kinds else ""))
 
-        chosen = None
-        if not target:
-            chosen = usable[0]
-        elif target.isdecimal():
-            index = int(target)
-            if not 1 <= index <= len(usable):
+        chosen = self._egress_credential_named(target, usable)
+        if chosen is None:
+            if target.isdecimal():
                 return ("[error] There is no usable credential %s: the scout "
                         "has %d, numbered 1 to %d."
                         % (target, len(usable), len(usable)))
-            chosen = usable[index - 1]
-        else:
-            for entry in usable:
-                if entry.get("user") == target:
-                    chosen = entry
-                    break
-            if chosen is None:
-                return ("[error] %r is not an account the scout captured, "
-                        "and this verb selects only from what it did. "
-                        "Nothing was changed." % target)
+            return ("[error] %r is not an account the scout captured, "
+                    "and this verb selects only from what it did. "
+                    "Nothing was changed." % target)
 
         # The proxy as a bare URL, and the credential as a header.
         #
@@ -11525,6 +11530,20 @@ class Beacon:
         recommendation for other evidence is set aside out loud -- it is
         the one case where the operator wants to know the model answered
         and was not used.
+
+        **An estimate is dropped on a build whose model is off**, and the
+        recommendation itself is kept. `_way_out_keeps_a_ladder` -- the
+        check that refuses a configuration where a loud rung is available
+        at base points -- widens its bar by the clamp span only when this
+        build's `c2.way_out.model.enabled` is true, so with the model off
+        it accepts coefficients and thresholds that an estimate *would*
+        open the radio rung with at ten minutes dark. The two units read
+        the same file at their own start times and nothing makes them
+        agree: `raccoon-beacon.service` is `Restart=always`, the scout's
+        is `Restart=on-failure`, and the page's own management commands
+        restart neither. So the beacon decides what it may honour from
+        its own block, rather than trusting a second process to have been
+        restarted.
         """
         document = self._way_out_document()
         if document is None:
@@ -11545,6 +11564,19 @@ class Beacon:
                 "for other evidence than this cycle's, so the policy decides "
                 "instead", verb)
             return None
+        if advice.get("p_success") is not None and not (
+                (self._way_out.get("model") or {}).get("enabled") is True):
+            advice = dict(advice)
+            estimate = advice.pop("p_success")
+            logger.warning(
+                "way out: the scout's recommendation (`egress %s`) carries "
+                "an estimate of %r and this build's c2.way_out.model is "
+                "off, so the estimate is dropped and the table's own prior "
+                "prices the rung. The recommendation itself still stands: "
+                "the two processes read the same file at their own start "
+                "times, and the configuration this beacon accepted was "
+                "accepted on the promise that no estimate could arrive",
+                verb, estimate)
         return advice
 
     # ── The ladder, which is arithmetic and not a policy line ──
@@ -12089,14 +12121,15 @@ class Beacon:
                 "which carries whitespace and would be read as another "
                 "verb's; the verb was run with none", verb, argument)
             argument = ""
-        nothing = self._egress_nothing_to_work_on(verb)
+        nothing = self._egress_nothing_to_work_on(verb, argument)
         if nothing:
             # Debug and not a warning: this is one line per stuck cycle for
             # as long as the rule keeps holding, and the section above says
             # what a per-cycle line costs on a channel nobody is reading.
             logger.debug(
-                "egress decider: a rule chose `egress %s` and %s, so no "
-                "attempt was made", verb, nothing)
+                "egress decider: a rule chose `egress %s`%s and %s, so no "
+                "attempt was made", verb,
+                " " + repr(argument) if argument else "", nothing)
             return None
         if argument:
             return "%s %s" % (verb, argument)
@@ -12111,7 +12144,7 @@ class Beacon:
             return None
         return "proxy %s" % target
 
-    def _egress_nothing_to_work_on(self, verb: str) -> str:
+    def _egress_nothing_to_work_on(self, verb: str, argument: str = "") -> str:
         """Why this verb would refuse whatever happened, or "".
 
         **A refusal the situation guarantees must not cost an attempt.**
@@ -12133,7 +12166,28 @@ class Beacon:
         the latch still gets its cycle. Each verb keeps its own refusal
         for the operator who types it by hand, which is where a sentence
         is worth more than a skipped cycle.
+
+        **`argument` is part of the situation.** A decision carries one --
+        which SSID, which credential, which discovered proxy -- and a
+        review found the decline keyed on the verb alone, so a model
+        naming a *closed* SSID or an account the scout never captured
+        spent an attempt on a refusal this beacon could read off the
+        files it was already holding. The three selecting verbs therefore
+        ask the owners about the named thing and not only about the list.
         """
+        argument = (argument or "").strip()
+        # The prohibition first and for **every** proxy verb. It was
+        # written inside the scout-verb branch and tested `credential`
+        # alone, so `proxy` and `rediscover` -- the other two members of
+        # `_EGRESS_PROXY_VERBS` -- spent an attempt each on a refusal the
+        # *build* guarantees whenever a model named one, which
+        # `_egress_usable` cannot filter because a recommendation does not
+        # come through it.
+        if verb in self._EGRESS_PROXY_VERBS and self._proxy_prohibited():
+            return "this build's c2.proxy.mode forbids a proxy, and %s is "\
+                   "aiming this implant at one" % (
+                       "borrowing a credential" if verb == "credential"
+                       else "what this verb does")
         if verb == "identity":
             if self._way_out_identity_spent or self._way_out_read(
                     _WAY_OUT_IDENTITY_NAME, _WAY_OUT_STATE_VERSION
@@ -12149,6 +12203,15 @@ class Beacon:
         elif verb == "gsocket":
             if not self.gsocket_enabled:
                 return "this build has no carrier to start"
+            if self._gsocket_problem:
+                # `_gsocket_start` latches this and nothing clears it for
+                # the life of the process -- a missing or wrong-digest
+                # binary, or the restart ceiling reached -- so every
+                # further attempt is a refusal nothing on this host can
+                # change. The restart *delay* is deliberately not here:
+                # that one may pass.
+                return "the carrier's leg is latched off and this process "\
+                       "will not start another (%s)" % self._gsocket_problem
         elif verb == "radio":
             iface, why = self._radio_iface()
             if iface is None:
@@ -12157,12 +12220,32 @@ class Beacon:
             if document is None:
                 return "there is no fresh scout document, and the SSIDs it "\
                        "carries are what this rung chooses from"
-            if not self._radio_open_ssids(document):
+            openly = self._radio_open_ssids(document)
+            if not openly:
                 return "the scout has seen no open SSID to associate with"
+            if argument and argument not in openly:
+                return "%r is not an SSID the scout saw open, and this rung "\
+                       "associates with an open network only" % argument
+        elif verb == "proxy":
+            # Only against a list that exists. `_egress_select_proxy`
+            # falls back to a fresh discovery when `_proxy.proxies` is
+            # empty, so a decline on an empty list would refuse a
+            # selection that could still have worked.
+            candidates = list(getattr(self._proxy, "proxies", None) or [])
+            if argument and candidates:
+                named = self._egress_proxy_named(argument, candidates)
+                if named is None:
+                    return "%r is neither an index of the discovered list "\
+                           "nor a URL on it, and this verb selects only "\
+                           "from that list" % argument
+                if named.get("is_pac"):
+                    # The same refusal `_egress_proxy_target` skips a PAC
+                    # entry to avoid: it names proxies rather than being
+                    # one, and nothing here reads one.
+                    return "%r is a PAC URL, which names proxies rather "\
+                           "than being one, and this verb cannot select "\
+                           "it" % argument
         elif verb in self._EGRESS_SCOUT_VERBS:
-            if verb == "credential" and self._proxy_prohibited():
-                return "this build's c2.proxy.mode forbids a proxy, and "\
-                       "borrowing a credential is aiming this implant at one"
             borrow, refusal = self._egress_borrow("anything")
             if borrow is None:
                 # The refusal's own sentence, because `_egress_borrow`
@@ -12172,14 +12255,55 @@ class Beacon:
                 # one of them for all of them would send a reader after
                 # the wrong thing.
                 return refusal.replace("[error] ", "").strip()
-            if verb == "credential" and not self._borrowable_credentials(
-                    borrow):
-                return "none of the credentials the scout captured carries "\
-                       "a password"
+            if verb == "credential":
+                usable = self._borrowable_credentials(borrow)
+                if not usable:
+                    return "none of the credentials the scout captured "\
+                           "carries a password"
+                if argument and self._egress_credential_named(
+                        argument, usable) is None:
+                    return "%r is neither a number of the scout's usable "\
+                           "credentials nor an account among them" % argument
             if verb == "portal" and self._replayable_portal(borrow) is None:
                 return "the scout has not seen the host get past a portal "\
                        "this rung could replay"
         return ""
+
+    @staticmethod
+    def _egress_proxy_named(target: str, candidates: list):
+        """The discovered candidate `target` selects, or None.
+
+        One reader for the index-or-URL rule, so `_egress_select_proxy`
+        and the decline that spares it an attempt cannot disagree about
+        what is selectable -- the round-ten ruling, which is that a
+        decline asks the owner of the fact rather than re-deriving it.
+        """
+        if target.isdecimal():
+            index = int(target)
+            return candidates[index - 1] if 1 <= index <= len(candidates) \
+                else None
+        for candidate in candidates:
+            if candidate.get("url") == target:
+                return candidate
+        return None
+
+    @staticmethod
+    def _egress_credential_named(target: str, usable: list):
+        """The usable credential `target` selects, or None.
+
+        An empty `target` selects the first, which is what `egress
+        credential` with no argument has always done; the decline only
+        asks when a decision named one.
+        """
+        if not target:
+            return usable[0] if usable else None
+        if target.isdecimal():
+            index = int(target)
+            return usable[index - 1] if 1 <= index <= len(usable) else None
+        for entry in usable:
+            if entry.get("user") == target:
+                return entry
+        return None
 
     def _egress_act(self) -> bool:
         """Make at most one autonomous attempt to get out; did it make one?

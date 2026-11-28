@@ -283,9 +283,32 @@ def way_out_identity_poller(config):
                if getattr(bypass, "victim_mac", None)
                else "the downstream host never spoke, so the bridge is "
                     "still transparent")
+        # **Stopped and not merely let go of.** This used to drop the
+        # reference and record the failure, which left the sequence
+        # running: it is a thread inside one of two `timeout`-bounded
+        # tcpdumps at this point, and a device slow enough to miss the
+        # deadline reaches the rewrite rules afterwards. The identity
+        # would then be taken with the record saying it was not, the
+        # one-shot spent, the restore path disarmed, and the component
+        # never appended -- so nothing puts the address back at shutdown
+        # either. `_run_sequence`'s own `_running` check is what makes
+        # this effective, and `stop()` restores this implant's MAC.
+        stopped = False
+        try:
+            bypass.stop()
+            stopped = True
+        except Exception as exc:                    # pragma: no cover
+            # Never raised at an operator: this poller runs on main.py's
+            # own thread and a teardown that cannot run must not cost the
+            # record below, which is the one durable statement about an
+            # irreversible move.
+            logger.error("nac_bypass could not be stopped after the "
+                         "deadline: %s", exc)
         logger.error(
             "nac_bypass did not take the host's identity within %d s (phase "
-            "%r): %s.", _SEQUENCE_DEADLINE, phase, why)
+            "%r): %s. The sequence %s, so it cannot take the identity after "
+            "this line.", _SEQUENCE_DEADLINE, phase, why,
+            "has been stopped" if stopped else "could not be stopped")
         if not attempt["restoring"]:
             # Recorded as the failure it is, so the rung is spent and the
             # restore path is **not** armed: re-running this at every boot

@@ -744,31 +744,47 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
         # is what kept being incomplete: three rounds added conditions one
         # at a time and two of the five were inert on the hardware and the
         # file shapes that ship. So: for every verb the decider may name,
-        # in each of the situations below, **the task the decider would
-        # actually run must not come back a refusal** -- otherwise the
-        # refusal costs an attempt of the window's budget and suppresses
-        # the carrier latch behind it.
+        # in each build shape, situation and argument below, **the task
+        # the decider would actually run must not come back a refusal** --
+        # otherwise the refusal costs an attempt of the window's budget
+        # and suppresses the carrier latch behind it.
         #
         # Through `_egress_task` and over every `[error]`, because the
         # first form of this test skipped a refusal for the way it was
-        # *phrased*: it filtered on `"[error] Not "`, and
-        # `_egress_gsocket` answers "[error] This build has no gsocket leg
-        # to start" -- so the one verb whose refusal the *shipped*
-        # configuration guarantees was the one verb the property never
-        # tested, and a review found it instead. A verb whose `[error]`
-        # is a real attempt has to be named in `DIALS` below with the
-        # reason, where it cannot fall quietly out of the property again.
+        # *phrased*: it filtered on `"[error] Not "`, and `_egress_gsocket`
+        # answers "[error] This build has no gsocket leg to start" -- so
+        # the one verb whose refusal the *shipped* configuration
+        # guarantees was the one verb the property never tested.
+        #
+        # And that second form still missed two whole dimensions, which
+        # the next review found: it built **one** beacon and called every
+        # verb with **no argument**. A decision carries an argument --
+        # that is the design's reason for a model at all -- and a
+        # `c2.proxy.mode: none` build, or one whose carrier has latched
+        # off, is a different set of guaranteed refusals. There is no
+        # allow-list any more either: the previous one named `proxy` on
+        # the reasoning that its error is a dial, which is false --
+        # `_egress_select_proxy` makes no request and says so in its own
+        # answer -- and the one thing it did was excuse the verb whose
+        # `_proxy_prohibited` refusal the build guarantees.
         from software.c2 import beacon as module
         from software.scout import handoff
 
-        # `proxy` is the one verb the decider hands an argument to, and
-        # `_egress_task` picks that argument from discovery or declines
-        # for it. So an `[error]` from `egress proxy <target>` is a proxy
-        # that was dialled and did not answer -- an attempt, and attempts
-        # are what the budget is for. It is skipped rather than asserted
-        # about because this test must not dial anything.
-        DIALS = ("proxy",)
-
+        # A candidate list set on the beacon, so `proxy` is selectable
+        # without discovery running: this test may not touch the network,
+        # and `_egress_select_proxy` falls back to a fresh discovery when
+        # the list is empty. The PAC entry is here because the verb
+        # refuses one and `_egress_proxy_target` skips one.
+        candidates = [{"url": "http://10.0.0.1:3128", "source": "env"},
+                      {"url": "http://10.0.0.9/wpad.dat", "source": "wpad",
+                       "is_pac": True}]
+        shapes = {
+            "the shipped build": {},
+            "a build that forbids proxies": {"proxy_mode": "none"},
+            "a build with a carrier": {"gsocket": True},
+            "a build whose carrier latched off": {"gsocket": True,
+                                                  "latched": True},
+        }
         situations = {
             "nothing published at all": lambda beacon: None,
             "a borrow file from a previous outage":
@@ -810,31 +826,205 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                     beacon._way_out_state_dir,
                     {"credentials": [], "portal": {"url": "ftp://x/"}}),
         }
-        for label, arrange in situations.items():
-            for verb in module.EGRESS_VERBS:
-                with self.subTest(situation=label, verb=verb):
-                    beacon = self.beacon(hours_dark=24, document=False)
-                    # A clean directory per situation: this class shares
-                    # one state directory across a test, so a window or a
-                    # borrow file left by the situation before would
-                    # decide this one.
-                    for name in sorted(os.listdir(
-                            beacon._way_out_state_dir)):
-                        os.unlink(os.path.join(beacon._way_out_state_dir,
-                                               name))
-                    arrange(beacon)
-                    # The decider's own call, which is the whole point:
-                    # None here *is* the decline, and it costs no budget.
-                    task = beacon._egress_task(verb)
-                    if task is None or verb in DIALS:
-                        continue
-                    # The real verb, and nothing else in this cycle.
-                    answer = beacon._exec_egress(task)
-                    self.assertFalse(
-                        answer.startswith("[error]"),
-                        "`egress %s` refuses (%s) and the decider would "
-                        "spend an attempt of the budget to find out"
-                        % (task, answer.split(".")[0][:90]))
+        # Every situation above is one where the rungs have **nothing**,
+        # which is what makes "any `[error]` is a refusal" sound here: a
+        # verb that declines never acts, so no error can be the report of
+        # a real attempt. The opposite case -- a published document that
+        # does offer something, where a named argument may still be
+        # absent from it -- cannot be run this way, because the verb then
+        # reaches real hardware and a real portal. It is the next test.
+        # What a *model* can put in an argument, which is where this half
+        # of the property comes from: a 0.5 b model names what it read in
+        # its prompt, and this design's own measurements record it naming
+        # things that are not available.
+        arguments = ("", "GuestWifi", "CorpSecure", "corp\\alice", "nobody",
+                     "1", "9", "http://10.0.0.1:3128",
+                     "http://10.0.0.9/wpad.dat", "http://nowhere:8080")
+        for shape, given in shapes.items():
+            extra = dict(given)
+            latched = extra.pop("latched", False)
+            for label, arrange in situations.items():
+                for verb in module.EGRESS_VERBS:
+                    for argument in arguments:
+                        with self.subTest(build=shape, situation=label,
+                                          verb=verb, argument=argument):
+                            beacon = self.beacon(hours_dark=24,
+                                                 document=False, **extra)
+                            # A clean directory per situation: this class
+                            # shares one state directory across a test, so
+                            # a window or a borrow file left by the
+                            # situation before would decide this one.
+                            for name in sorted(os.listdir(
+                                    beacon._way_out_state_dir)):
+                                os.unlink(os.path.join(
+                                    beacon._way_out_state_dir, name))
+                            arrange(beacon)
+                            # `proxies` is a read-only property over
+                            # `_discovered`, which is what `discover_all`
+                            # fills; written here so the verb selects
+                            # without a discovery running.
+                            beacon._proxy._discovered = [
+                                dict(candidate) for candidate in candidates]
+                            if latched:
+                                beacon._gsocket_problem = \
+                                    "the configured binary_path is not there"
+                            # The decider's own call, which is the whole
+                            # point: None here *is* the decline, and it
+                            # costs no budget.
+                            task = beacon._egress_task(verb, argument)
+                            if task is None:
+                                continue
+                            # The real verb, and nothing else in this
+                            # cycle.
+                            answer = beacon._exec_egress(task)
+                            self.assertFalse(
+                                answer.startswith("[error]"),
+                                "`egress %s` refuses (%s) and the decider "
+                                "would spend an attempt of the budget to "
+                                "find out"
+                                % (task, answer.split(".")[0][:90]))
+
+    def test_a_proxy_argument_is_not_declined_against_an_empty_list(self):
+        # The limit of the check above, and it has to be a limit: with no
+        # discovered list at all `_egress_select_proxy` runs a fresh
+        # discovery and selects from *that*, so declining here would
+        # refuse an attempt that could have worked. The decline is only
+        # about a list that exists and does not hold the named thing.
+        beacon = self.beacon(hours_dark=24, document=False)
+        self.assertEqual(list(beacon._proxy.proxies), [],
+                         "this case needs a beacon that has discovered "
+                         "nothing")
+
+        self.assertEqual(beacon._egress_nothing_to_work_on(
+            "proxy", "http://10.0.0.1:3128"), "")
+        self.assertEqual(beacon._egress_task("proxy",
+                                             "http://10.0.0.1:3128"),
+                         "proxy http://10.0.0.1:3128")
+
+    def test_an_argument_naming_what_is_not_offered_declines(self):
+        # The other half of the property above, and the half a review
+        # found missing: with a document and a borrow file that **do**
+        # offer something, a decision's argument may still name something
+        # else -- a closed SSID, an account the scout never captured, a
+        # proxy that is not on the discovered list -- and each of those is
+        # a refusal this beacon can read off the files it is already
+        # holding. Asserted through `_egress_task` only, because the
+        # verbs would reach real hardware and a real portal from here.
+        #
+        # Derived from the published data rather than listed, which is the
+        # round-ten ruling: the decline asks the owner of the fact
+        # (`_radio_open_ssids`, `_borrowable_credentials`, the discovered
+        # list) instead of carrying a second copy of it.
+        from software.scout import handoff
+
+        beacon = self.beacon(hours_dark=24, document=False)
+        handoff.write_document(beacon._way_out_state_dir, {
+            "version": handoff.DOCUMENT_VERSION, "published": time.time(),
+            "evidence": beacon._egress_state(),
+            "tap": {"flags": [], "ssids": [{"ssid": "GuestWifi",
+                                            "open": True},
+                                           {"ssid": "CorpSecure",
+                                            "open": False}]},
+            "identity_pre_spent": False, "recommendation": None})
+        handoff.write_borrow(beacon._way_out_state_dir, {
+            "credentials": [{"kind": "proxy-basic", "user": "corp\\alice",
+                             "secret": "s3cret", "where": "10.0.0.1:3128"}],
+            "portal": {"url": "http://portal.lan/login", "body": "a=1"}})
+        beacon._proxy._discovered = [
+            {"url": "http://10.0.0.1:3128", "source": "env"},
+            {"url": "http://10.0.0.9/wpad.dat", "source": "wpad",
+             "is_pac": True}]
+
+        # What each verb's own selector would accept, by the rule each
+        # verb documents: an SSID the scout saw open; a usable credential
+        # by account or by its number; a discovered proxy by URL or by its
+        # number, and a PAC entry is not selectable at all.
+        offered = {
+            "radio": {"GuestWifi"},
+            "credential": {"corp\\alice", "1"},
+            "proxy": {"http://10.0.0.1:3128", "1"},
+        }
+        arguments = ("GuestWifi", "CorpSecure", "corp\\alice", "nobody", "1",
+                     "2", "9", "http://10.0.0.1:3128",
+                     "http://10.0.0.9/wpad.dat", "http://nowhere:8080")
+        for verb, available in offered.items():
+            # The bare form first: with something on offer, every one of
+            # the three picks it and the cycle is an attempt, not a
+            # decline. Without this the test would pass on a decline that
+            # refuses everything.
+            with self.subTest(verb=verb, argument="<none>"):
+                self.assertIsNotNone(
+                    beacon._egress_task(verb),
+                    "`egress %s` declined with something on offer" % verb)
+            for argument in arguments:
+                with self.subTest(verb=verb, argument=argument):
+                    task = beacon._egress_task(verb, argument)
+                    if argument in available:
+                        self.assertEqual(task, "%s %s" % (verb, argument))
+                    else:
+                        self.assertIsNone(
+                            task,
+                            "`egress %s %s` names something this host does "
+                            "not offer and an attempt of the budget would "
+                            "have been spent finding that out"
+                            % (verb, argument))
+
+    def test_a_latched_carrier_declines_as_a_missing_one_does(self):
+        # The build-level drop cannot see this one: `_gsocket_start`
+        # latches `_gsocket_problem` at *runtime* -- a binary that is not
+        # there, one whose digest moved, or the restart ceiling reached --
+        # and nothing clears it for the life of the process. So a build
+        # with `c2.fallback.gsocket` on keeps its rule, and from the
+        # moment the latch sets, every attempt is a refusal nothing on
+        # this host can change.
+        beacon = self.beacon(hours_dark=24, gsocket=True,
+                             policy=self.rules("gsocket", "rediscover"))
+        self.assertEqual([number for number, _ in beacon._egress_rules],
+                         [1, 2], "the rule was dropped, so this test is "
+                                 "about the wrong thing")
+        self.assertEqual(beacon._egress_nothing_to_work_on("gsocket"), "",
+                         "it declined before the latch was set")
+
+        beacon._gsocket_problem = "the configured binary_path is not there"
+        self.assertIn("latched off",
+                      beacon._egress_nothing_to_work_on("gsocket"))
+        asked = self.record_attempts(beacon)
+        self.assertTrue(beacon._egress_act())
+        self.assertEqual(asked, ["rediscover"],
+                         "the latched carrier took the cycle")
+        self.assertEqual(beacon._egress_spent, 1)
+
+    def test_the_restart_delay_is_not_a_decline(self):
+        # The other half, and the reason the decline reads
+        # `_gsocket_problem` and not `_gsocket_start`'s whole answer: the
+        # restart delay refuses *this* cycle and may pass on the next, so
+        # declining on it would be refusing an attempt that could work.
+        beacon = self.beacon(hours_dark=24, gsocket=True,
+                             policy=self.rules("gsocket"))
+        beacon._gsocket_started_at = time.monotonic()
+        beacon._gsocket_starts = 1
+        self.assertEqual(beacon._egress_nothing_to_work_on("gsocket"), "")
+
+    def test_every_proxy_verb_declines_on_a_build_that_forbids_proxies(self):
+        # The prohibition lived inside the branch for the scout's two
+        # verbs and tested `credential` alone, so the other two members of
+        # `_EGRESS_PROXY_VERBS` spent an attempt each on a refusal the
+        # *build* guarantees -- and `_egress_usable` cannot filter that,
+        # because a model's recommendation does not come through it.
+        beacon = self.beacon(hours_dark=24, proxy_mode="none", gsocket=True,
+                             policy=self.rules("gsocket"))
+        for verb in beacon._EGRESS_PROXY_VERBS:
+            with self.subTest(verb=verb):
+                self.assertIn("c2.proxy.mode",
+                              beacon._egress_nothing_to_work_on(verb))
+                self.assertIsNone(beacon._egress_task(verb))
+
+        # And through the whole cycle, from the path no reader filters.
+        asked = self.record_attempts(beacon)
+        self.publish(beacon, {"verb": "rediscover", "chose": "model"})
+        self.assertTrue(beacon._egress_act())
+        self.assertEqual(asked, ["gsocket"])
+        self.assertEqual(beacon._egress_spent, 1)
 
     def test_a_build_that_forbids_proxies_declines_the_credential_verb(self):
         # Two places, because two paths reach the verb: the rule is

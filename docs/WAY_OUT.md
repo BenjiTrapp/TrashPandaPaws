@@ -220,6 +220,13 @@ the state directory and `software/main.py` polls it.
 - **Not offered at all without a fresh scout document**, because that is where
   the pre-spent fact lives. The safe answer to an unknown is not to make the
   one irreversible move.
+- **A sequence that misses its three-minute deadline is stopped, not left
+  running.** It is a thread inside a bounded capture at that point, and a
+  device slow enough to miss the deadline reaches the rewrite rules
+  afterwards — which would take the identity while the one durable record
+  of that irreversible move says it was not taken, with the one-shot spent
+  and the restore disarmed. So the deadline tears the sequence down and
+  puts this implant's own address back.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 
@@ -299,10 +306,24 @@ arithmetic decides whether each may be taken, and when it refuses one the
 your rules in your own order. So a policy whose first matching rule is loud
 does not silence the quiet rules below it, and a model that keeps naming
 `identity` falls back to your policy rather than taking the cycle with it. A
-refused rung costs no budget, and every refusal is logged with its numbers. A recommendation may also carry an **argument** — which SSID,
-which account — and it is passed to the verb; one with whitespace in it is
-dropped, because the task string is split on whitespace and a model wrote
-that string.
+refused rung costs no budget, and every refusal is logged with its numbers.
+
+**And neither does a move this host has nothing for.** A refusal the build
+or the situation *guarantees* is declined before the attempt rather than
+discovered by making it: no carrier in the build or one whose binary
+latched the leg off, a borrow file with nothing borrowable in it, no open
+SSID in range, a rung 4 already asked. Each would otherwise have cost an
+attempt — three of them end a `budget: 3` window — and the carrier latch
+behind the decider does not fire on a cycle the decider says it acted on.
+
+A recommendation may also carry an **argument** — which SSID, which
+account, which discovered proxy — and it is passed to the verb; one with
+whitespace in it is dropped, because the task string is split on whitespace
+and a model wrote that string. **The argument is part of what is checked**:
+an SSID the scout saw closed, an account it never captured or a proxy that
+is not on the discovered list is a refusal this beacon can read off the
+files it is already holding, so it declines instead of spending an attempt
+to find out.
 
 A model may propose its own `P(success)`. It is clamped to ±0.2 of the
 built-in prior, and it can move a crossing earlier within that latitude —
@@ -315,6 +336,15 @@ at hour 5 — the irreversible move offered before the implant had ever been
 allowed to try its own radio. A decision that passed *only* because of the
 override is marked as such in the trail, and a refusal names the quieter
 rung that is still holding it back.
+
+**With `model.enabled` off, an estimate in a document is dropped and the
+recommendation is kept.** The reader checks your coefficient and threshold
+against the ladder, and it widens that check by the clamp's own latitude
+only when this build's model is on — so a configuration accepted with the
+model off was accepted on the promise that no estimate could arrive. The
+scout is a second process reading the same file at its own start time, and
+restarting the beacon does not restart it, so the beacon decides what it
+may honour from its own block rather than from the other unit's.
 
 ## The block you write
 
