@@ -376,7 +376,7 @@ c2:
   way_out:
     enabled: false
     # The beacon and the scout meet here; the table further down says
-    # which six files this puts on the disk. NOT under /tmp:
+    # which seven files this puts on the disk. NOT under /tmp:
     # both implant units set PrivateTmp=true, so each process would get its
     # own and the handoff would silently never happen. The reader refuses a
     # /tmp path by name.
@@ -469,7 +469,7 @@ than the open window — is written precisely because that happens. If you
 pull a device for any reason, that file is the one to look for.
 
 **What this puts on the implant's disk**, under `state_dir`, 0600 in a 0700
-directory — six files and not the "two" an earlier draft of this page
+directory — seven files and not the "two" an earlier draft of this page
 claimed, because the forensic footprint of a device built to look like an IP
 phone is the one number that has to be right:
 
@@ -481,6 +481,25 @@ phone is the one number that has to be right:
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
 | `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads to undo a rule it did not install |
+| `way_out_radio.pid` | `dhclient` | rung 3's client, so that rung 4's teardown releases its own lease and not this one |
+
+**And what it leaves outside that directory**, which the list above does
+not cover and a reader pulling a device needs:
+
+- `/run/raccoon-nac.pid` and `/run/raccoon-nac.leases`, rung 4's own DHCP
+  client files. `/run` is tmpfs on the images this ships on, so both go
+  at the next boot; the default lease file would have been mode 0644
+  under `/var/lib/dhcp`, naming the address this implant took as the
+  host, its gateway and its resolver.
+- `/etc/resolv.conf`, if rung 4 reached its DHCP arm: `dhclient`'s
+  default script rewrites it and nothing here snapshots it first. The
+  teardown cannot put it back.
+- The bridge's `group_fwd_mask` (`0x0` to `0x8`) and one `ebtables`
+  FORWARD ACCEPT rule for the EAPOL group address, both of which rung 4
+  needs and **keeps**: the teardown re-applies the rule deliberately, so
+  that a host whose 802.1X exchange is in flight is not cut off by the
+  teardown. A build that never enabled `nac_bypass` has them after one
+  rung-4 attempt, refused or not.
 
 The directory's mode is enforced on every write, not only when it is
 created, and a symlink in place of any of these is refused rather than

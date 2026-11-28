@@ -573,6 +573,42 @@ class TestTheRadioVerb(RadioCase):
                      "iw dev wlan0 disconnect",
                      "ip link set wlan0 down"):
             self.assertIn(undo, joined, joined)
+        # **And the one whose effect is a process.** `-1` bounds the
+        # first acquisition and does not stop `dhclient` daemonising once
+        # it has a lease, and nothing ended it -- so every attempt left a
+        # client renewing on the guest SSID for the life of the device,
+        # from an unknown MAC, after a rollback whose own sentence says
+        # every step was undone. With its own `-pf`, because the default
+        # pid file is shared with rung 4's client and a release ends
+        # whatever that file names.
+        released = [command for command in joined
+                    if command.startswith("dhclient -r")]
+        self.assertEqual(len(released), 1, joined)
+        self.assertIn("-pf", released[0])
+        self.assertIn("way_out_radio.pid", released[0])
+        self.assertLess(joined.index(released[0]),
+                        joined.index("iw dev wlan0 disconnect"),
+                        "the lease was released after the interface was "
+                        "disconnected, so it left from nowhere")
+
+    def test_the_rungs_own_dhclient_does_not_share_a_pid_file(self):
+        # The two clients used dhclient's default `/var/run/dhclient.pid`
+        # between them, and `dhclient -r` ends whatever that names: so
+        # rung 4's teardown released *this* rung's client and left its
+        # own, which leased the host's address back twenty seconds after
+        # the teardown whose line says the bridge is transparent again.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        beacon._exec_egress("radio")
+
+        asked = [" ".join(argv) for argv in ran
+                 if argv and argv[0] == "dhclient"]
+        self.assertTrue(asked, "the rung never ran a client")
+        for command in asked:
+            with self.subTest(command=command):
+                self.assertIn("-pf", command)
+                self.assertIn("way_out_radio.pid", command)
 
     def test_a_failure_to_associate_rolls_back_and_says_which_ssid(self):
         beacon = self.beacon(tap=self.open_ssid())

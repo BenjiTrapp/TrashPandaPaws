@@ -557,18 +557,64 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
-    def test_stop_bounces_the_bridge_even_with_no_host_discovered(
+    def test_the_bridge_gets_its_own_address_back_and_not_the_nics(
             self, mock_rq, mock_run):
-        # Not a defect of `stop()` -- it is the teardown and the bridge
-        # has to go down to be re-addressed -- but the fact the way out's
-        # rung-4 deadline branches on, recorded here because it is a fact
-        # about *this* class and `main.py`'s test uses a fake. The
-        # implant's own address is read at the top of `discover_hosts`,
-        # before the capture that may find nothing, so `implant_mac` is
-        # set on a sequence that never got a victim and this bounce
-        # happens on a bridge with nothing installed on it. A Linux
-        # bridge with its master down does not forward, so that is the
-        # downstream host's network for the length of three commands.
+        # A Linux bridge takes the **lowest** of its enslaved ports'
+        # addresses, so the bridge's own address is the downstream NIC's
+        # whenever that one is lower -- and `implant_mac` is the
+        # *upstream* NIC's, read at the top of discovery. The teardown
+        # wrote `implant_mac`, so on such a device it put an address on
+        # the bridge that the bridge had never had, and on the rung-4
+        # refusal path -- which never changes the MAC at all -- that made
+        # the teardown the thing that put a second address on an 802.1X
+        # port.
+        #
+        # The two are *different* here on purpose: every other case in
+        # this file sets them equal, which is why a mutation that read
+        # `implant_mac` instead of the bridge survived them all.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.implant_mac = "ee:91:1b:08:46:9a"      # the upstream NIC
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        bridge = {"mac": "ae:22:55:f6:65:1b"}      # the downstream NIC's
+        mock_rq.side_effect = lambda command, *a, **k: (
+            bridge.__setitem__("mac", command.rsplit(" ", 1)[1])
+            if command.startswith("ip link set dev br0 address ") else None)
+
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: bridge["mac"]):
+            self.assertTrue(nac.apply_rewrite_rules())
+            self.assertEqual(nac._mac_taken, "ae:22:55:f6:65:1b",
+                             "the sequence remembered something other than "
+                             "the address the bridge had")
+            nac.stop()
+
+        self.assertEqual(bridge["mac"], "ae:22:55:f6:65:1b",
+                         "the bridge did not get its own address back")
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("ip link set dev br0 address ae:22:55:f6:65:1b", ran)
+        self.assertEqual(
+            [c for c in ran if "address ee:91:1b:08:46:9a" in c], [],
+            "the teardown put the upstream NIC's address on the bridge: %r"
+            % (ran,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_stop_does_not_touch_a_mac_it_never_changed(self, mock_rq,
+                                                        mock_run):
+        # It used to. `stop()` wrote `implant_mac` -- the *upstream
+        # NIC's* address -- whenever that field was set, and
+        # `discover_hosts` sets it at its first line, before the capture
+        # that may find nothing. A Linux bridge takes the lowest of its
+        # ports' addresses, so on a device whose downstream NIC is the
+        # lower one that teardown invented an address the bridge had
+        # never had -- and did it on the rung-4 refusal path, which never
+        # changes the MAC at all. The teardown was then the thing that
+        # put a second address on an 802.1X port.
+        #
+        # A bridge with its master down does not forward either, so this
+        # was the downstream host's network for three commands as well.
         mock_run.return_value = _completed()
         nac = _make_nac()
         nac.implant_mac = "00:11:22:33:44:55"      # discovery got this far
@@ -576,9 +622,9 @@ class TestTeardown(_TheBridgeAgrees):
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        self.assertIn("ip link set br0 down", ran)
-        self.assertIn("ip link set dev br0 address 00:11:22:33:44:55", ran)
-        self.assertIn("ip link set br0 up", ran)
+        self.assertEqual([c for c in ran if "link set" in c], [],
+                         "the teardown re-addressed a bridge it had not "
+                         "changed: %r" % (ran,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
@@ -599,11 +645,16 @@ class TestTeardown(_TheBridgeAgrees):
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         nac.victim_ip = "10.0.0.9"
         nac.gateway_ip = "10.0.0.254"
+        # What `apply_rewrite_rules` records when it changes the bridge's
+        # address: the address the *bridge* had, read out of sysfs. Not
+        # `implant_mac`, which is the upstream NIC's and need not be the
+        # bridge's at all.
+        nac._mac_taken = "00:11:22:33:44:55"
         nac.configure_network()
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        self.assertIn("ip addr add 10.0.0.9/24 dev br0", ran,
+        self.assertIn("ip addr replace 10.0.0.9/24 dev br0", ran,
                       "the address was never taken, so this measures "
                       "nothing")
         self.assertIn("ip route del default via 10.0.0.254 dev br0", ran)
@@ -613,11 +664,11 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertLess(ran.index("ip addr del 10.0.0.9/24 dev br0"),
                         ran.index("ip link set dev br0 address "
                                   "00:11:22:33:44:55"))
-        # And **not** by flushing, which this project ruled out one rung
-        # lower: it takes an operator's management address with it.
-        self.assertEqual([c for c in ran if "addr flush" in c],
-                         ["ip addr flush dev br0"],
-                         "the teardown flushed the bridge: %r" % (ran,))
+        # And **nothing** flushes, on either side: a flush takes an
+        # operator's management address with it and the teardown cannot
+        # invert one.
+        self.assertEqual([c for c in ran if "addr flush" in c], [],
+                         "the bridge was flushed: %r" % (ran,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
@@ -634,15 +685,23 @@ class TestTeardown(_TheBridgeAgrees):
         nac = _make_nac()
         nac.implant_mac = "00:11:22:33:44:55"
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac._mac_taken = "00:11:22:33:44:55"
         nac.configure_network()
         self.assertTrue(nac._lease_taken, "this is the static arm, not the "
                                           "DHCP one")
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        self.assertIn("dhclient -nw br0", ran)
-        self.assertIn("dhclient -r br0", ran)
-        self.assertLess(ran.index("dhclient -r br0"),
+        taken = ("dhclient -nw -pf /run/raccoon-nac.pid "
+                 "-lf /run/raccoon-nac.leases br0")
+        released = ("dhclient -r -pf /run/raccoon-nac.pid "
+                    "-lf /run/raccoon-nac.leases br0")
+        self.assertIn(taken, ran)
+        # Released through **this** client's own pid file, or the release
+        # ends whichever client wrote dhclient's default one -- the radio
+        # rung's, when that rung has run since.
+        self.assertIn(released, ran)
+        self.assertLess(ran.index(released),
                         ran.index("ip link set dev br0 address "
                                   "00:11:22:33:44:55"),
                         "the lease was released after the bridge gave the "
@@ -780,6 +839,10 @@ class TestTeardown(_TheBridgeAgrees):
     def test_stop_restores_original_mac(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
+        # The address the bridge had when the sequence changed it, which
+        # is what `apply_rewrite_rules` records and the only thing that
+        # can put it back.
+        nac._mac_taken = "00:11:22:33:44:55"
         nac.victim_mac = "de:ad:be:ef:00:01"
         nac.implant_mac = "00:11:22:33:44:55"
         nac.stop()
@@ -822,8 +885,20 @@ class TestConfigureNetwork(unittest.TestCase):
         nac.gateway_ip = "10.0.0.1"
         nac.configure_network()
 
-        mock_rq.assert_any_call("ip addr add 10.0.0.42/24 dev br0")
-        mock_rq.assert_any_call("ip route add default via 10.0.0.1 dev br0")
+        # `replace` and not `add`, and no flush before it: the flush
+        # deleted every address on the bridge, including the one an
+        # operator manages this implant on, and nothing could put it
+        # back -- the same reason this project refused a flush one rung
+        # lower down. `replace` also makes the second run of the
+        # sequence idempotent, which the restore does at every boot.
+        mock_rq.assert_any_call("ip addr replace 10.0.0.42/24 dev br0")
+        mock_rq.assert_any_call(
+            "ip route replace default via 10.0.0.1 dev br0")
+        self.assertEqual(
+            [call[0][0] for call in mock_rq.call_args_list
+             if "addr flush" in call[0][0]], [],
+            "the bridge was flushed, which takes an operator's own "
+            "address with it")
 
     @patch("software.nac_bypass._run_quiet")
     def test_dhcp_fallback(self, mock_rq):
@@ -832,7 +907,14 @@ class TestConfigureNetwork(unittest.TestCase):
         nac.gateway_ip = None
         nac.configure_network()
 
-        mock_rq.assert_any_call("dhclient -nw br0")
+        # Its own pid and lease files: both of this project's DHCP
+        # clients used dhclient's defaults, so they shared
+        # `/var/run/dhclient.pid` -- and `dhclient -r` ends whatever that
+        # names, which made this sequence's teardown kill the radio
+        # rung's client and leave this one renewing the host's lease.
+        mock_rq.assert_any_call(
+            "dhclient -nw -pf /run/raccoon-nac.pid "
+            "-lf /run/raccoon-nac.leases br0")
 
 
 class TestStopCanActuallyStopIt(unittest.TestCase):
@@ -866,8 +948,19 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
         between `_run_sequence`'s second check and the bridge taking the
         host's address, which nothing read the flag in.
         """
+        # The bridge's own address, and what the kernel answers about it:
+        # it is the lowest of the enslaved ports' addresses until this
+        # sequence writes one, and the victim's afterwards. Modelled
+        # rather than fixed, because `apply_rewrite_rules` reads it
+        # *before* the change to know what to put back -- a stand-in
+        # that answered `victim_mac` from the start made that read
+        # return the host's address and the teardown "restore" it.
+        bridge = {"mac": "00:11:22:33:44:55"}
+
         def run_quiet(command, *_args, **_kwargs):
             ran.append(command)
+            if command.startswith("ip link set dev %s address " % nac.bridge):
+                bridge["mac"] = command.rsplit(" ", 1)[1]
             if stop_on and stop_on in command:
                 nac._running = False
             return _completed()
@@ -900,7 +993,7 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
                 patch("software.nac_bypass._run", run),
                 patch("software.nac_bypass.time.sleep", lambda _s: None),
                 patch.object(type(nac), "_bridge_mac",
-                             lambda self: self.victim_mac))
+                             lambda _self: bridge["mac"]))
 
     def test_a_stop_during_discovery_leaves_the_mac_where_it_was(self):
         # The sharp case, and the one the way out's rung 4 restore
@@ -1040,7 +1133,8 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
         self.assertTrue(self.ok(nac.victim_ip) and self.ok(nac.gateway_ip),
                         "this arrangement is the static branch, and it "
                         "needs both addresses for that to be true")
-        for fragment in ("ip addr add", "ip route add default", "dhclient"):
+        for fragment in ("ip addr replace", "ip route replace default",
+                         "dhclient"):
             with self.subTest(command=fragment):
                 self.assertEqual(
                     [c for c in ran if fragment in c], [],
@@ -1078,7 +1172,7 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
         # and `_discover_via_arp`'s answer for a given capture is its
         # business and not this test's.
         address = "%s/24" % nac.victim_ip
-        self.assertIn("ip addr add %s dev br0" % address, ran)
+        self.assertIn("ip addr replace %s dev br0" % address, ran)
         taken = len(ran)
 
         nac.stop()
@@ -1262,8 +1356,8 @@ class TestThePhaseIsWhatTheKernelAgreesTo(unittest.TestCase):
         # the bridge under an identity the bridge refused.
         went_on = [command for command in recorded
                    if "dhclient" in command
-                   or "ip addr add" in command
-                   or "route add default" in command]
+                   or "ip addr replace" in command
+                   or "route replace default" in command]
         self.assertEqual(went_on, [],
                          "the sequence configured the network under an "
                          "identity the bridge refused: %r" % (went_on,))
@@ -1308,12 +1402,12 @@ class TestThePhaseIsWhatTheKernelAgreesTo(unittest.TestCase):
 
         self.assertEqual(nac._phase, "active")
         addressed = [command for command in recorded
-                     if "ip addr add" in command or "dhclient" in command]
+                     if "ip addr replace" in command or "dhclient" in command]
         self.assertTrue(addressed,
                         "the identity was taken and the bridge was never "
                         "given an address: configure_network did not run")
         self.assertTrue([command for command in recorded
-                         if "route add default" in command
+                         if "route replace default" in command
                          or "dhclient" in command])
 
     def test_apply_rewrite_rules_says_it_did(self):

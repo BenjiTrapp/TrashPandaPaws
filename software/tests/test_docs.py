@@ -3482,8 +3482,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                              line.strip())
             if found:
                 rows[found.group(1)] = found.group(2).strip().lower()
-        self.assertEqual(len(rows), 6,
-                         "the table has %d file rows, not six: %r"
+        self.assertEqual(len(rows), 7,
+                         "the table has %d file rows, not seven: %r"
                          % (len(rows), sorted(rows)))
 
         state = _scratch.scratch(self, "raccoon-doc-")
@@ -3530,6 +3530,11 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.assertIn("scout", rows[handoff.DOCUMENT_NAME])
         self.assertIn("scout", rows[handoff.BORROW_NAME])
         self.assertIn("dhclient", rows["way_out_radio.lease"])
+        # The pid file is the same client's, and it is in the table for
+        # the same reason the lease is: it is a file this feature puts on
+        # the implant's disk, and the footprint is the number this page
+        # says has to be right.
+        self.assertIn("dhclient", rows["way_out_radio.pid"])
 
     def test_the_measurement_summary_matches_the_design_it_summarises(self):
         # Every number in the summary is a rounding of one in the design's
@@ -3647,6 +3652,10 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "that the teardown undoes both halves")
         self.claim("what it cannot put back", "/etc/resolv.conf",
                    "the one residue the teardown leaves")
+        self.claim("and what it leaves outside that directory",
+                   "a reader pulling a device needs",
+                   "that the page lists the residue outside the state "
+                   "directory")
         self.denies("so the teardown deletes exactly what it added",
                     "flush the bridge, which",
                     "that the teardown does not flush")

@@ -1075,6 +1075,57 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                 "would read here as a refusal that cost nothing: %r"
                 % (seam, sorted(set(fired))))
 
+    def test_an_argument_of_four_thousand_digits_is_not_an_index(self):
+        # `int()` of a decimal string longer than 4300 digits **raises**
+        # on Python 3.10.7 and later, and both selectors call it from
+        # `_egress_task` -- outside the `try` that `_egress_act` wraps
+        # `_exec_egress` in, on a thread with no guard above it. The
+        # suite runs on 3.9, where the limit does not exist, so this is
+        # invisible to CI exactly as the `/tmp` state directory was; the
+        # shipped image's venv is 3.11. Asserted as the *answer* rather
+        # than as "it does not raise", so it holds on either version.
+        from software.scout import handoff
+
+        beacon = self.beacon(hours_dark=24, document=False)
+        handoff.write_borrow(beacon._way_out_state_dir, {
+            "credentials": [{"kind": "proxy-basic", "user": "corp\\alice",
+                             "secret": "s3cret", "where": "10.0.0.1:3128"}],
+            "portal": None})
+        beacon._proxy._discovered = [{"url": "http://10.0.0.1:3128",
+                                      "source": "env"}]
+        enormous = "1" * 4301
+
+        self.assertIsNone(beacon._egress_credential_named(
+            enormous, beacon._borrowable_credentials(
+                handoff.read_borrow(beacon._way_out_state_dir))))
+        self.assertIsNone(beacon._egress_proxy_named(
+            enormous, list(beacon._proxy.proxies)))
+
+        # **And this assertion cannot distinguish the bound from its
+        # absence on this interpreter**, which is recorded rather than
+        # worked around: the suite runs on 3.9, where `int()` of any
+        # length succeeds and a 4301-digit index is simply out of range,
+        # so the answer is None either way. On 3.10.7 and later the
+        # conversion *raises*, and `_egress_task` runs outside the `try`
+        # `_egress_act` wraps `_exec_egress` in, on a thread with no
+        # guard above it -- so there the same input costs the beacon its
+        # loop. Simulating it by patching the builtin was tried and is
+        # worse than useless: `int` is also the second argument of
+        # `isinstance` all over this file, so the stand-in broke readers
+        # that have nothing to do with this.
+        for verb in ("credential", "proxy", "radio"):
+            with self.subTest(verb=verb):
+                try:
+                    task = beacon._egress_task(verb, enormous)
+                except Exception as exc:
+                    self.fail(
+                        "`_egress_task(%r, <4301 digits>)` raised %s: %s"
+                        % (verb, type(exc).__name__, exc))
+                self.assertIsNone(
+                    task,
+                    "`egress %s` would have run on an argument no list "
+                    "has" % verb)
+
     def test_a_proxy_argument_is_not_declined_against_an_empty_list(self):
         # The limit of the check above, and it has to be a limit: with no
         # discovered list at all `_egress_select_proxy` runs a fresh

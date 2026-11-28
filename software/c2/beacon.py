@@ -2337,6 +2337,13 @@ _WAY_OUT_IDENTITY_NAME = "way_out_identity.json"
 # for that survives a restart of this process: see
 # `Beacon._radio_lease_address`.
 _WAY_OUT_RADIO_LEASE_NAME = "way_out_radio.lease"
+# This rung's own `dhclient` pid file. Both of this project's DHCP
+# clients used dhclient's default -- `/var/run/dhclient.pid` -- and
+# `dhclient -r` ends whatever that file names, so rung 4's teardown
+# released *this* client and left its own renewing a lease taken under
+# the downstream host's identity. Under the state directory with the
+# lease, which is mode 0700 and the one place this design puts files.
+_WAY_OUT_RADIO_PID_NAME = "way_out_radio.pid"
 _WAY_OUT_STATE_VERSION = 1
 _WAY_OUT_DOCUMENT_VERSION = 1
 _WAY_OUT_BORROW_VERSION = 1
@@ -10794,7 +10801,11 @@ class Beacon:
         # `-1` is one attempt and then give up, and `-sf /bin/true` is the
         # whole point: dhclient's default script installs a **default
         # route**, which is the one thing this rung may never do.
+        # `-pf` as well, for the reason the constant gives: the default
+        # pid file is shared with rung 4's client, and a release reads it
+        # to find the client to end.
         failure = step(["dhclient", "-1", "-sf", "/bin/true", "-lf", lease,
+                        "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
                         iface])
         if failure:
             return self._radio_rollback(
@@ -10866,7 +10877,20 @@ class Beacon:
         rule and its table-100 route behind. The commands are idempotent:
         deleting a rule that is not there is a non-zero exit and nothing
         else, and `_radio_run` reports rather than raises.
+
+        **Including the one whose effect is a process.** `-1` bounds the
+        first acquisition and does not stop `dhclient` daemonising once
+        it has a lease, and nothing here ended it -- so every attempt
+        left a client renewing on the guest SSID for the life of the
+        device, from an unknown MAC, with its own hostname in option 12,
+        after a rollback whose own sentence says every step was undone.
+        The release goes first, while the interface still has the
+        address it is releasing.
         """
+        self._radio_run(["dhclient", "-r", "-sf", "/bin/true",
+                         "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
+                         "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
+                         iface], timeout=self._RADIO_TIMEOUT)
         self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
         for candidate in [address] + self._radio_lease_address(address):
@@ -12370,6 +12394,24 @@ class Beacon:
         decline asks the owner of the fact rather than re-deriving it.
         """
         if target.isdecimal():
+            # Bounded before `int()`, and the bound is not cosmetic:
+            # `int()` of a decimal string longer than 4300 digits
+            # **raises** on Python 3.10.7 and later, and this runs from
+            # `_egress_task` -- outside the `try` that `_egress_act`
+            # wraps `_exec_egress` in, on a bare thread target. The
+            # suite runs on 3.9, where the limit does not exist; the
+            # implant's own venv on the shipped image is 3.11. Nine
+            # digits is longer than any list this selects from, and a
+            # longer one selects nothing either way.
+            #
+            # **A mutation that removes these two lines cannot be killed
+            # on 3.9**, and that is recorded here rather than engineered
+            # away, as two other by-construction survivors on this
+            # branch are: the answer is None with or without them, and
+            # the difference is a raise that only the newer interpreter
+            # produces. See the test, which says the same.
+            if len(target) > 9:
+                return None
             index = int(target)
             return candidates[index - 1] if 1 <= index <= len(candidates) \
                 else None
@@ -12389,6 +12431,10 @@ class Beacon:
         if not target:
             return usable[0] if usable else None
         if target.isdecimal():
+            # Bounded for the reason `_egress_proxy_named` gives: `int()`
+            # raises above 4300 digits on 3.10.7+, outside the guard.
+            if len(target) > 9:
+                return None
             index = int(target)
             return usable[index - 1] if 1 <= index <= len(usable) else None
         for entry in usable:

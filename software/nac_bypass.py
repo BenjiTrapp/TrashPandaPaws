@@ -28,6 +28,19 @@ from typing import Optional
 
 logger = logging.getLogger("raccoon.nac")
 
+# This sequence's own DHCP client files. Both of the files dhclient keeps
+# -- the pid and the leases -- are per-invocation state, and both of this
+# project's clients used the defaults: so they shared
+# `/var/run/dhclient.pid`, and `dhclient -r` ends whatever that names,
+# which made the teardown here kill the *radio rung's* client and leave
+# this one renewing a lease taken under the host's identity. `/run` is
+# tmpfs on the images this ships on, so neither file survives a reboot;
+# the default lease file is mode 0644 under `/var/lib/dhcp` and names
+# the address this implant took as the host, its gateway and its
+# resolver.
+_NAC_DHCP_PID = "/run/raccoon-nac.pid"
+_NAC_DHCP_LEASE = "/run/raccoon-nac.leases"
+
 
 def _run(cmd: str, check: bool = True) -> subprocess.CompletedProcess:
     logger.debug("exec: %s", cmd)
@@ -97,6 +110,9 @@ class NACBypass:
         self._address_taken = None
         self._route_taken = None
         self._lease_taken = False
+        # And the address the bridge had before this sequence changed it,
+        # read out of sysfs at the moment of the change. See `stop()`.
+        self._mac_taken = None
 
     # ── Phase 1: EAPOL forwarding ──
 
@@ -320,6 +336,20 @@ class NACBypass:
                 "installed is being torn down", self.victim_mac)
             self.stop()
             return False
+        # **And the address the bridge actually has**, read out of sysfs
+        # immediately before it is changed, because that is the only
+        # thing that can put it back. `stop()` used to write
+        # `implant_mac` -- the *upstream NIC's* address -- and a Linux
+        # bridge takes the **lowest** of its ports' addresses, so on a
+        # device whose downstream NIC is the lower one the teardown
+        # invented an address the bridge had never had. On the rung-4
+        # refusal path, which never changes the MAC at all, that made the
+        # teardown the thing that put a second address on an 802.1X port:
+        # this page's own definition of a NAC violation, produced by the
+        # refusal meant to avoid one. `_bridge_mac` is the reader round
+        # nine added for exactly this fact, and it sat eighty lines above
+        # unconsulted.
+        self._mac_taken = self._bridge_mac()
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")
@@ -427,24 +457,42 @@ class NACBypass:
     def configure_network(self):
         """Give the bridge an IP address (DHCP or static victim IP)."""
         if self.victim_ip and self.gateway_ip:
-            # Determine the subnet — assume /24 for typical enterprise
-            prefix = ".".join(self.victim_ip.split(".")[:3])
-            _run_quiet(f"ip addr flush dev {self.bridge}")
-            _run_quiet(f"ip addr add {self.victim_ip}/24 dev {self.bridge}")
-            _run_quiet(f"ip route add default via {self.gateway_ip} dev {self.bridge}")
+            # `replace` and not `add`, and **no flush**. The flush that
+            # stood here deleted every address on the bridge -- including
+            # the one `configs/raccoon.yaml` tells an operator to manage
+            # this implant on -- and nothing could put it back, which is
+            # the reason this project refused a flush one rung lower
+            # down. `replace` is also what makes a second run of the
+            # sequence idempotent, and the restore runs it at every boot.
+            _run_quiet(f"ip addr replace {self.victim_ip}/24 dev {self.bridge}")
+            _run_quiet(
+                f"ip route replace default via {self.gateway_ip} "
+                f"dev {self.bridge}"
+            )
             logger.info("Static IP %s/24 gw %s on %s", self.victim_ip, self.gateway_ip, self.bridge)
             # **Remembered, because `stop()` has to undo exactly this.**
             # Not re-derived there from `victim_ip`: a teardown that
-            # guessed would delete an address this method never added, and
-            # `ip addr flush` -- the obvious shortcut -- is the one this
-            # project has already ruled out a rung lower down, because it
-            # takes an operator's management address with it and nothing
-            # can put that back.
+            # guessed would delete an address this method never added.
             self._address_taken = "%s/24" % self.victim_ip
             self._route_taken = self.gateway_ip
         else:
             logger.info("Running DHCP on %s (MAC already spoofed)", self.bridge)
-            _run_quiet(f"dhclient -nw {self.bridge}")
+            # **Its own pid and lease files.** Both of this feature's DHCP
+            # clients used dhclient's defaults, so they shared
+            # `/var/run/dhclient.pid` -- and `dhclient -r` kills whatever
+            # that file names. The way out's radio rung runs a client of
+            # its own and can run *after* this one, so the release in
+            # `stop()` ended the radio's client and left this one, which
+            # then leased the host's address back twenty seconds after
+            # the teardown whose line says the bridge is transparent.
+            # `/run` rather than `/var/lib/dhcp` for the lease, because
+            # the default file is mode 0644 outside the hardened state
+            # directory and names the address this implant took as the
+            # host, its gateway and its resolver.
+            _run_quiet(
+                f"dhclient -nw -pf {_NAC_DHCP_PID} -lf {_NAC_DHCP_LEASE} "
+                f"{self.bridge}"
+            )
             # `-nw` detaches, so this is a *daemon* holding a lease taken
             # under the host's MAC. Nothing stopped it: it renewed for the
             # life of the device, and its default script had installed a
@@ -560,8 +608,14 @@ class NACBypass:
             # renewing for the life of the device. The release may not
             # reach the server -- `_go_silent`'s rules may still be in --
             # and that is the smaller residue: a lease held until it
-            # expires, against a client that renews for ever.
-            _run_quiet(f"dhclient -r {self.bridge}")
+            # expires, against a client that renews for ever. The pid
+            # and lease files are this client's own, so this cannot end
+            # the radio rung's client instead, which is what the shared
+            # defaults did.
+            _run_quiet(
+                f"dhclient -r -pf {_NAC_DHCP_PID} -lf {_NAC_DHCP_LEASE} "
+                f"{self.bridge}"
+            )
             self._lease_taken = False
         if self._route_taken:
             _run_quiet(
@@ -583,10 +637,17 @@ class NACBypass:
         except Exception:
             pass
 
-        if self.implant_mac:
+        if self._mac_taken:
+            # The address the bridge had when this sequence changed it,
+            # and **only** when it changed it: `implant_mac` is the
+            # upstream NIC's and a bridge takes the lowest of its ports',
+            # so writing that was a change of its own -- on the refusal
+            # path, where nothing had been changed at all.
             _run_quiet(f"ip link set {self.bridge} down")
-            _run_quiet(f"ip link set dev {self.bridge} address {self.implant_mac}")
+            _run_quiet(
+                f"ip link set dev {self.bridge} address {self._mac_taken}")
             _run_quiet(f"ip link set {self.bridge} up")
+            self._mac_taken = None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
         self.enable_eapol_forwarding()
