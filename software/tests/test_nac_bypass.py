@@ -1039,6 +1039,33 @@ class TestTeardown(_TheBridgeAgrees):
                       "the child was left with the teardown's own setting: "
                       "%r" % (ran,))
 
+    @patch("software.nac_bypass._keep_addr_write")
+    @patch("software.nac_bypass._keep_addr_read")
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_restore_that_could_not_be_written_is_said_out_loud(
+            self, mock_rq, mock_run, mock_read, mock_write):
+        # The sibling of the raise side, which reads the same answer: a
+        # restore that fails leaves the operator's `keep_addr_on_down`
+        # at this teardown's own 1, on the bridge and every child,
+        # permanently and silently.
+        mock_run.side_effect = lambda command, *a, **k: _completed(
+            stdout=self.LINKS if command == "ip -o link show" else "")
+        mock_read.side_effect = lambda device: "0"
+        mock_write.side_effect = lambda device, value: value == "1"
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+
+        with self.assertLogs("raccoon.nac", level="WARNING") as logs:
+            nac.stop()
+        said = "\n".join(logs.output)
+        self.assertIn("could not be put back", said)
+        self.assertIn("keep_addr_on_down", said)
+
     def test_a_command_that_cannot_run_is_not_a_raise(self):
         # `_run_quiet`'s docstring says "Never raises." and it caught
         # `TimeoutExpired` only -- so a missing binary came out of it as
@@ -1359,9 +1386,11 @@ class TestTeardown(_TheBridgeAgrees):
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        taken = ("dhclient -1 -sf /bin/true -pf /run/raccoon-nac.pid "
+        taken = ("dhclient -1 -cf /dev/null -sf /bin/true "
+                "-pf /run/raccoon-nac.pid "
                  "-lf /run/raccoon-nac.leases br0")
-        released = ("dhclient -r -sf /bin/true -pf /run/raccoon-nac.pid "
+        released = ("dhclient -r -cf /dev/null -sf /bin/true "
+                "-pf /run/raccoon-nac.pid "
                     "-lf /run/raccoon-nac.leases br0")
         self.assertIn(taken, ran)
         # Released through **this** client's own pid file, or the release
@@ -1584,7 +1613,8 @@ class TestConfigureNetwork(unittest.TestCase):
         # finish, and a `subprocess.run` with no timeout cannot be
         # interrupted at all.
         mock_rq.assert_any_call(
-            "dhclient -1 -sf /bin/true -pf /run/raccoon-nac.pid "
+            "dhclient -1 -cf /dev/null -sf /bin/true "
+                "-pf /run/raccoon-nac.pid "
             "-lf /run/raccoon-nac.leases br0", timeout=90)
 
 

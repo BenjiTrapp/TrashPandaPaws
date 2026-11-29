@@ -246,10 +246,15 @@ policy-routing document uses for its example, so an operator's own rule in it
 was read as this rung's and deleted; and iproute2 prints the table's *name*
 when the host has given it one, so on such a host the rung found none of its
 own rules and left an address configured with its lease already released.
-The lease file was tried for that question twice as well and is wrong both
-ways: it holds the newest block, so a repeat that landed on a different
-address left the first one behind, and reading every block misses the third
-attempt of a deployment because `dhclient` keeps two.
+The lease file was tried as the *only* answer to that question twice, and is
+wrong both ways: it holds the newest block, so a repeat that landed on a
+different address left the first one behind, and reading every block misses
+the third attempt of a deployment because `dhclient` keeps two. It is still
+read **beside** the kernel, for the address a rule no longer points at: a
+rollback whose `ip rule del` succeeded and whose `ip addr del` did not leaves
+one, and the kernel's rule table cannot see it. `dhclient -r` keeps the
+address and its mask in the release block it appends, which is what makes
+that reading possible.
 
 A failure at any step rolls back every step it took, and says so — including
 the client, whose effect is a process and not a table entry. **The interface
@@ -597,6 +602,16 @@ feature's DHCP clients run with `-sf /bin/true`, so `dhclient`'s own
 script never runs — which is also what stops it answering a *release*
 with `ip -4 addr flush`, the one command that would take an operator's
 own management address off the bridge with nothing able to put it back.
+**And neither client announces this device's name.** Debian's
+`/etc/dhcp/dhclient.conf` carries `send host-name = gethostname();`, so
+every exchange put the implant's hostname in DHCP option 12 — measured
+against a real server with its own `/etc/hosts` emptied: `client provides
+name: SEP001BD5A1B2C3`, the cover name out of `configs/raccoon.yaml`, in
+the server's log and its lease database. On a guest WLAN that is an IP
+phone's name on a wireless network under a MAC whose digits do not match
+it; on the tapped network it is a second name for the host's own MAC.
+Both clients run with `-cf /dev/null`, and the lease still carries the
+address, the mask and the router — which is all either reader wants.
 Each client has its own pid and lease file for the same family of
 reason: they shared dhclient's defaults, and a release ends whatever the
 pid file names, so rung 4's teardown used to end rung 3's client and

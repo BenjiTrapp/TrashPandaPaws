@@ -3617,6 +3617,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("`/etc/resolv.conf` is not on that list",
                    "-sf /bin/true",
                    "why the DHCP client's script never runs")
+        self.claim("and neither client announces this device's name",
+                   "option 12",
+                   "that neither DHCP client sends the device's hostname")
         self.claim("they shared dhclient's defaults",
                    "a release ends whatever the pid file names",
                    "why each client has its own pid file")

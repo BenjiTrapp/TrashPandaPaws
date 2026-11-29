@@ -6707,8 +6707,8 @@ def _interval_note(asked, honoured: float) -> str:
         return ""
     # `asked` is already a number at both call sites -- `float(parts[0])`
     # in `sleep` and `int(...)/1000` in `reconfig` -- so there is no
-    # parse to guard here. `NaN` is the one value that reaches this
-    # having survived both of those.
+    # parse to guard here. `NaN` and the infinities are what survive
+    # those two: `float("1e400")` is `inf`, not a raise.
     number = float(asked)
     if number != number:
         return (" (asked %r, which is not an interval; %gs was kept)"
@@ -7056,6 +7056,13 @@ class Beacon:
         # `_leg_recovered` for why that was a defect. `_bound_session` is
         # the one place that reads it.
         self._way_out_source = ""
+        # Whether **this process** brought the radio up, and the default
+        # route this rung's own table held before it took that key. Set
+        # here as well as in the verb, because `_radio_rollback_report`
+        # reads both and `Beacon.stop()` can reach it on a build where
+        # the verb has never run.
+        self._radio_raised = False
+        self._radio_displaced = ""
         # The proxy and headers the implant used on the tapped port,
         # while the radio rung holds a lease. Stashed rather than carried
         # onto the radio -- a proxy on the host's network is not reachable
@@ -11183,7 +11190,18 @@ class Beacon:
         # nine ruled is exactly when it is the only thing left. And an
         # interface this rung never raised may be carrying an operator's
         # own management address, which this verb's own comment posits.
-        self._radio_raised = not self._radio_is_up(iface)
+        #
+        # **The flag is kept once it is true**, because this reading is
+        # made once per attempt and a repeat of the rung is the ordinary
+        # case -- no verb tests its own result. Recomputed from scratch,
+        # the second attempt found the interface up (its own first
+        # attempt raised it), so the rollback left the radio up and said
+        # "as this rung found it" with `rolled` true: measured on a real
+        # kernel with every command succeeding. It is cleared where it
+        # becomes false, which is the rollback that actually downs the
+        # interface.
+        self._radio_raised = (self._radio_raised
+                              or not self._radio_is_up(iface))
         failure = step(["ip", "link", "set", iface, "up"])
         if failure:
             return self._radio_rollback(
@@ -11216,7 +11234,21 @@ class Beacon:
         # attempt, renewing on the guest SSID for the life of the device,
         # and the rollback's release could only ever end the last one.
         self._radio_release(iface)
-        failure = step(["dhclient", "-1", "-sf", "/bin/true", "-lf", lease,
+        # **`-cf /dev/null`, so this device does not announce itself.**
+        # Debian's `/etc/dhcp/dhclient.conf` carries
+        # `send host-name = gethostname();`, so every DHCP exchange put
+        # this implant's hostname in option 12 -- measured against a real
+        # `dnsmasq` with its own `/etc/hosts` emptied: `client provides
+        # name: SEP001BD5A1B2C3`, the cover name out of
+        # `configs/raccoon.yaml`, in the server's log and in its lease
+        # database. On a guest network that is an IP phone's name on a
+        # wireless SSID, from a MAC that does not match the digits in
+        # it; on the tapped network it is a second name for the host's
+        # own MAC. An empty config file is the whole of the fix: the
+        # lease still carries `fixed-address`, `option subnet-mask` and
+        # `option routers`, measured, which is all either reader wants.
+        failure = step(["dhclient", "-1", "-cf", "/dev/null",
+                        "-sf", "/bin/true", "-lf", lease,
                         "-pf", _WAY_OUT_RADIO_PID, iface])
         self._radio_private()
         if failure:
@@ -11242,6 +11274,15 @@ class Beacon:
                 iface, None, "%s could not be given %s: %s"
                 % (iface, address, failure))
 
+        # **What that `replace` is about to displace**, read before it
+        # runs and put back by the rollback. `ip route replace` overwrites
+        # a route with the same key silently, and the key here --
+        # `default dev <iface> table 100` -- can be an operator's own:
+        # nothing reserves table 100, which is the ruling
+        # `_RADIO_RULE_PREF` already makes about the *rules* in it.
+        # `nac_bypass` keeps the same ledger for the main table's default
+        # and for the same reason.
+        self._radio_displaced = self._radio_table_route(iface)
         failure = step(["ip", "route", "replace", "default", "via", router,
                         "dev", iface, "table", self._RADIO_TABLE])
         if failure:
@@ -11353,7 +11394,24 @@ class Beacon:
         # get it wrong.
         leased, prefix, _router = _radio_lease(
             self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
-        self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
+        # **This rung's own route, not the table.** It was `ip route
+        # flush table 100`, which deletes every route an operator has in
+        # that table -- on devices this rung has never named -- and
+        # nothing here could put one back. Nothing reserves table 100;
+        # it is the number every Linux policy-routing document uses for
+        # its example, which is the ruling `_RADIO_RULE_PREF` already
+        # makes about the rules in it and which the route half never
+        # got. Measured: three operator routes in table 100, one of them
+        # on another interface, all gone after one rollback whose
+        # sentence says every step the rung could have taken was undone,
+        # and whose read-back looks only at addresses and rules.
+        #
+        # `default dev <iface>` is the only shape this rung installs, so
+        # that is the only shape it deletes; and what the install's own
+        # `replace` displaced is put back, because `replace` overwrites a
+        # route with that key silently and the key can be an operator's.
+        self._radio_run(["ip", "route", "del", "default", "dev", iface,
+                         "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
         # The address comes off in the **same** loop as the rule, and for
         # the same reason the loop exists: an attempt that failed before
@@ -11382,15 +11440,26 @@ class Beacon:
         # prefix read failing so `bits` is None -- leaves an address with
         # no rule into this table, and the *next* rollback then reports
         # the interface clean. The lease is the file this rung keeps for
-        # exactly that question, which `docs/WAY_OUT.md` already says,
+        # exactly that question -- for the prefix, which the page says,
+        # and for the address, which it now says too --
         # and `dhclient -r` keeps its `fixed-address` and its mask in the
         # release block it appends -- measured. So it is read back here
         # as well as for the prefix.
         candidates = self._radio_installed(iface) or []
         known = [found for found, _bits in candidates]
+        # **The kernel's own length first, the lease's only as a
+        # fallback.** `_radio_lease` answers 24 for a lease it could not
+        # read or one with no `option subnet-mask`, and the state these
+        # two candidates exist for is exactly the one where the rule
+        # reader cannot supply a prefix -- so the guess was what got
+        # used, and `ip addr del <x>/24` against a /22 is refused by the
+        # kernel, measured, leaving the address on the radio with its
+        # lease already released. Twenty lines below, this method
+        # refuses to guess at all.
+        shown_now = self._radio_addresses(iface) or {}
         for extra in (address, leased):
             if extra and extra not in known:
-                candidates.append((extra, prefix))
+                candidates.append((extra, shown_now.get(extra, prefix)))
                 known.append(extra)
         for candidate, bits in candidates:
             if not candidate:
@@ -11435,6 +11504,25 @@ class Beacon:
                             timeout=self._RADIO_TIMEOUT)
             self._radio_raised = self._radio_is_up(iface)
         self._way_out_bind("")
+        # **And the route the install displaced, after all of that.**
+        # `ip link set <iface> down` deletes every route through the
+        # interface, so a replay before it was a route restored three
+        # commands too early -- measured, and the same ordering
+        # `nac_bypass.stop()` was corrected for in round 23. The exit
+        # status is read, because a route this rung cannot put back must
+        # not be one it claims to have kept.
+        displaced = self._radio_displaced
+        if displaced:
+            code, output = self._radio_run(
+                ["ip", "route", "replace"] + displaced.split()
+                + ["table", self._RADIO_TABLE], timeout=self._RADIO_TIMEOUT)
+            self._radio_displaced = ""
+            if code != 0:
+                logger.warning(
+                    "way out: the radio rung could not put back the route it "
+                    "displaced in table %s (%r): %s. That route is gone "
+                    "until something else re-adds it",
+                    self._RADIO_TABLE, displaced, output.strip())
         # **What the kernel holds now, not what was attempted.** Six
         # commands go out above and this method reported "every step the
         # rung could have taken has been rolled back" without reading one
@@ -11733,7 +11821,8 @@ class Beacon:
         if not iface:
             return
         self._radio_private()
-        self._radio_run(["dhclient", "-r", "-sf", "/bin/true",
+        self._radio_run(["dhclient", "-r", "-cf", "/dev/null",
+                         "-sf", "/bin/true",
                          "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
                          "-pf", _WAY_OUT_RADIO_PID,
                          iface], timeout=self._RADIO_TIMEOUT)
@@ -11757,6 +11846,41 @@ class Beacon:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
+
+    def _radio_table_route(self, iface: str) -> str:
+        """The default route this rung's table already holds for `iface`.
+
+        Read before the install's `ip route replace`, which overwrites a
+        route with that key without saying so, and replayed by the
+        rollback. `nac_bypass` keeps the same ledger for the main
+        table's default; this is that ruling one table over.
+
+        The spec comes back as `ip` prints it with the device in it --
+        an unfiltered `show` prints `dev <iface>` on every line, which
+        is the reading `nac_bypass._displaced_routes` arrived at after
+        two forms that could not replay what they read -- and `table
+        <n>` is added by the caller, because `ip route show table <n>`
+        does not print it.
+        """
+        code, output = self._radio_run(
+            ["ip", "route", "show", "table", self._RADIO_TABLE],
+            timeout=self._RADIO_TIMEOUT)
+        if code != 0:
+            return ""
+        for line in output.splitlines():
+            spec = line.strip()
+            parts = spec.split()
+            if parts[:1] != ["default"]:
+                continue
+            if any(parts[index + 1] == iface
+                   for index, token in enumerate(parts[:-1])
+                   if token == "dev"):
+                # The status words `ip` prints and `replace` refuses, the
+                # same list `nac_bypass` measured: a carrier-down radio
+                # prints `linkdown`, and the whole spec is then refused.
+                return " ".join(word for word in parts
+                                if word not in ("linkdown", "dead"))
+        return ""
 
     def _radio_rule(self, verb: str, address: str) -> List[str]:
         """`ip rule <verb>` for one of this rung's own source rules.

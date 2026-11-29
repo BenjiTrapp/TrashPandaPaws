@@ -552,7 +552,14 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
         # A captive portal is on the network the host is being held off,
         # so a redirect to a public *address* is not one: it is a frame
         # pointing the implant at somebody's canary URL.
-        for host in ("8.8.8.8", "203.0.113.9", "172.32.0.1", "11.0.0.1"):
+        for host in ("8.8.8.8", "203.0.113.9", "172.32.0.1", "11.0.0.1",
+                     # **And a bracketed IPv6 literal**, which split on
+                     # its first colon is `[2001` -- not numeric, so it
+                     # was read as "a name, not an address" and a
+                     # redirect to a public IPv6 address was recorded as
+                     # a portal on this network. There is no IPv6 reader
+                     # in that file at all, so a literal is refused.
+                     "[2001:db8::1]", "[::ffff:8.8.8.8]"):
             with self.subTest(host=host):
                 fresh = evidence_mod.Evidence()
                 fresh.observe(self.http_response(

@@ -42,6 +42,7 @@ import argparse
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -447,12 +448,19 @@ class Scout(object):
         return fields
 
     def _ssids_now(self) -> List[dict]:
-        """What the radio saw, scanned at most once per interval."""
+        """What the radio saw, scanned at most once per interval.
+
+        A scan that **could not be made** does not erase what the last
+        one saw: `_scan_ssids` answers None for that, and the reading it
+        replaced read it as an empty floor.
+        """
         now = time.time()
         if self._scanned_at and now - self._scanned_at < self._scan_interval:
             return list(self._ssids)
         self._scanned_at = now
-        self._ssids = self._scan_ssids()
+        found = self._scan_ssids()
+        if found is not None:
+            self._ssids = found
         return list(self._ssids)
 
     def _identity_spent(self) -> bool:
@@ -720,16 +728,37 @@ class Scout(object):
                 return name
         return None
 
-    def _scan_ssids(self) -> List[dict]:
-        """What the radio can see, and which of it is open. Never raises."""
+    def _scan_ssids(self) -> Optional[List[dict]]:
+        """What the radio can see, and which of it is open. Never raises.
+
+        `None` means the radio could not be **asked**, which is not the
+        answer "there is nothing": a missing `iw` -- which the unit's
+        own `PATH` managed for as long as it had no `/usr/sbin` in it --
+        an interface that is down, a timeout, or a driver that answered
+        `-EBUSY` all came back as an empty floor. The beacon then said
+        "the scout has seen no open SSID to associate with" and declined
+        rung 3 every cycle, which is a statement about this process read
+        as a statement about the air. `_host_macs` and the beacon's own
+        `_radio_installed` each carry the same ruling.
+
+        An empty **list** is still an answer: a scan that ran and found
+        nothing.
+        """
         iface = self._radio_iface()
         if iface is None:
             return []
         code, output = self._run(["iw", "dev", iface, "scan"])
         if code != 0:
-            logger.debug("scout: the radio scan on %s failed: %s", iface,
-                         output.strip()[:200])
-            return []
+            # At warning, not debug: `main()` logs at INFO, so the only
+            # trace of a rung the implant can no longer reach was
+            # invisible on the device it mattered on.
+            logger.warning(
+                "scout: the radio could not be scanned on %s (%s), so this "
+                "document carries the last scan's SSIDs rather than an "
+                "empty list -- 'none seen' would be a claim about the air "
+                "and this is a fact about this process", iface,
+                output.strip()[:200])
+            return None
         return _parse_scan(output)
 
     # ── the capture ──
@@ -881,6 +910,21 @@ def main(argv=None) -> int:
         level=logging.INFO,
         format="%(asctime)s [scout] %(levelname)s %(message)s")
     scout = Scout(config, policy["state_dir"])
+    # **`stop()` has a caller now.** It is what ends the capture slice --
+    # `capture_slice` passes `stop_filter=lambda _: not self._running` --
+    # and nothing in production set the flag, so `systemctl stop` killed
+    # the process mid-slice and the method was a test seam wearing a
+    # production name. `SIGTERM` is what systemd sends first.
+    def asked_to_stop(_signum, _frame):
+        logger.info("scout: asked to stop; ending the capture")
+        scout.stop()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, asked_to_stop)
+        except (ValueError, OSError):            # pragma: no cover
+            # Not the main thread, which is where a test may reach this.
+            pass
     # Half the freshness window, so a published document is never stale by
     # the time the beacon's next cycle reads it.
     scout.run(max(1.0, policy["document_max_age_seconds"] / 2.0))
