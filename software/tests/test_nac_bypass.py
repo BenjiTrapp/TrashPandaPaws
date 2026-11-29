@@ -310,6 +310,36 @@ class TestPhase3RewriteRules(_TheBridgeAgrees):
         self.assertIn("arptables -D OUTPUT -o eth0 -j DROP", calls[-4])
 
     @patch("software.nac_bypass._run_quiet")
+    def test_the_install_flushes_no_table_either(self, mock_rq):
+        # `ebtables -t nat -F` sat here too, before the three rules this
+        # adds -- so an operator's own NAT rule, or an earlier module's,
+        # went at the *start* of the sequence, with nothing recording it
+        # and nothing undoing it. What the flush was actually for is
+        # that a repeat must not leave two copies, and these tools have
+        # no `replace`: so it deletes its own and then adds them.
+        nac = self._setup_nac()
+        nac.apply_rewrite_rules()
+
+        calls = [str(c) for c in mock_rq.call_args_list]
+        self.assertEqual([line for line in calls if " -F" in line], [],
+                         "the install flushed a table: %r"
+                         % ([line for line in calls if " -F" in line],))
+        ledger = nac._own_nat_rules()
+        self.assertTrue(ledger)
+        for command, spec in ledger:
+            removed = "%s -D %s" % (command, spec)
+            added = "%s -A %s" % (command, spec)
+            where_removed = [index for index, line in enumerate(calls)
+                             if removed in line]
+            where_added = [index for index, line in enumerate(calls)
+                           if added in line]
+            self.assertTrue(where_removed,
+                            "a repeat would leave two copies of %r" % spec)
+            self.assertTrue(where_added, "%r is not installed" % spec)
+            self.assertLess(where_removed[0], where_added[0],
+                            "the delete came after the add for %r" % spec)
+
+    @patch("software.nac_bypass._run_quiet")
     def test_bridge_nf_call_iptables_enabled(self, mock_rq):
         nac = self._setup_nac()
         nac.apply_rewrite_rules()
@@ -516,21 +546,58 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
-    def test_stop_flushes_nat_not_filter(self, mock_rq, mock_run):
+    def test_stop_removes_its_own_nat_rules_and_flushes_no_table(
+            self, mock_rq, mock_run):
+        # `ebtables -t nat -F` and `iptables -t nat -F` took every NAT
+        # rule on the device -- an operator's MASQUERADE for their own
+        # uplink, a DNAT for a listener, an earlier module's rewrite --
+        # on a device where nothing reserves those tables, with no
+        # record of what was flushed and nothing here able to put one
+        # back, while the answer said the sequence had been restored.
+        # This is the ruling `_displaced_routes` makes about the main
+        # table's default, one table family over.
         mock_run.return_value = _completed()
         nac = _make_nac()
         nac.victim_mac = "de:ad:be:ef:00:01"
         nac.implant_mac = "00:11:22:33:44:55"
+        nac.victim_ip = "10.0.0.50"
+        nac.gateway_mac = "aa:bb:cc:dd:ee:ff"
         nac.stop()
 
-        mock_rq.assert_any_call("ebtables -t nat -F")
-        mock_rq.assert_any_call("iptables -t nat -F")
+        said = [str(call) for call in mock_rq.call_args_list]
+        self.assertEqual([line for line in said if " -F" in line], [],
+                         "the teardown flushed a table: %r"
+                         % ([line for line in said if " -F" in line],))
+        # And every rule it installs is named, so the teardown is as
+        # wide as the install and no wider.
+        for command, spec in nac._own_nat_rules():
+            mock_rq.assert_any_call("%s -D %s" % (command, spec))
+        self.assertEqual(len(nac._own_nat_rules()), 6,
+                         "the ledger no longer covers the install: %r"
+                         % (nac._own_nat_rules(),))
 
-        filter_flush_calls = [
-            c for c in mock_rq.call_args_list
-            if "ebtables -t filter -F" in str(c)
-        ]
-        self.assertEqual(len(filter_flush_calls), 0)
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_the_nat_ledger_names_nothing_the_install_did_not_add(
+            self, mock_rq, mock_run):
+        # Conditioned exactly as the install is: no victim IP, no SNAT
+        # rules; no gateway MAC, no PREROUTING rewrite. A `-D` for an
+        # absent rule is harmless, but a teardown that claims to have
+        # undone a rule nobody added is the thing this feature is not
+        # allowed to do.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.victim_mac = "de:ad:be:ef:00:01"
+        nac.implant_mac = "00:11:22:33:44:55"
+        self.assertEqual(len(nac._own_nat_rules()), 2)
+        self.assertEqual(
+            [spec for _command, spec in nac._own_nat_rules()
+             if "SNAT" in spec or "PREROUTING" in spec], [])
+        nac.gateway_mac = "aa:bb:cc:dd:ee:ff"
+        self.assertEqual(len(nac._own_nat_rules()), 3)
+        nac.victim_ip = "10.0.0.50"
+        self.assertEqual(len(nac._own_nat_rules()), 6)
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")

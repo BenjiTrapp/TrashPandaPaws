@@ -271,6 +271,17 @@ the association, the lease, the client, the address and the scoped route do.
 `raccoon-beacon.service` restarts always, so a restart used to leave an
 implant associated to a guest network with nothing bound to it.
 
+**And when it starts, for the process that never got to stop.** A
+`SIGKILL` after `TimeoutStopSec`, an OOM kill or a power cut on a drop box
+reaches no teardown at all, and the next process holds no bind — so it saw
+nothing to undo and the radio stayed up for the rest of the deployment,
+which is the detection signature this section spends a paragraph on. So
+the beacon asks the kernel at startup instead of asking itself: a source
+rule at this rung's own priority in its own table, with nothing in this
+process bound to it, is residue, and it is rolled back before the first
+cycle. Both teardowns write a line on the trail — the startup one
+especially, because nobody watched the process that left it behind.
+
 ### 4. Take an identity — once per deployment
 
 `egress identity` asks this host's **own main process** to start
@@ -328,7 +339,15 @@ the state directory and `software/main.py` polls it.
   drop an IPv4 address. So the teardown deletes exactly what it added,
   releases the lease it took, and does **not** flush the bridge — a
   flush takes an operator's own address with it, which is why neither
-  client here runs `dhclient`'s own script. **And it puts back what the
+  client here runs `dhclient`'s own script. **Nor does it flush a
+  table.** It used to run `ebtables -t nat -F` and `iptables -t nat -F`,
+  which take every NAT rule on the device — an operator's `MASQUERADE`
+  for their own uplink, a `DNAT` for a listener — on a device where
+  nothing reserves those tables, with no record of what was flushed and
+  nothing here able to put one back, while the answer said the sequence
+  had been restored. It names its own six rules and deletes those, which
+  is the ruling the displaced-route ledger makes about the main table's
+  default. **And it puts back what the
   bridge going down took**: `ip link set <bridge> down` deletes every
   route whose device is the bridge, of either family, and drops its
   global IPv6 addresses — so the sequence reads those routes before the
@@ -637,13 +656,34 @@ nothing here changes that.
 
 **Where rung 2 may send what it borrowed** is checked on both sides of
 the handoff, and used to be checked only on the scout's — the process
-that does not send it. A borrowed proxy must be on a private address,
-and a captive portal at a private address or a name; loopback is
-refused, because that is this device's own space and the one listener
-this design restricts to it is the model's. Every spelling of an address
-counts as one: `134744072`, `0x08080808` and `8.8` all reach
-`getaddrinfo` as public hosts, and each was read as "a name" until a
-review measured it.
+that does not send it. One rule, applied to a borrowed proxy's address
+and to a captive portal's host alike: a private address, or a name. A
+name is this design's documented residual risk — an implant that cannot
+resolve one cannot check where it points, and refusing every name would
+lose the rung in the enterprise case it exists for — and everything
+else is refused:
+
+- **loopback**, by number *and* by name (`localhost`,
+  `localhost.localdomain`, `ip6-localhost`): that is this device's own
+  space, and the one listener this design restricts to it is the
+  model's. The numeric refusal landed a round before the name did.
+- **every other spelling of an address**: `134744072`, `0x08080808` and
+  `8.8` all reach `getaddrinfo` as public hosts, and each was read as
+  "a name" until a review measured it.
+- **a host carrying a character a host cannot carry.** This is a
+  whitelist — `a-z`, `0-9`, `-`, `.`, `_`, and a port — because every
+  round of blacklisting here missed one: an authority ends at `?` and
+  `#` as well as at `/`, so a redirect to `http://8.8.8.8?x=/y` left
+  `8.8.8.8?x=` for the guard to read, which is not a dotted quad, so
+  "a name", so allowed — while the POST went to 8.8.8.8. Measured.
+- **userinfo**, refused rather than parsed: `10.0.0.1@8.8.8.8` has a
+  host of 8.8.8.8 and was read as 10.0.0.1. No portal redirect carries
+  a userinfo and no proxy is named with one, so its presence is the
+  answer.
+
+The beacon reads a portal URL's host with `urlsplit`, which is the
+reader urllib itself uses, so the string that is judged is the string
+the request goes to.
 
 ## See also
 

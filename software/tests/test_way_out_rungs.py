@@ -406,7 +406,9 @@ class TestThePortalVerb(RungCase):
         # one cannot check where it points, and refusing every name
         # would lose the rung in the enterprise case it exists for.
         for host in ("8.8.8.8", "134744072", "0x08080808", "8.8",
-                     "127.0.0.1:11434", "[2001:db8::1]"):
+                     "127.0.0.1:11434", "[2001:db8::1]", "localhost",
+                     "localhost:11434", "localhost.localdomain",
+                     "ip6-localhost", "0.0.0.0"):
             with self.subTest(host=host):
                 beacon = self.beacon(borrow={"portal": {
                     "url": "http://%s/burn" % host, "body": "a=1"}})
@@ -415,6 +417,43 @@ class TestThePortalVerb(RungCase):
                 self.assertIn("[error]", answer)
                 self.assertEqual(asked, [],
                                  "a request went to %r" % host)
+
+    def test_the_host_this_verb_checks_is_the_host_it_would_post_to(self):
+        # The guard sliced the authority off at the first `/`, and an
+        # authority ends at `?` and `#` as well -- so `8.8.8.8?x=` was
+        # read as "a name", allowed, and the POST went to 8.8.8.8.
+        # Userinfo is the same mistake with a different separator:
+        # `10.0.0.1@8.8.8.8` has a host of 8.8.8.8 and the guard read
+        # 10.0.0.1. Both measured. The reader is `urlsplit`, which is
+        # what urllib itself uses, so the string that is checked is the
+        # string the request goes to.
+        for url in ("http://8.8.8.8?x=/10.0.0.1/burn",
+                    "http://8.8.8.8#/10.0.0.1/burn",
+                    "http://10.0.0.1@8.8.8.8/burn",
+                    "http://10.0.0.1:8080@8.8.8.8/burn",
+                    "http://10.0.0.1@portal.corp.lan/burn",
+                    "http://[2001:db8::1]/burn",
+                    "http://[2001:db8::1/burn"):
+            with self.subTest(url=url):
+                beacon = self.beacon(borrow={"portal": {"url": url,
+                                                        "body": "a=1"}})
+                asked = self.post(beacon)
+                self.assertIn("[error]", beacon._exec_egress("portal"))
+                self.assertEqual(asked, [], "a request went to %r" % url)
+        # And the ordinary shapes still replay: a portal's URL carries a
+        # query string of its own more often than not.
+        for url in ("http://10.0.0.1/login?token=abc",
+                    "http://portal.corp.lan:8080/login",
+                    "http://172.16.3.4/cgi-bin/login#form"):
+            with self.subTest(allowed=url):
+                beacon = self.beacon(borrow={"portal": {"url": url,
+                                                        "body": "a=1"}})
+                asked = self.post(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("portal"))
+                self.assertEqual(len(asked), 1)
+                self.assertEqual(asked[0]["url"], url,
+                                 "the request went somewhere other than the "
+                                 "URL the document recorded")
         # And the shapes that *are* this network keep working.
         for host in ("10.0.0.1", "192.168.1.1:8080", "172.16.3.4",
                      "portal.corp.lan"):
@@ -424,6 +463,37 @@ class TestThePortalVerb(RungCase):
                 asked = self.post(beacon)
                 self.assertNotIn("[error]", beacon._exec_egress("portal"))
                 self.assertEqual(len(asked), 1)
+
+    def test_the_string_the_guard_judges_is_the_one_urllib_resolves(self):
+        # Stated as the property rather than as a list of refusals,
+        # because the refusals are over-determined: the charset check in
+        # the shared rule happens to catch every authority the slicing
+        # reader got wrong. What it does not do is make the two readers
+        # the *same* reader -- and a guard that judges a different
+        # string from the one the request goes to is one separator away
+        # from being wrong again. `urlsplit` is what urllib uses.
+        from urllib.parse import urlsplit
+
+        judged = []
+
+        def recorder(host):
+            judged.append(host)
+            return True
+
+        for url in ("http://10.0.0.1/login?token=abc",
+                    "http://8.8.8.8?x=/10.0.0.1/burn",
+                    "http://8.8.8.8#/10.0.0.1",
+                    "http://PORTAL.Corp.Lan:8080/login",
+                    "http://172.16.3.4/cgi-bin/login#form"):
+            with self.subTest(url=url):
+                del judged[:]
+                with mock.patch.object(beacon_mod,
+                                       "_way_out_on_this_network", recorder):
+                    beacon_mod.Beacon._replayable_portal(
+                        {"portal": {"url": url, "body": "a=1"}})
+                self.assertEqual(judged, [urlsplit(url).hostname],
+                                 "the guard judged %r for %r"
+                                 % (judged, url))
 
     def test_a_credential_for_a_proxy_off_this_network_is_not_usable(self):
         # The same rule on the other borrow verb: `where` is what the
@@ -441,6 +511,12 @@ class TestThePortalVerb(RungCase):
                 self.assertIsNone(
                     beacon._proxy_session,
                     "the session was pointed at %r" % where)
+                # And the refusal names the condition that was not met.
+                # It listed four fields, all of which such an entry has,
+                # so the sentence sent a reader to the capture when the
+                # answer was where the proxy is.
+                self.assertIn("on this network", answer,
+                              "the refusal does not say why: %r" % answer)
 
 
 # ── rung 3: its own radio ──
@@ -559,10 +635,27 @@ class RadioCase(RungCase):
                     argv[argv.index("table") + 1] if "table" in argv else None,
                     argv[argv.index("pref") + 1] if "pref" in argv else None)
             if argv[:4] == ["ip", "-o", "addr", "show"]:
-                return 0, "".join(
-                    "2: wlan0    inet %s/%d scope global wlan0\n"
+                # Every address on the host when no device is named,
+                # which is how the startup sweep finds the device a
+                # marked address is on -- so the fixture leads with
+                # somebody else's, the way a real host does. A reader
+                # that took the first line found `eth0` and ran the
+                # whole rollback against the wrong interface.
+                lines = ["1: lo    inet 127.0.0.1/8 scope host lo\n",
+                         "2: eth0    inet 10.77.0.9/22 scope global eth0\n"]
+                if "dev" in argv:
+                    # One device's addresses, and **only** that
+                    # device's: the fixture answered with the radio's
+                    # whatever was asked, so a reader holding the wrong
+                    # interface was handed the right answer anyway.
+                    del lines[:]
+                    if argv[argv.index("dev") + 1] != "wlan0":
+                        return 0, ""
+                lines.extend(
+                    "3: wlan0    inet %s/%d scope global wlan0\n"
                     % (address, prefix)
                     for address, prefix in sorted(addresses.items()))
+                return 0, "".join(lines)
             if argv[:3] == ["ip", "rule", "add"] and "from" in argv:
                 entry = entry_of(argv)
                 if entry not in rules:
@@ -583,9 +676,22 @@ class RadioCase(RungCase):
                 # this rung reasons about over five screens was pinned
                 # only by the command *string* and no test in the suite
                 # could fail a wrong-prefix delete.
+                #
+                # **And the device has to match too**: `ip addr del
+                # <x>/<p> dev eth0` against an address on `wlan0`
+                # answers "Cannot assign requested address" and leaves
+                # it configured. The fixture was device-blind, so a
+                # rollback that found the wrong interface -- which is
+                # exactly what the startup sweep's device lookup can get
+                # wrong -- came out of the suite looking like a clean
+                # one.
                 address, _, bits = argv[3].partition("/")
-                if addresses.get(address) == (int(bits) if bits.isdecimal()
-                                              else None):
+                named = (argv[argv.index("dev") + 1] if "dev" in argv
+                         else "")
+                if (named == "wlan0"
+                        and addresses.get(address) == (int(bits)
+                                                       if bits.isdecimal()
+                                                       else None)):
                     addresses.pop(address, None)
             elif argv[:4] == ["ip", "route", "show", "table"]:
                 # As `ip` prints it: a multipath route's legs go on
@@ -1363,6 +1469,229 @@ class TestTheRadioVerb(RadioCase):
                       "the multipath route was not put back whole: %r"
                       % (joined,))
         self.assertIn(theirs, self.kernel_table_routes)
+
+    def trail(self, beacon):
+        """The beacon's own append-only trail, as a list of entries."""
+        path = os.path.join(beacon._way_out_state_dir, "way_out_trail.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path, "r") as handle:
+            return [json.loads(line) for line in handle.read().splitlines()]
+
+    def test_the_teardown_and_the_sweep_are_both_on_the_trail(self):
+        # The trail is the only record that outlives the process, and it
+        # is what the page calls the thing that makes a burned implant a
+        # lesson instead of a mystery. Every *attempt* wrote a line and
+        # neither teardown did, so a trail read after a deployment said
+        # the radio rung had been taken up and never said it came down
+        # -- and the sweep's line is the one that matters most of the
+        # three, because nobody watched the process that left the rung
+        # behind.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        beacon.stop()
+
+        events = [entry.get("event") for entry in self.trail(beacon)]
+        self.assertIn("rollback", events,
+                      "the teardown left no line: %r" % (self.trail(beacon),))
+        rollback = [entry for entry in self.trail(beacon)
+                    if entry.get("event") == "rollback"][0]
+        self.assertEqual(rollback["verb"], "radio")
+        self.assertIn("stopping", rollback["why"])
+        self.assertGreater(rollback["at"], 0)
+
+        # And a process that was killed instead: the next one sweeps,
+        # and says so where it can still be read.
+        again = self.beacon(tap=self.open_ssid())
+        self.onboard(again)
+        self.radio(again)
+        self.assertNotIn("[error]", again._exec_egress("radio"))
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        swept = [entry for entry in self.trail(restarted)
+                 if entry.get("event") == "sweep"]
+        self.assertTrue(swept, "the sweep left no line: %r"
+                        % (self.trail(restarted),))
+        self.assertEqual(swept[-1]["verb"], "radio")
+        self.assertTrue(swept[-1]["found"],
+                        "the line does not say what was found")
+        self.assertIn("rolled", swept[-1],
+                      "the line does not say whether it finished")
+
+    def test_the_sweep_finds_residue_without_a_discoverable_radio(self):
+        # The mark is read first and the interface second. Asking
+        # `_radio_iface()` first made the whole sweep depend on a reader
+        # that answers "no wireless interface on this host" for reasons
+        # that have nothing to do with the residue -- a radio whose
+        # driver did not come back after the power cut that killed the
+        # process, a USB adapter its policy refuses -- and those are the
+        # same events. Measured on a real kernel: with the rule, the
+        # address and the lease all present, an interface that did not
+        # look like a radio made the sweep return in silence.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        with mock.patch.object(restarted, "_radio_iface",
+                               lambda: (None, "no wireless interface on "
+                                              "this host")):
+            restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual(self.kernel_rules, [],
+                         "the rule was left because the radio no longer "
+                         "looked like one: %r" % (self.kernel_rules,))
+        self.assertEqual(self.kernel_addresses, {})
+        self.assertTrue([c for c in joined if c.startswith("ip -o addr show")],
+                        "the device was never looked up: %r" % (joined,))
+        self.assertTrue([entry for entry in self.trail(restarted)
+                         if entry.get("event") == "sweep"])
+
+    def test_a_crashed_process_leaves_the_rung_up_and_the_next_one_sweeps(
+            self):
+        # `Beacon.stop()` rolls the rung back because the bind that makes
+        # it useful dies with the process -- and a process that is
+        # **killed** never reaches it. `raccoon-beacon.service` is
+        # `Restart=always`, so a SIGKILL after `TimeoutStopSec`, an OOM
+        # kill or a power cut leaves the association, the lease, a
+        # renewing `dhclient`, the address, the rule and the route
+        # behind; the next process holds no bind, so `stop()` sees
+        # nothing to undo and the radio stays up for the rest of the
+        # deployment. Measured on a real kernel.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(self.kernel_rules)
+        self.assertTrue(self.kernel_addresses)
+
+        # The process is killed: nothing runs, and a fresh one starts on
+        # the same device with the same files.
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        self.assertEqual(restarted._way_out_source, "",
+                         "a fresh process has no bind, which is the whole "
+                         "reason the rung has to be swept")
+
+        restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual(self.kernel_rules, [],
+                         "the dead process's source rule was left: %r"
+                         % (self.kernel_rules,))
+        self.assertEqual(self.kernel_addresses, {},
+                         "the dead process's address was left on the radio")
+        self.assertIn("ip route del default via 192.168.9.1 dev wlan0 "
+                      "table 100", joined,
+                      "the scoped route was left in the table: %r"
+                      % (joined,))
+        self.assertTrue(
+            [c for c in joined if c.startswith("dhclient -r")],
+            "the renewing client was left on the guest SSID: %r" % (joined,))
+
+    def test_the_sweep_does_nothing_on_a_build_with_no_residue(self):
+        # It runs at every start, so it must cost nothing when there is
+        # nothing: one question to the kernel, and silence.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+
+        beacon._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual(
+            [c for c in joined if not c.startswith("ip rule show")], [],
+            "the sweep acted on a device with nothing of this rung's: %r"
+            % (joined,))
+
+    def test_starting_the_beacon_is_what_runs_the_sweep(self):
+        # Asserted through `start()` and not only on the method, because
+        # a sweep nothing calls is a sweep that never happens -- and the
+        # case it exists for is a process that was killed, so there is
+        # nobody left to call it by hand.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+
+        with mock.patch.object(beacon_mod.threading, "Thread") as thread, \
+                mock.patch.object(restarted, "_init_proxy", lambda: None):
+            restarted.start()
+        self.assertTrue(thread.called, "the loop was never started")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertTrue(
+            [c for c in joined if c.startswith("ip addr del")],
+            "`start()` did not sweep the rung an earlier run left up: %r"
+            % (joined,))
+        self.assertEqual(self.kernel_rules, [])
+
+    def test_the_ledger_survives_a_repeat_of_the_rung(self):
+        # A repeat is the ordinary case -- no verb tests its own result.
+        # The second attempt finds only this rung's own route, reads
+        # back nothing, correctly -- and that nothing overwrote the
+        # operator's route from the first attempt, so every later
+        # rollback restored nothing and said every step had been undone.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.0.0.1 dev eth9"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, theirs)
+
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, theirs,
+                         "the repeat forgot the operator's route")
+        del ran[:]
+
+        beacon.stop()
+
+        self.assertIn(theirs, self.kernel_table_routes,
+                      "the operator's route was not put back after a "
+                      "repeat: %r" % (self.kernel_table_routes,))
+        self.assertEqual(
+            [spec for spec in self.kernel_table_routes
+             if spec == "default via 192.168.9.1 dev wlan0"], [],
+            "the rung's own route was left behind: %r"
+            % (self.kernel_table_routes,))
+
+    def test_an_operators_identical_route_is_not_deleted_by_name(self):
+        # The other side of the same reading: an operator who holds
+        # exactly the route this rung installs -- `default via <the
+        # guest gateway> dev wlan0` in table 100 -- had it deleted by
+        # name on the way out, by a rollback whose sentence says it undid
+        # only its own steps. `_radio_route` is what tells "the previous
+        # attempt's" from "theirs".
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 192.168.9.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route del" in c], [],
+                         "a route this rung found already there was deleted "
+                         "by name: %r" % (joined,))
+        self.assertEqual(self.kernel_table_routes, [theirs])
 
     def test_a_repeat_does_not_record_its_own_route_as_displaced(self):
         # A repeat is the ordinary case -- no verb tests its own result

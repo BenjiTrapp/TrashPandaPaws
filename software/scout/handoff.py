@@ -142,7 +142,7 @@ def read_document(state_dir: str) -> Optional[dict]:
     return read_document_at(document_path(state_dir), DOCUMENT_VERSION)
 
 
-def ours(path: str) -> bool:
+def ours(path: str) -> Optional[bool]:
     """Whether `path` and its directory are this process's own to trust.
 
     The same test `trigger._ours` applies to rung 4's request file, and
@@ -150,9 +150,20 @@ def ours(path: str) -> bool:
     something *writes*, and a stuck cycle can read the borrow file
     without writing anything. Owned by this euid, and not writable by
     group or other -- on the file and on the directory holding it.
+
+    **`None` for a file that is not there**, which is not a refusal:
+    five of these six files are absent for most of a deployment, and a
+    reader that logged "somebody else can write this" about each of them
+    said something false 2,880 times a day at the shipped poll -- and
+    buried the one line that would have meant it.
     """
     try:
         found = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+    try:
         holder = os.lstat(os.path.dirname(path) or ".")
     except OSError:
         return False
@@ -164,11 +175,14 @@ def ours(path: str) -> bool:
 
 
 def read_document_at(path: str, version: int) -> Optional[dict]:
-    if not ours(path):
+    verdict = ours(path)
+    if verdict is False:
         logger.warning(
-            "%s is not owned by this process (uid %d), so it is not read: "
-            "a file somebody else can write chooses what this implant does "
-            "next", path, os.geteuid())
+            "%s is not owned by this process (uid %d), or its directory is "
+            "writable by somebody else, so it is not read: a file somebody "
+            "else can write chooses what this implant does next",
+            path, os.geteuid())
+    if not verdict:
         return None
     try:
         with open(path, "rb") as handle:
