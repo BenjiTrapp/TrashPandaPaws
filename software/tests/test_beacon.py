@@ -430,6 +430,34 @@ class TestRegistration(unittest.TestCase):
 
 
 class TestImplantId(unittest.TestCase):
+    """What the id has to be, and what it may not be.
+
+    The finding in *Known limits* names two things: two implants on one
+    host are one agent, and **the id is computable by anyone who knows the
+    hostname** on a host with no `/sys/class/net/eth0/address`. The second
+    half needs no new state to fix -- the beacon already holds exactly one
+    secret, its AES key -- so it is fixed here and the first half, which
+    needs a persistent per-implant artifact on a target's disk, is not.
+    """
+
+    @staticmethod
+    def _public_facts():
+        """The string the old derivation hashed, rebuilt from public facts.
+
+        Deliberately a copy of the code's own `raw`: this test's whole
+        point is that an outsider can assemble this much, so it assembles
+        it the way an outsider would.
+        """
+        import platform
+
+        raw = "%s:%s" % (platform.node(), platform.machine())
+        try:
+            with open("/sys/class/net/eth0/address") as handle:
+                raw += ":%s" % handle.read().strip()
+        except (FileNotFoundError, PermissionError):
+            pass
+        return raw
+
     def test_id_is_deterministic(self):
         from software.c2.beacon import Beacon
         b1 = Beacon(_make_config())
@@ -441,6 +469,64 @@ class TestImplantId(unittest.TestCase):
         b = Beacon(_make_config())
         self.assertEqual(len(b._implant_id), 16)
         int(b._implant_id, 16)
+
+    def test_the_id_is_not_the_bare_hash_of_public_facts(self):
+        # The regression this names: going back to
+        # `sha256(hostname:machine[:mac])` makes the id computable by
+        # anybody who knows the hostname, which is the half of the finding
+        # this closes.
+        import hashlib
+
+        from software.c2.beacon import Beacon
+
+        guess = hashlib.sha256(
+            self._public_facts().encode()).hexdigest()[:16]
+        self.assertNotEqual(
+            Beacon(_make_config())._implant_id, guess,
+            "the implant id is a plain hash of public facts, so anyone who "
+            "knows the hostname can compute it")
+
+    def test_the_id_is_the_hmac_of_those_facts_under_the_beacons_key(self):
+        # Said positively as well as negatively, so the test states what
+        # the id *is* and a reader does not have to infer it.
+        import hashlib
+        import hmac
+
+        from software.c2.beacon import Beacon
+
+        expected = hmac.new(_KEY, self._public_facts().encode(),
+                            hashlib.sha256).hexdigest()[:16]
+        self.assertEqual(Beacon(_make_config())._implant_id, expected)
+
+    def test_two_builds_on_one_host_with_different_keys_differ(self):
+        # One host, two builds, two keys -- which is what an operator who
+        # generates a second build gets. Before this they were one agent
+        # sharing one task queue, and tasking is dequeued, so whichever
+        # polled first took the task.
+        from software.c2.beacon import Beacon
+
+        other = random_key()
+        self.assertNotEqual(other, _KEY)
+        first = Beacon(_make_config())._implant_id
+        second = Beacon(_make_config(
+            encryption_key=key_b64(other)))._implant_id
+        self.assertNotEqual(first, second)
+
+    def test_the_id_carries_no_part_of_the_key(self):
+        # It is sent to the server and, on the DNS leg, appears in a query.
+        # Sixty-four bits of HMAC output over known input is safe; a slice
+        # of the key would not be.
+        import base64
+
+        from software.c2.beacon import Beacon
+
+        ident = Beacon(_make_config())._implant_id
+        for rendering in (_KEY.hex(), base64.b64encode(_KEY).decode(),
+                          _KEY.hex().upper()):
+            self.assertNotIn(ident.lower(), rendering.lower())
+            for start in range(0, max(1, len(rendering) - 8)):
+                self.assertNotEqual(ident.lower(),
+                                    rendering[start:start + 16].lower())
 
 
 # ── NTLM proxy relay ──

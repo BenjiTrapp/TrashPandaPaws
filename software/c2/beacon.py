@@ -7226,12 +7226,43 @@ class Beacon:
     # ── Identity ──
 
     def _generate_id(self) -> str:
+        """This implant's name, under this build's key.
+
+        The inputs are public -- a hostname, an architecture, and the MAC
+        of `eth0` where sysfs has one. Hashing them bare, which is what
+        this did, made the id **computable by anyone who knows the
+        hostname**: on a host with no `/sys/class/net/eth0/address` the
+        whole input is two strings a target's own DNS already knows. That
+        was half of a *Known limits* entry, and it needed no new state to
+        close, because the beacon already holds exactly one secret.
+
+        So the digest is keyed. `hmac.new` under `self._key`, which is
+        assigned a dozen lines above this is called: the facts stay the
+        same, the output stops being guessable. Sixty-four bits of HMAC
+        output over known input reveals nothing about a 256-bit key --
+        HMAC-SHA256 is a pseudo-random function -- and that matters
+        because the id is not strictly private: it rides inside the
+        envelope on HTTPS, and `_rescue_fingerprint`'s neighbour comment
+        records that the DNS leg puts the *agent* id on the wire in the
+        clear every cycle.
+
+        Two consequences worth stating because they look like costs and
+        are not. Rotating the key renames the implant -- but the key is
+        baked into a build, so a new key is already a new deployment.
+        And two builds on one host now differ, which is the point; two
+        copies of *one* build still do not, and that is the half of the
+        entry that stays open, because telling them apart needs a
+        persistent per-implant file on a target's disk, which is a
+        forensic artifact and therefore the operator's call rather than
+        this function's.
+        """
         raw = f"{platform.node()}:{platform.machine()}"
         try:
             raw += f":{open('/sys/class/net/eth0/address').read().strip()}"
         except (FileNotFoundError, PermissionError):
             pass
-        return hashlib.sha256(raw.encode()).hexdigest()[:16]
+        return hmac.new(self._key, raw.encode(),
+                        hashlib.sha256).hexdigest()[:16]
 
     # ── Crypto ──
 

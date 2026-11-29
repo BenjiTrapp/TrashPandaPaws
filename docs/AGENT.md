@@ -1219,32 +1219,48 @@ made here in writing rather than by quietly relabelling a bullet.
   in the same way — it also checks for `pyroute2`, which
   `software/requirements.txt` has never declared — and nothing has ever run
   it, because no device has ever been built.
-- **A beacon's implant id is one per host, not one per implant.**
-  `_generate_id` hashes `platform.node()` and `platform.machine()`, plus the
-  eth0 MAC where that file exists. So two implants on one machine register as
-  one agent and share one task queue, and since tasking is dequeued, whichever
-  polls first takes the task. On any host without
-  `/sys/class/net/eth0/address` — macOS, Windows, and containers whose
-  interface is not named eth0 — the id is computable by anyone who knows the
-  hostname, and so is the DNS query name derived from it. (The Pi *does*
-  have that file, so on the hardware implant the MAC is mixed in and the
-  hostname alone is not enough. The computable case is the generated build
-  on a corporate host.)
+- **A beacon's implant id is one per build, not one per implant.**
+  `_generate_id` derives it from `platform.node()` and
+  `platform.machine()`, plus the eth0 MAC where that file exists. So two
+  copies of **one** build on one machine register as one agent and share
+  one task queue, and since tasking is dequeued, whichever polls first
+  takes the task.
 
-  **Why this is not fixed, stated as a decision rather than a shrug.** Two
-  implants on one host can only be told apart by something that differs
-  between them and survives a restart, and there are exactly two candidates:
+  **The computable half of this is closed.** The entry used to say the id
+  was computable by anyone who knows the hostname on a host without
+  `/sys/class/net/eth0/address` — macOS, Windows, a container whose
+  interface is not named eth0 — where the whole input is two strings a
+  target's own DNS already knows. The digest is keyed now:
+  `hmac.new(self._key, …, sha256)` under the build's own AES key, which
+  the beacon already holds and which needed no new state, no config and
+  no file on a target's disk. Sixty-four bits of HMAC output over known
+  input reveals nothing about a 256-bit key, and the id was never private
+  anyway — it rides inside the envelope, and the DNS leg puts the *agent*
+  id on the wire in the clear every cycle. Two **different** builds on one
+  host therefore differ now, which is the case an operator who generates a
+  second build actually has. `software/tests/test_beacon.py`'s
+  `TestImplantId` holds both the positive statement and the regression:
+  the id is the HMAC, and it is *not* the bare hash of the public facts.
+
+  **What is left, stated as a decision rather than a shrug.** Two copies
+  of the same build, on the same host, cannot be told apart by anything
+  either of them can compute — same facts, same key. That needs something
+  that differs between them and survives a restart:
 
   | Candidate | Closes | Costs |
   |---|---|---|
-  | A random salt written once, beside the implant | both halves — the id stops being derivable at all | every deployed implant re-registers once, under a new id, and its old fleet entry goes quiet |
-  | The absolute path of the beacon's own file | two installs on one host; **not** the computable half, since the paths are documented defaults | the same one-time re-registration, because the input changed |
+  | A random value written once, beside the implant | the rest of it — the id stops being derivable at all | **a persistent file on a target's disk**, which is a forensic artifact a tool whose build is a single pasted file does not otherwise leave; plus a one-time re-registration of anything already in the field |
+  | The absolute path of the beacon's own file | two installs at two paths on one host | the persistence feature installs a payload under its own name, so the running file's path can change between the first run and the next boot — and the id would change with it, which is a *reboot* re-registering the implant |
 
-  Both change the identity of every implant already in the field exactly
-  once. On a drop-box nobody can reach, an agent going quiet while a new
-  one appears is indistinguishable at a glance from a device that was
-  found and replaced — which is the operator's call to make, not this
-  register's. Either candidate is a small change once that call is made.
+  The first is a trade of an identity for a disk artifact; the second
+  trades it for an id that moves when the file does. Neither is
+  cost-free, and which cost is acceptable depends on the engagement, so
+  it is the operator's call and not this register's. Either is a small
+  change once that call is made. The way-out feature's `state_dir`
+  (`/opt/raccoon/state`, mode 0700) is where the first would go on an
+  installed implant — but it is behind `c2.way_out.enabled`, so it is not
+  a place a build can count on.
+
 - **`vnc_password` is a literal `raccoon`** in `configs/raccoon.yaml`, in a
   file that says, in its agent section, "Secrets never go in this file,
   because this file is in git". VNC ships disabled and binds to loopback, so

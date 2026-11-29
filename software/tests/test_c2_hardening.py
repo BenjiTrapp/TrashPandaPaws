@@ -1378,9 +1378,45 @@ class TestKeyMustBeSupplied(unittest.TestCase):
         self.assertNotIn("derive-key", source)
         self.assertNotIn("derive_key", source)
 
+    def _hmac_new_callers(self, path):
+        """Which functions key a digest, as a second allow-list.
+
+        `_generate_id` left the set below when the implant id stopped
+        being a bare hash, and an allow-list an entry can leave by being
+        *strengthened* would quietly lose it. It is named here instead:
+        this list is the functions that put a key into a digest.
+        """
+        tree = ast.parse(Path(path).read_text())
+        callers = set()
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(fn):
+                if (isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "new"
+                        and getattr(node.func.value, "id", "") == "hmac"):
+                    callers.add(fn.name)
+        return callers
+
+    def test_the_beacon_keys_a_digest_in_exactly_two_places(self):
+        # `_hkdf` is Noise's key schedule. `_generate_id` names the
+        # implant under this build's own key, which is what stopped the
+        # id being computable by anyone who knows the hostname -- the
+        # inputs are still a hostname, an architecture and a MAC, so
+        # without the key they were two strings a target's DNS already
+        # knows. Neither takes the callback URL as an input, which is
+        # what the two tests around this one are about.
+        self.assertEqual(self._hmac_new_callers(beacon_mod.__file__),
+                         {"_hkdf", "_generate_id"})
+
     def test_no_sha256_of_a_url_remains_in_the_beacon(self):
         # An allow-list, so a new hash in the beacon is a decision and not
-        # an accident. `_generate_id` names the implant. `mix_hash` keeps
+        # an accident. `_generate_id` is **no longer in it**: it names the
+        # implant under `self._key` through `hmac.new`, so it passes
+        # `hashlib.sha256` rather than calling it, and
+        # `test_the_beacon_keys_a_digest_in_exactly_two_places` above is
+        # where it is now held. `mix_hash` keeps
         # the Noise handshake hash, which is a transcript of public
         # material -- protocol name, prologue, ephemeral public keys,
         # ciphertexts -- and derives no key: every Noise key comes out of
@@ -1398,10 +1434,10 @@ class TestKeyMustBeSupplied(unittest.TestCase):
         # certificate this beacon will accept. It reads that off the
         # socket after the handshake and derives nothing; the URL is not
         # an input to it, and a pin is a value the operator wrote down
-        # rather than something computed here. None of the five has ever
-        # seen the callback URL.
+        # rather than something computed here. None of the four, nor the keyed
+        # pair above, has ever seen the callback URL.
         self.assertEqual(self._sha256_callers(beacon_mod.__file__),
-                         {"_generate_id", "mix_hash", "_rescue_fingerprint",
+                         {"mix_hash", "_rescue_fingerprint",
                           "_gsocket_binary_problem", "_check_pin"})
 
     # ── Beacon ──

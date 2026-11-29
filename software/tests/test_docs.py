@@ -716,19 +716,33 @@ def _the_sleep_floor_overrides_a_short_interval():
 
 
 def _a_beacons_implant_id_is_one_per_host():
-    """`_generate_id` hashes the hostname and architecture, not the implant.
+    """Only the half of that finding a fix did not reach.
 
-    So two implants on one host are one agent to the server, sharing one
-    task queue -- and since tasking is dequeued, whichever polls first
-    takes the task. The id is also computable by anyone who knows the
-    hostname, on any host without `/sys/class/net/eth0/address`.
+    The computable half is closed: `_generate_id` keys the digest with the
+    build's own AES key, so the id is no longer derivable from a hostname
+    and an architecture. `test_beacon.py`'s `TestImplantId` holds that --
+    both that the id *is* the HMAC and that it is *not* the bare hash --
+    and it is held there rather than here on purpose: this predicate
+    tracks what is still open, so reverting the key has to fail loudly in
+    the test that owns the fix, not quietly turn this one off.
+
+    What is left is two copies of *one* build on one host. The derivation
+    reads host facts and nothing per implant, which is exactly why they
+    collide, so that is what this looks for: the host facts present, and
+    no per-implant input -- no randomness, no identity file, no state
+    directory -- anywhere in the body.
     """
     text = _read("software", "c2", "beacon.py")
     start = text.find("def _generate_id")
     if start < 0:
         return False
-    body = text[start:start + 500]
-    return "platform.node()" in body and "platform.machine()" in body
+    end = text.find("\n    def ", start + 10)
+    body = text[start:end if end > start else start + 2000]
+    host_derived = ("platform.node()" in body
+                    and "platform.machine()" in body)
+    per_implant = any(token in body for token in
+                      ("uuid", "urandom", "state_dir", "token_hex"))
+    return host_derived and not per_implant
 
 
 _OPEN_FINDINGS = {
@@ -743,7 +757,8 @@ _OPEN_FINDINGS = {
          _the_requirements_files_are_not_pinned),
         ("`ldap3` is old", _ldap3_is_still_declared_by_impacket),
         ("`vnc_password`", _the_shipped_config_carries_a_vnc_password),
-        ("implant id is one per host", _a_beacons_implant_id_is_one_per_host),
+        ("implant id is one per build",
+         _a_beacons_implant_id_is_one_per_host),
     ],
     "Housekeeping, but visible": [
         ("no `LICENSE` file", _there_is_no_licence_file),
