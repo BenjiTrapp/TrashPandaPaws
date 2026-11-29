@@ -1088,6 +1088,33 @@ class TestTeardown(_TheBridgeAgrees):
                               "after the teardown: %r" % (ran,))
         self.assertFalse(nac._installed)
 
+    def test_a_setting_that_could_not_be_raised_is_said_out_loud(self):
+        # If the write did not land, the bounce **will** drop that
+        # device's global IPv6 addresses and nothing in this teardown can
+        # put them back: the connected route is deliberately not in the
+        # route ledger, on the ground that the kernel re-adds it when the
+        # address comes back. An operator who finds an address missing
+        # needs this line to know why, so the write's answer is read.
+        from software import nac_bypass
+
+        with patch.object(nac_bypass, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_bypass, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_bypass, "_keep_addr_read",
+                             lambda device: "0"), \
+                patch.object(nac_bypass, "_keep_addr_write",
+                             lambda device, value: False), \
+                patch("builtins.open", mock_open()):
+            nac = _make_nac()
+            nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+            with patch.object(type(nac), "_bridge_mac",
+                              lambda _self: "aa:bb:cc:dd:ee:ff"):
+                with self.assertLogs("raccoon.nac", level="WARNING") as logs:
+                    self.assertTrue(nac.apply_rewrite_rules())
+
+        said = "\n".join(logs.output)
+        self.assertIn("keep_addr_on_down", said)
+        self.assertIn("cannot put them back", said)
+
     def test_a_devices_setting_is_a_path_and_not_a_sysctl_name(self):
         # A device name can carry a dot, and `sysctl` translates every
         # dot in a name to a `/`: `sysctl -w

@@ -3696,7 +3696,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("every table and both families, unfiltered by device",
                    "a policy table through the bridge is deleted",
                    "how wide the route reading is")
-        self.claim("every row but the eapol one is an ipv4 reading",
+        self.claim("every row the capture feeds is an ipv4 reading",
                    "a true statement about what was read",
                    "that the tap's evidence is IPv4 only")
         self.claim("what `dot1x_seen` can see, and when",

@@ -797,7 +797,19 @@ class NACBypass:
         self._keep_addr_was = {}
         for device in _bridge_devices(self.bridge):
             self._keep_addr_was[device] = _keep_addr_read(device)
-            _keep_addr_write(device, "1")
+            # **The answer is read**, because if the write did not land
+            # the bounce below *will* drop that device's global IPv6
+            # addresses and nothing here can put them back: the
+            # connected route is deliberately not in the ledger above,
+            # on the ground that the kernel re-adds it when the address
+            # comes back. An operator who finds an address missing needs
+            # this line to know why.
+            if not _keep_addr_write(device, "1"):
+                logger.warning(
+                    "nac_bypass: %s could not be set, so the bridge going "
+                    "down will drop %s's global IPv6 addresses and this "
+                    "teardown cannot put them back",
+                    _keep_addr_path(device), device)
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")

@@ -1444,6 +1444,48 @@ class TestTheWayOutBlock(WayOutCase):
                         "available with no time dark under %r"
                         % (rung, extra))
 
+    def test_a_threshold_that_is_not_a_number_the_gate_can_compare_is_refused(
+            self):
+        # `yaml` resolves `.nan` and `.inf`, and this is the one
+        # operator-written float that reaches the arithmetic. `NaN`
+        # makes every comparison False, so the decider declines every
+        # cycle for ever -- which is what the reachability rule exists
+        # to refuse, and invisible to it, because its own test is a
+        # comparison. `inf` reached `_way_out_least_points`, where
+        # `int(math.floor(inf))` raises `OverflowError`: out of a reader
+        # that three processes call under docstrings saying it never
+        # raises, one of them `main.py`'s one-second poller. The three
+        # siblings of this value -- `_clamp_interval`, `_way_out_clamp`,
+        # `_way_out_stamp` -- each guard non-finite numbers; this one did
+        # not.
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(threshold=repr(value)):
+                self.logged.records = []
+                message = self.refused(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state",
+                     "ev_threshold": value})
+                self.assertIn("ev_threshold", message)
+                self.assertIn("decline every cycle", message)
+
+    def test_a_reading_that_raises_anything_at_all_still_reads_as_off(self):
+        # The promise that is the whole reason this function exists: a
+        # refusal must not cost the access it is protecting. It caught
+        # `ValueError` only, and `ev_threshold: .inf` found an
+        # `OverflowError` in a rule's own suggestion arithmetic.
+        import software.c2.beacon as module
+
+        for error in (OverflowError("a rule's own sum"),
+                      RuntimeError("something nobody predicted"),
+                      KeyError("a row that is not there")):
+            with self.subTest(error=type(error).__name__):
+                self.logged.records = []
+                with mock.patch.object(module, "_way_out_policy",
+                                       side_effect=error):
+                    policy = beacon_mod.read_way_out_policy(
+                        {"enabled": True, "state_dir": "/opt/raccoon/state"})
+                self.assertFalse(policy["enabled"])
+                self.assertIn(type(error).__name__, self.logged.warnings[-1])
+
     def test_a_configuration_no_rung_can_ever_cross_is_refused(self):
         # The mirror of the rule above, which was missing: that one asks
         # whether a loud rung starts available and nothing asked whether

@@ -521,7 +521,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             # this refusal happens in the field.
             said = refuse_again(self.last, _installed=False,
                                 _rewrite_attempted=False)
-            self.assertIn("had installed nothing to tear down", said)
+            self.assertIn("had installed none of the rewrite rules", said)
             self.assertNotIn("has been torn down", said,
                              "the line claims a teardown that did not run: "
                              "%r" % (said,))

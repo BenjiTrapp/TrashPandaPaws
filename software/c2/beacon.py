@@ -2529,7 +2529,8 @@ _WAY_OUT_WHOLE = {
     # **Not** the number that keeps the ladder reachable, which depends
     # on the coefficient and the threshold as well:
     # `_way_out_keeps_it_reachable` computes that and refuses with the
-    # arithmetic in the message. This floor only catches 0 and 1.
+    # arithmetic in the message. This floor catches 0 to 20, where the
+    # curve cannot move past the rows' own points at all.
     "points_max": 21,
     "risk_coefficient": 10,
 }
@@ -2571,6 +2572,19 @@ def read_way_out_policy(block) -> dict:
         return _way_out_policy(block)
     except ValueError as exc:
         logger.warning("The way out is off: %s", exc)
+        return _way_out_disabled()
+    except Exception as exc:
+        # **And anything else this reading can do**, because the promise
+        # above is the whole of why this function exists: a round found
+        # `ev_threshold: .inf` reaching `_way_out_least_points`, where
+        # `int(math.floor(inf))` raises `OverflowError` -- out of here,
+        # out of `main.py`'s one-second poller and out of the scout's
+        # `main()`, each under its own comment saying this cannot raise.
+        # The value is refused by its own reader now; this is the net
+        # under the next arithmetic somebody adds to a rule.
+        logger.warning(
+            "The way out is off: reading c2.way_out raised %s: %s",
+            type(exc).__name__, exc)
         return _way_out_disabled()
 
 
@@ -2739,6 +2753,11 @@ def _way_out_least_points(coefficient: float, threshold: float) -> int:
     _points, prior, detect = _WAY_OUT_ROWS[_WAY_OUT_ROW_OF[
         min(_WAY_OUT_ROW_OF)]]
     need = (coefficient * detect + threshold) / prior
+    # The `max` is unreachable through the rule -- it only fires when the
+    # operator's own ceiling already failed the inequality, which forces
+    # `need` above that ceiling -- and is kept because this is a reader
+    # anything may call: a suggestion has to be a number an operator can
+    # write, whatever it is handed.
     return max(1, int(math.floor(need)) + 1)
 
 
@@ -2828,6 +2847,31 @@ def _way_out_threshold(raw, points_max):
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ValueError("c2.way_out.ev_threshold is %r, which is not a "
                          "number" % (raw,))
+    # **And not every float is a number the gate can compare against.**
+    # `yaml` resolves `.nan` and `.inf`, and this is the one operator-
+    # written float that reaches the arithmetic: `NaN` makes every
+    # comparison False, so the decider declines every cycle for ever --
+    # exactly what `_way_out_keeps_it_reachable` exists to refuse, and
+    # invisible to it, because its own test is a comparison. `inf`
+    # reaches `_way_out_least_points`, where `int(math.floor(inf))`
+    # raises `OverflowError` out of a reader three processes call under
+    # docstrings that say it never raises. The three siblings of this
+    # value -- `_clamp_interval`, `_way_out_clamp`, `_way_out_stamp` --
+    # each guard non-finite numbers; this one did not.
+    try:
+        number = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("c2.way_out.ev_threshold is %r, which is not a "
+                         "number this gate can hold" % (raw,))
+    if number != number or number in (float("inf"), float("-inf")):
+        raise ValueError(
+            "c2.way_out.ev_threshold is %r, and %s, so the decider would "
+            "decline every cycle however long this implant stayed dark -- "
+            "including the verbs that worked before the way out existed"
+            % (raw,
+               "every comparison against NaN is false" if number != number
+               else "nothing the curve can reach is above an infinite "
+                    "threshold"))
     if raw < -points_max:
         raise ValueError(
             "c2.way_out.ev_threshold is %r, and anything below -%d is below "
@@ -6520,11 +6564,12 @@ def _interval_note(asked, honoured: float) -> str:
     """
     if honoured == asked:
         return ""
-    try:
-        number = float(asked)
-    except (TypeError, ValueError, OverflowError):
-        number = None
-    if number is None or number != number:
+    # `asked` is already a number at both call sites -- `float(parts[0])`
+    # in `sleep` and `int(...)/1000` in `reconfig` -- so there is no
+    # parse to guard here. `NaN` is the one value that reaches this
+    # having survived both of those.
+    number = float(asked)
+    if number != number:
         return (" (asked %r, which is not an interval; %gs was kept)"
                 % (asked, honoured))
     if number > _MAX_INTERVAL:
@@ -11116,7 +11161,7 @@ class Beacon:
         # step was rolled back. The lease is the file this rung keeps for
         # exactly this question, and reading it here means no caller can
         # get it wrong.
-        _leased, prefix, _router = _radio_lease(
+        leased, prefix, _router = _radio_lease(
             self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
         self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
@@ -11140,9 +11185,23 @@ class Beacon:
         # left the first address configured with its lease already
         # released: a duplicate address on an open network from a device
         # impersonating an IP phone.
-        candidates = self._radio_installed(iface)
-        if address and address not in [found for found, _ in candidates]:
-            candidates.append((address, prefix))
+        #
+        # **And the address the lease names**, which is the set the rule
+        # reader cannot see: an `ip rule del` that succeeds with an `ip
+        # addr del` that does not -- the kernel refusing it, or the
+        # prefix read failing so `bits` is None -- leaves an address with
+        # no rule into this table, and the *next* rollback then reports
+        # the interface clean. The lease is the file this rung keeps for
+        # exactly that question, which `docs/WAY_OUT.md` already says,
+        # and `dhclient -r` keeps its `fixed-address` and its mask in the
+        # release block it appends -- measured. So it is read back here
+        # as well as for the prefix.
+        candidates = self._radio_installed(iface) or []
+        known = [found for found, _bits in candidates]
+        for extra in (address, leased):
+            if extra and extra not in known:
+                candidates.append((extra, prefix))
+                known.append(extra)
         for candidate, bits in candidates:
             if not candidate:
                 continue
@@ -11171,11 +11230,20 @@ class Beacon:
         # the scout publishes no SSID, the gate declines `radio` before
         # the verb that raises it can run, and the rung is gone for the
         # rest of the deployment.
+        #
+        # **And the flag is set from the kernel, not from having run the
+        # command.** It was cleared unconditionally, so a refused `ip
+        # link set <iface> down` left the radio up with this process
+        # believing it had not raised it -- and the next attempt
+        # recomputes the flag from an interface that is now up, so
+        # nothing ever downs it again. An onboard radio left up for the
+        # rest of the deployment, on the 13 W budget this rung refuses a
+        # USB adapter over.
         downed = self._radio_raised
         if downed:
             self._radio_run(["ip", "link", "set", iface, "down"],
                             timeout=self._RADIO_TIMEOUT)
-            self._radio_raised = False
+            self._radio_raised = self._radio_is_up(iface)
         self._way_out_bind("")
         # **What the kernel holds now, not what was attempted.** Six
         # commands go out above and this method reported "every step the
@@ -11214,7 +11282,19 @@ class Beacon:
                     % (problem, iface), False)
         left = [candidate for candidate, _bits in candidates
                 if candidate and candidate in shown]
-        for rule in [found for found, _bits in self._radio_installed(iface)]:
+        rules = self._radio_installed(iface)
+        if rules is None:
+            logger.warning(
+                "way out: the radio rung ran every step of its rollback and "
+                "then could not ask the kernel which of its source rules are "
+                "left on %s, so it cannot say the interface is clean (%s)",
+                iface, problem)
+            return ("[error] Not using this implant's own radio: %s. Every "
+                    "step the rung could have taken was run, and the kernel "
+                    "could not then be asked which of this rung's own rules "
+                    "are left on %s -- so this answer cannot say that it is "
+                    "clean." % (problem, iface), False)
+        for rule in [found for found, _bits in rules]:
             if rule not in left:
                 left.append(rule)
         if left:
@@ -11235,13 +11315,21 @@ class Beacon:
         # it.** This said "is down" whenever the rung had *run* the down
         # command, so a refused `ip link set down` was reported as a
         # down interface -- and the two halves are two facts: what the
-        # kernel says now, and whether this rung touched it at all.
+        # kernel says now, and whether this rung touched it at all. An
+        # interface this rung raised and could not put back down is a
+        # step that did not come off, so it is not a clean rollback.
+        up = self._radio_is_up(iface)
+        if up and downed:
+            logger.warning(
+                "way out: the radio rung's rollback took everything off %s "
+                "and could not put the interface back down, so a radio this "
+                "rung raised is left up (%s)", iface, problem)
         return ("[error] Not using this implant's own radio: %s. Every step "
                 "the rung could have taken has been rolled back, the kernel "
                 "reports nothing of this rung's left on %s, and it is %s%s."
-                % (problem, iface,
-                   "up" if self._radio_is_up(iface) else "down",
-                   "" if downed else ", as this rung found it"), True)
+                % (problem, iface, "up" if up else "down",
+                   "" if downed else ", as this rung found it"),
+                not (up and downed))
 
     def _way_out_bind(self, address: str) -> None:
         """Pin every socket this implant opens to `address`, or unpin them.
@@ -11513,8 +11601,16 @@ class Beacon:
                 found[address] = int(bits)
         return found
 
-    def _radio_installed(self, iface: str) -> List[Tuple[str, Optional[int]]]:
+    def _radio_installed(self, iface: str) -> Optional[List[Tuple[str,
+                                                                  Optional[int]]]]:
         """Every `(address, prefix)` this rung has on `iface`, per the kernel.
+
+        `None` means the question could not be asked, which is **not**
+        the same answer as "none": the rollback's sentence rests on this
+        reader, and an `ip` that is missing or a netlink call that fails
+        was reported as a clean interface. The sibling reader
+        `_radio_addresses` was written with that distinction in the same
+        commit and this one was not.
 
         **Asked of the kernel and not of a file**, because every file
         version of this question has been wrong: `_radio_lease` returns
@@ -11559,14 +11655,15 @@ class Beacon:
         code, output = self._radio_run(
             ["ip", "rule", "show", "table", self._RADIO_TABLE,
              "pref", self._RADIO_RULE_PREF], timeout=self._RADIO_TIMEOUT)
-        if code == 0:
-            for line in output.splitlines():
-                parts = line.split()
-                if "not" in parts or "from" not in parts:
-                    continue
-                candidate = parts[parts.index("from") + 1]
-                if _is_ipv4(candidate) and candidate not in rules:
-                    rules.append(candidate)
+        if code != 0:
+            return None
+        for line in output.splitlines():
+            parts = line.split()
+            if "not" in parts or "from" not in parts:
+                continue
+            candidate = parts[parts.index("from") + 1]
+            if _is_ipv4(candidate) and candidate not in rules:
+                rules.append(candidate)
         if not rules:
             return []
         prefixes = self._radio_addresses(iface) or {}
@@ -11827,20 +11924,23 @@ class Beacon:
     def _egress_usable(self, rules: List[dict]) -> List[Tuple[int, dict]]:
         """The rules this build can fire, each with its number in the file.
 
-        Two things are dropped, and the first is a proxy verb on a build
+        Three things are dropped, and the first is a proxy verb on a build
         whose `c2.proxy.mode` is `none`. That mode is an instruction about
         how this implant talks, so each of them refuses it already -- what
         is settled here is that such a rule does not also cost the
         *budget*, since an attempt spent on a refusal the build guarantees
-        is an attempt the carrier does not get. The second is a rung-2
-        verb that borrows from the scout, on a build with `c2.way_out`
-        off: there is nothing to borrow and every attempt would be a
-        refusal that still spent an attempt. Dropped when the policy is
-        read rather than skipped on a stuck cycle, because the reason then
-        reaches an operator while they still have a connection to read it
-        over, and because a stuck cycle on an unreachable host is the
-        worst moment to discover that a rule was never going to work --
-        the same call `read_egress_policy` makes about a typo.
+        is an attempt the carrier does not get. The second is `gsocket`
+        on a build with no carrier, which the same argument covers: the
+        verb refuses it and the budget must not pay for that. The third
+        is a rung-2 verb that borrows from the scout, on a build with
+        `c2.way_out` off: there is nothing to borrow and every attempt
+        would be a refusal that still spent an attempt. Dropped when the
+        policy is read rather than skipped on a stuck cycle, because the
+        reason then reaches an operator while they still have a
+        connection to read it over, and because a stuck cycle on an
+        unreachable host is the worst moment to discover that a rule was
+        never going to work -- the same call `read_egress_policy` makes
+        about a typo.
 
         The number travels with the rule and is its position in the
         operator's *file*: a dropped rule must not renumber the ones below

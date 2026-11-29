@@ -166,7 +166,12 @@ def _stopped_clause(stopped: str, attempted: bool) -> str:
                 "says what the error was")
     if attempted:
         return "was stopped, and had already torn itself down"
-    return "was stopped, and had installed nothing to tear down"
+    # "none of the rewrite rules", and not "nothing at all": EAPOL
+    # forwarding and the bridge's `group_fwd_mask` go in before
+    # `_installed` is true, `stop()` re-applies the first and leaves the
+    # second, and `docs/WAY_OUT.md` lists both as residue after an
+    # attempt, refused or not.
+    return "was stopped, and had installed none of the rewrite rules"
 
 
 def way_out_identity_poller(config):

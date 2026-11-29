@@ -729,6 +729,71 @@ class TestTheRadioVerb(RadioCase):
             "wlan0", "192.168.9.42", "a later outage")
         self.assertFalse(rolled)
 
+    def test_a_leased_address_with_no_rule_is_still_this_rungs(self):
+        # The state the rule reader cannot see, and the one the rung's
+        # own failure mode produces: the `ip rule del` succeeded and the
+        # `ip addr del` did not -- the kernel refused it, or the prefix
+        # read failed so there was no length to delete at. The address
+        # is then on the radio with no rule into this rung's table, so a
+        # reader keyed on the rules reports the interface clean on the
+        # *next* pass, with the lease already released. The lease file is
+        # the record this rung keeps for exactly that question.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # The kernel as the first rollback left it: the address on, the
+        # rule off.
+        self.kernel_rules[:] = []
+        ran = self.radio(beacon)
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", None, "a later outage")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the address the lease names was never taken off: %r"
+                      % (joined,))
+        self.assertTrue(rolled, answer)
+        self.assertEqual(self.kernel_addresses, {})
+
+        # And when the kernel refuses that delete, the answer says so
+        # rather than calling the interface clean -- which is what the
+        # rule reader alone could not see, on the pass after the one
+        # that reported it.
+        self.kernel_addresses["192.168.9.42"] = 24
+        self.radio(beacon, fail_at="ip addr del")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", None, "a later outage")
+
+        self.assertFalse(rolled, "the rollback called an interface clean "
+                                 "while the leased address was still on it")
+        self.assertIn("192.168.9.42", answer)
+
+    def test_a_rule_read_that_fails_is_not_an_empty_interface(self):
+        # `None` is not `[]`: an `ip` that is missing, or a netlink call
+        # that fails, is not the answer "this rung has nothing here".
+        # The address half of this reader was written with that
+        # distinction and the rule half was not, so a rollback whose
+        # rule read failed -- and whose `ip rule del` failed with it --
+        # reported a clean interface with its own source rule still
+        # installed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip rule")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("could not then be asked", answer)
+        self.assertTrue(self.kernel_rules,
+                        "this test is not reproducing the case it is about")
+        self.assertIsNone(beacon._radio_installed("wlan0"))
+
     def test_a_rollback_that_could_not_take_the_rule_off_says_so(self):
         # The other order: the address came off and the **rule** did
         # not, which the address read alone cannot see. A rule left
@@ -770,11 +835,20 @@ class TestTheRadioVerb(RadioCase):
         answer, rolled = beacon._radio_rollback_report(
             "wlan0", "192.168.9.42", "a later outage")
 
-        self.assertTrue(rolled)
+        # An interface this rung raised and could not put back down is a
+        # step that did not come off: the sentence says so and the flag
+        # rung 4 reads says so too.
+        self.assertFalse(rolled)
         self.assertIn("it is up.", answer)
         self.assertNotIn("as this rung found it", answer,
                          "the rung raised this interface, so it did not "
                          "find it up: %r" % (answer,))
+        # And the flag keeps the fact, so the *next* attempt's rollback
+        # still knows it has an interface to put down. Cleared
+        # unconditionally, it left the radio up for the rest of the
+        # deployment: the next attempt recomputes the flag from an
+        # interface that is now up and concludes it found it that way.
+        self.assertTrue(beacon._radio_raised)
 
     def test_a_clean_rollback_says_the_kernel_agrees(self):
         # The other direction, because a sentence that can only report
@@ -1140,12 +1214,19 @@ class TestTheRadioVerb(RadioCase):
         # or not the file still names it -- `Beacon.stop()` passes
         # `_way_out_source`, which outlives the file -- at the /24 the
         # reader falls back to when there is nothing to read.
+        #
+        # **And with the kernel's rule gone too**, which is the only
+        # state in which the passed address is the *sole* source of it:
+        # with a rule still installed the kernel's own reader finds the
+        # address, so an argument dropped from the candidate set would
+        # change nothing.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
         ran = self.radio(beacon)
         self.assertNotIn("[error]", beacon._exec_egress("radio"))
         os.unlink(os.path.join(beacon._way_out_state_dir,
                                "way_out_radio.lease"))
+        self.kernel_rules[:] = []
         del ran[:]
 
         beacon.stop()

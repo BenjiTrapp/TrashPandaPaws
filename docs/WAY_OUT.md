@@ -50,12 +50,13 @@ while the beacon is stuck. Five protocols, one BPF filter, and nothing else:
 | Visible SSIDs, and which are open | the radio rung |
 | The host's MAC and IP | the identity rung |
 
-**Every row but the EAPOL one is an IPv4 reading**, and the filter says so:
+**Every row the capture feeds is an IPv4 reading**, and the filter says so:
 the parser returns on the first line of a frame with no IPv4 layer, so on a
 host whose DNS, HTTP and TLS go over IPv6 the document is empty of resolvers,
 proxies, credentials, TLS destinations and the host's address — and says so
 as "none found", which is a true statement about what was read and not about
-the host. `dot1x_seen` is layer 2 and unaffected. The filter is scoped to
+the host. The two rows that do not come from the capture are unaffected:
+`dot1x_seen` is layer 2, and the SSID list comes from `iw dev <iface> scan`. The filter is scoped to
 `ip` for that reason rather than admitting frames this reader then drops:
 a bare `udp port 53` admits IPv6 as well, which is cost paid on a 13 W
 device for evidence that cannot be collected. Rung 4 is IPv4-only in the
