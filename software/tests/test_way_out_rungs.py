@@ -392,6 +392,56 @@ class TestThePortalVerb(RungCase):
                 self.assertIn("[error]", beacon._exec_egress("portal"))
                 self.assertEqual(asked, [])
 
+    def test_nothing_is_sent_to_a_host_that_is_not_on_this_network(self):
+        # The guard on **where** this verb sends a request lived in the
+        # scout -- the process that does not send it -- over a file in a
+        # directory this project's own threat model says a local
+        # attacker may win. This file checked only the `http://` prefix,
+        # so a planted borrow file bought one arbitrary POST, with an
+        # arbitrary body, to any host it named. The scout's own rule is
+        # copied here and the two are held together by
+        # `test_way_out_handoff`.
+        # A *name* is allowed, which is this design's documented
+        # residual risk and not a defect: an implant that cannot resolve
+        # one cannot check where it points, and refusing every name
+        # would lose the rung in the enterprise case it exists for.
+        for host in ("8.8.8.8", "134744072", "0x08080808", "8.8",
+                     "127.0.0.1:11434", "[2001:db8::1]"):
+            with self.subTest(host=host):
+                beacon = self.beacon(borrow={"portal": {
+                    "url": "http://%s/burn" % host, "body": "a=1"}})
+                asked = self.post(beacon)
+                answer = beacon._exec_egress("portal")
+                self.assertIn("[error]", answer)
+                self.assertEqual(asked, [],
+                                 "a request went to %r" % host)
+        # And the shapes that *are* this network keep working.
+        for host in ("10.0.0.1", "192.168.1.1:8080", "172.16.3.4",
+                     "portal.corp.lan"):
+            with self.subTest(allowed=host):
+                beacon = self.beacon(borrow={"portal": {
+                    "url": "http://%s/login" % host, "body": "a=1"}})
+                asked = self.post(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("portal"))
+                self.assertEqual(len(asked), 1)
+
+    def test_a_credential_for_a_proxy_off_this_network_is_not_usable(self):
+        # The same rule on the other borrow verb: `where` is what the
+        # session's proxy becomes, so a planted entry pointed every
+        # later check-in at an address the attacker chose -- the team
+        # server's name and SNI handed over, and the channel
+        # blackholeable at will.
+        for where in ("8.8.8.8:3128", "134744072:3128", "127.0.0.1:8899",
+                      "0x08080808:3128"):
+            with self.subTest(where=where):
+                beacon = self.beacon(borrow={"credentials": [
+                    dict(A_CREDENTIAL, where=where)]})
+                answer = beacon._exec_egress("credential")
+                self.assertIn("[error]", answer)
+                self.assertIsNone(
+                    beacon._proxy_session,
+                    "the session was pointed at %r" % where)
+
 
 # ── rung 3: its own radio ──
 
@@ -457,6 +507,13 @@ class RadioCase(RungCase):
         # rollback that cannot see the first attempt's address.
         rules = self.kernel_rules
         addresses = self.kernel_addresses
+
+        def route_key(spec):
+            """A route's key as the kernel keys it, not as `ip` spells it."""
+            parts = spec.split()
+            metric = (parts[parts.index("metric") + 1]
+                      if "metric" in parts else "0")
+            return (parts[0] if parts else "", metric)
 
         def entry_of(argv):
             # `(address, table, pref)`. A rule added with no priority
@@ -531,19 +588,33 @@ class RadioCase(RungCase):
                                               else None):
                     addresses.pop(address, None)
             elif argv[:4] == ["ip", "route", "show", "table"]:
-                return 0, "".join("%s\n" % spec
-                                  for spec in self.kernel_table_routes)
+                # As `ip` prints it: a multipath route's legs go on
+                # tab-indented continuation lines, which is why a
+                # per-line reader cannot see their devices.
+                return 0, "".join(
+                    "%s\n" % spec.replace(" nexthop ", "\n\tnexthop ")
+                    for spec in self.kernel_table_routes)
             elif argv[:3] == ["ip", "route", "replace"] and "table" in argv:
+                # **Keyed as the kernel keys a route**: destination,
+                # table and metric -- not the device, not the gateway.
+                # The first form of this fake appended unless the whole
+                # string was already there, so it modelled no key at all
+                # and the test written to catch an install eating an
+                # operator's route could not fail.
                 spec = " ".join(argv[3:argv.index("table")])
-                if spec not in self.kernel_table_routes:
-                    self.kernel_table_routes.append(spec)
+                key = route_key(spec)
+                self.kernel_table_routes[:] = [
+                    kept for kept in self.kernel_table_routes
+                    if route_key(kept) != key]
+                self.kernel_table_routes.append(spec)
             elif argv[:3] == ["ip", "route", "del"] and "table" in argv:
                 wanted = " ".join(argv[3:argv.index("table")])
+                # And a `del` is refused unless it names the route: the
+                # kernel answers "No such process" for a gateway that
+                # does not match -- measured.
                 self.kernel_table_routes[:] = [
-                    spec for spec in self.kernel_table_routes
-                    if not (spec.split()[:1] == wanted.split()[:1]
-                            and (" dev %s" % argv[argv.index("dev") + 1])
-                            in " %s " % spec)]
+                    kept for kept in self.kernel_table_routes
+                    if kept != wanted]
             elif argv[:4] == ["ip", "route", "flush", "table"]:
                 self.kernel_table_routes[:] = []
             if argv[0] == "dhclient":
@@ -936,7 +1007,8 @@ class TestTheRadioVerb(RadioCase):
 
         self.assertIn("[error]", answer)
         joined = [" ".join(argv) for argv in ran]
-        for undo in ("ip route del default dev wlan0 table 100",
+        for undo in ("ip route del default via 192.168.9.1 dev wlan0 "
+                     "table 100",
                      "ip addr del 192.168.9.42/24 dev wlan0",
                      "iw dev wlan0 disconnect",
                      "ip link set wlan0 down"):
@@ -981,23 +1053,48 @@ class TestTheRadioVerb(RadioCase):
             "so the DHCPRELEASE left from nowhere and the guest network "
             "holds the lease until it expires: %r" % (tail,))
 
-    def sysfs(self, iface="wlan0", state="down"):
-        """What the kernel says about the interface, as a file."""
-        root = os.path.join(self.root, "sysfs-%s" % state)
+    def sysfs(self, iface="wlan0", state="down", operstate=None):
+        """What the kernel says about the interface, as files.
+
+        **Both files**, because the two say different things: `flags`
+        carries `IFF_UP`, the administrative state this rung's own steps
+        are about, and `operstate` is the operational one -- which reads
+        `unknown` or `down` for an administratively-up radio that has
+        not associated, measured. A fixture with only the second could
+        not tell "nobody brought it up" from "up, no carrier".
+        """
+        root = os.path.join(self.root, "sysfs-%s-%s" % (state, operstate))
         os.makedirs(os.path.join(root, iface), exist_ok=True)
         with open(os.path.join(root, iface, "operstate"), "w") as handle:
-            handle.write(state + "\n")
+            handle.write((operstate or state) + "\n")
+        with open(os.path.join(root, iface, "flags"), "w") as handle:
+            handle.write("0x1003\n" if state == "up" else "0x1002\n")
         patcher = mock.patch.object(beacon_mod, "_RADIO_SYSFS", root)
         patcher.start()
         self.addCleanup(patcher.stop)
         return root
 
     def test_an_interfaces_state_is_read_from_the_kernel(self):
+        # **The administrative state**, which is what every reader of
+        # this asks about: whether this rung brought the interface up,
+        # and whether a `ip link set <iface> down` it asked for
+        # happened. `operstate` is the *operational* state, and a
+        # station-mode radio has no carrier until it associates --
+        # measured: an administratively-up interface with no carrier
+        # reads `unknown` or `down`, which is indistinguishable from one
+        # nobody raised. So an operator's own up-but-unassociated radio
+        # was read as down and downed by the rollback, and a refused
+        # `down` was read as a success.
         beacon = self.beacon(tap=self.open_ssid())
-        for state, expected in (("up", True), ("down", False),
-                                ("unknown", False), ("dormant", False)):
-            with self.subTest(state=state):
-                self.sysfs(state=state)
+        for state, operstate, expected in (
+                ("up", "up", True),
+                ("up", "unknown", True),
+                ("up", "down", True),
+                ("up", "dormant", True),
+                ("down", "down", False),
+                ("down", "unknown", False)):
+            with self.subTest(state=state, operstate=operstate):
+                self.sysfs(state=state, operstate=operstate)
                 self.assertEqual(beacon._radio_is_up("wlan0"), expected)
         # And an interface the kernel says nothing about reads as down,
         # which is the direction that keeps the rollback's promise: it
@@ -1157,7 +1254,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertEqual([c for c in joined if "route flush" in c], [],
                          "the rollback flushed a table it shares with "
                          "whoever else uses 100: %r" % (joined,))
-        self.assertIn("ip route del default dev wlan0 table 100", joined)
+        self.assertIn("ip route del default via 192.168.9.1 dev wlan0 table 100", joined)
         for route in theirs:
             with self.subTest(route=route):
                 self.assertIn(route, self.kernel_table_routes,
@@ -1171,26 +1268,42 @@ class TestTheRadioVerb(RadioCase):
             % (self.kernel_table_routes,))
 
     def test_the_route_the_install_displaced_is_put_back(self):
-        # `ip route replace` overwrites a route with the same key
-        # silently, and the key this rung takes -- `default dev <iface>
-        # table 100` -- can be an operator's own. `nac_bypass` keeps
-        # exactly this ledger for the main table's default, after three
-        # rounds of review on it; this is that ruling one table over.
+        # `ip route replace` overwrites a route with the same **key**
+        # silently, and the key is the destination, the table and the
+        # metric -- **not** the device and not the gateway. So the
+        # install takes any metric-less default in table 100, on
+        # whatever interface: measured on a real kernel, an operator's
+        # `default via 10.0.0.1 dev eth9` was gone after the rung
+        # installed its own on `wlan0`, while a `metric 50` default
+        # beside it was untouched. The first form of this ledger looked
+        # for a default on the radio's *device*, found none, and recorded
+        # nothing.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
-        theirs = "default via 192.168.77.1 dev wlan0 metric 50"
-        # And a default of theirs on **another** device in the same
-        # table, which this rung's `replace` does not touch and its
-        # rollback must not claim: the key is the device as well as the
-        # destination.
-        elsewhere = "default via 10.0.0.1 dev eth9 metric 70"
-        self.kernel_table_routes[:] = [elsewhere, theirs]
+        theirs = "default via 10.0.0.1 dev eth9"
+        # A different metric is a different key: this one is not
+        # displaced and must not be touched or recorded.
+        other_key = "default via 192.168.77.1 dev wlan0 metric 50"
+        # A multipath default too, printed as a head and one leg per
+        # line: `ip` puts the legs on continuation lines, so a per-line
+        # reader cannot see the devices at all -- and neither half is a
+        # spec `ip route replace` takes. Ordered with the keys this
+        # install does **not** take first, so that a reader which
+        # ignored the metric would return one of those instead.
+        multipath = ("10.55.0.0/16 metric 7 nexthop via 192.168.9.1 dev "
+                     "wlan0 weight 1 nexthop via 10.0.0.2 dev eth9 weight 1")
+        self.kernel_table_routes[:] = [other_key, multipath, theirs]
         ran = self.radio(beacon)
         self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, theirs,
+                         "the route this install displaces was not read: %r"
+                         % (beacon._radio_displaced,))
         self.assertIn("default via 192.168.9.1 dev wlan0",
                       self.kernel_table_routes,
                       "the rung's own route is not installed: %r"
                       % (self.kernel_table_routes,))
+        self.assertNotIn(theirs, self.kernel_table_routes,
+                         "this test no longer exercises a displaced route")
         del ran[:]
 
         beacon.stop()
@@ -1199,14 +1312,10 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("ip route replace %s table 100" % theirs, joined,
                       "the route this rung's `replace` displaced was not put "
                       "back: %r" % (joined,))
-        # **After the interface is downed**, because that deletes every
-        # route through it: a replay before it is a route restored three
-        # commands too early, which is the ordering `nac_bypass.stop()`
-        # was corrected for. The rung did not raise this interface here,
-        # so nothing downs it -- the claim is about the *order* of the
-        # two, which the whole list shows.
-        del joined[:]
-        joined.extend(" ".join(argv) for argv in ran)
+        # **After the interface is disassociated and downed**, because
+        # that deletes every route through it: a replay before it is a
+        # route restored three commands too early, which is the ordering
+        # `nac_bypass.stop()` was corrected for.
         replay = joined.index("ip route replace %s table 100" % theirs)
         self.assertTrue(
             all(index < replay for index, command in enumerate(joined)
@@ -1214,10 +1323,91 @@ class TestTheRadioVerb(RadioCase):
             "the displaced route was replayed before the interface was "
             "disassociated: %r" % (joined,))
         self.assertIn(theirs, self.kernel_table_routes)
-        self.assertEqual([c for c in joined if "eth9" in c], [],
-                         "a default route on another device was read as the "
-                         "one this rung displaced: %r" % (joined,))
-        self.assertIn(elsewhere, self.kernel_table_routes)
+        self.assertIn(other_key, self.kernel_table_routes,
+                      "a default at another metric was taken: %r"
+                      % (self.kernel_table_routes,))
+        self.assertIn(multipath, self.kernel_table_routes,
+                      "a multipath route in the table was taken: %r"
+                      % (self.kernel_table_routes,))
+        self.assertEqual(
+            [spec for spec in self.kernel_table_routes
+             if spec == "default via 192.168.9.1 dev wlan0"], [],
+            "the rung's own route was left in the table: %r"
+            % (self.kernel_table_routes,))
+
+    def test_a_multipath_default_is_recorded_whole(self):
+        # `ip` prints a multipath route as a head and one tab-indented
+        # `nexthop` line per leg, and neither half is a spec `ip route
+        # replace` takes -- the head alone answers "No such device". A
+        # per-line reader records the head, and the rollback then
+        # replays something the kernel refuses while reporting that it
+        # put the route back. `nac_bypass._route_entries` made this
+        # ruling first; the radio rung's ledger cites that function.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = ("default proto static nexthop via 10.0.0.1 dev eth9 "
+                  "weight 1 nexthop via 10.0.0.2 dev eth8 weight 1")
+        self.kernel_table_routes[:] = [theirs]
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        self.assertEqual(beacon._radio_displaced, theirs,
+                         "the multipath route was recorded without its "
+                         "legs: %r" % (beacon._radio_displaced,))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace %s table 100" % theirs, joined,
+                      "the multipath route was not put back whole: %r"
+                      % (joined,))
+        self.assertIn(theirs, self.kernel_table_routes)
+
+    def test_a_repeat_does_not_record_its_own_route_as_displaced(self):
+        # A repeat is the ordinary case -- no verb tests its own result
+        # -- and the ledger is taken per attempt. Recording the rung's
+        # own route made the rollback either put it back after saying it
+        # was gone, or warn that a route it had deleted itself was
+        # "displaced" and lost.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, "",
+                         "the rung recorded its own route as an operator's")
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual(
+            [c for c in joined if c.startswith("ip route replace")], [],
+            "the rollback put the rung's own route back: %r" % (joined,))
+        self.assertEqual(self.kernel_table_routes, [])
+
+    def test_a_failure_before_the_install_deletes_no_route(self):
+        # The `del` was `default dev <iface> table 100` and
+        # unconditional, so every failure before the install -- an
+        # association refused, which is the ordinary guest-network
+        # failure -- deleted an operator's default on the radio that
+        # this rung had never put there, at a metric it never uses, with
+        # nothing recorded anywhere.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 192.168.77.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        ran = self.radio(beacon, fail_at="iw dev wlan0 connect")
+
+        self.assertIn("[error]", beacon._exec_egress("radio"))
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route del" in c], [],
+                         "a route this rung never installed was deleted: %r"
+                         % (joined,))
+        self.assertEqual(self.kernel_table_routes, [theirs])
 
     def test_the_prefix_the_kernel_reports_beats_the_leases_guess(self):
         # `_radio_lease` answers /24 for a lease with no `option
@@ -1552,7 +1742,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertTrue(
             [c for c in joined if c.startswith("dhclient -r")],
             "the client was left renewing: %r" % (joined,))
-        self.assertIn("ip route del default dev wlan0 table 100", joined)
+        self.assertIn("ip route del default via 192.168.9.1 dev wlan0 table 100", joined)
         self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
         self.assertIn("iw dev wlan0 disconnect", joined)
         self.assertEqual(beacon._way_out_source, "")
@@ -1795,7 +1985,7 @@ class TestTheRadioVerb(RadioCase):
         # And the tapped path the implant is going back to.
         self.assertEqual(beacon._proxy_session.proxies, proxies)
         joined = [" ".join(command) for command in ran]
-        self.assertIn("ip route del default dev wlan0 table 100", joined)
+        self.assertIn("ip route del default via 192.168.9.1 dev wlan0 table 100", joined)
         self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined)
         # The lease's own prefix, not the /24 every other guess makes:
         # `ip addr del <address>/24` fails on a /22 guest network and
@@ -2088,7 +2278,7 @@ class TestTheRadioVerb(RadioCase):
         ran2 = self.radio(beacon, fail_at="iw dev wlan0 connect")
         beacon._exec_egress("radio")
         joined = [" ".join(argv) for argv in ran2]
-        self.assertIn("ip route del default dev wlan0 table 100", joined,
+        self.assertIn("ip route del default via 192.168.9.1 dev wlan0 table 100", joined,
                       joined)
         self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined,
                       joined)

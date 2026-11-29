@@ -619,11 +619,31 @@ leave its own.
 
 The directory's mode is enforced on every write, not only when it is
 created, and a symlink in place of any of these is refused rather than
-written through. Rung 4's request is acted on only if it is owned by this
-process's own uid and not writable by anyone else — write access to this
-directory would otherwise be write access to the one irreversible move. A
-*root* attacker on the implant host owns the device and nothing here
-changes that.
+written through. **And the mode was never the guard it reads like**:
+`chmod` is not `chown`, so a directory an unprivileged process created
+first stays theirs — 0700 then hands *them* exclusive owner-rwx while
+root keeps access by being root. Measured: after the beacon had
+tightened the mode, uid 1000 could still replace `way_out_borrow.json`,
+and the next check-in went out through a proxy of their choosing with a
+`Proxy-Authorization` they wrote, followed by one arbitrary POST to any
+host they named. So a directory this process does not own is **refused**,
+not tightened, and every one of these six files is read only where this
+euid owns it and nobody else can write it — the test rung 4's request
+has always had, now on all of them. On the shipped `state_dir`, under a
+root-owned `/opt/raccoon`, no unprivileged process can win that race in
+the first place; an operator who moves `state_dir` is the case this
+closes. A *root* attacker on the implant host owns the device and
+nothing here changes that.
+
+**Where rung 2 may send what it borrowed** is checked on both sides of
+the handoff, and used to be checked only on the scout's — the process
+that does not send it. A borrowed proxy must be on a private address,
+and a captive portal at a private address or a name; loopback is
+refused, because that is this device's own space and the one listener
+this design restricts to it is the model's. Every spelling of an address
+counts as one: `134744072`, `0x08080808` and `8.8` all reach
+`getaddrinfo` as public hosts, and each was read as "a name" until a
+review measured it.
 
 ## See also
 

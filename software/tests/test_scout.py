@@ -1203,6 +1203,35 @@ class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
                 scout._scan_ssids()
         self.assertIn("could not be scanned", "\n".join(logs.output))
 
+    def test_a_forwarding_table_that_cannot_be_read_is_said_too(self):
+        # The sibling failure, and the one that matters more: the fdb is
+        # what makes "from the host behind the tap" a wire fact, and the
+        # fallback it announces is "whoever speaks first" -- the
+        # narrowing this package's forged-evidence argument rests on.
+        # It was a `logger.debug` under a unit that logs at INFO.
+        scout = self.bare_scout()
+        with mock.patch.object(scout, "_run",
+                               lambda argv, timeout=None: (1, "no bridge")):
+            with self.assertLogs("raccoon.scout", level="WARNING") as logs:
+                self.assertIsNone(scout._host_macs())
+        said = "\n".join(logs.output)
+        self.assertIn("forwarding table", said)
+        self.assertIn("whoever speaks first", said)
+
+    def test_the_document_says_when_the_ssids_were_seen(self):
+        # The one field here that can be older than the document: a scan
+        # that cannot be made keeps the last one rather than erasing it,
+        # which is right for a transient failure and leaves an
+        # arbitrarily old list on a radio that has died. The beacon
+        # prices the radio rung from this field.
+        scout = self.scout(ssids=[{"ssid": "GuestWifi", "open": True}])
+        self.stuck()
+        published = scout.publish_once()
+        self.assertEqual(published["tap"]["ssids"],
+                         [{"ssid": "GuestWifi", "open": True}])
+        self.assertGreater(published["tap"]["ssids_at"], 0)
+        self.assertLessEqual(published["tap"]["ssids_at"], time.time())
+
     def test_the_unit_can_ask_it_to_stop(self):
         # `stop()` is what ends a capture slice --
         # `stop_filter=lambda _: not self._running` -- and nothing in
@@ -1233,6 +1262,46 @@ class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
         installed[signal_mod.SIGTERM](signal_mod.SIGTERM, None)
         self.assertFalse(started[0]._running,
                          "the handler does not stop the scout")
+        # **And the wait ends with it.** A handler that returns does not
+        # shorten `time.sleep` (PEP 475, measured), and the stuck arm
+        # waits 435 s at the shipped freshness window -- so a
+        # `systemctl stop` sat in that sleep until systemd turned it
+        # into a SIGKILL.
+        self.assertTrue(started[0]._stopping.is_set())
+        waited = []
+        with mock.patch.object(started[0]._stopping, "wait",
+                               lambda seconds: waited.append(seconds)):
+            started[0]._sleep(450.0)
+        self.assertEqual(waited, [450.0],
+                         "the wait is on the clock rather than on the stop")
+
+    def test_a_clean_stop_takes_the_windows_files_with_it(self):
+        # `_forget` removes the document and the borrow file -- the one
+        # that holds a third party's captured proxy password -- and
+        # nothing called it on the way out, so a `systemctl stop` during
+        # an outage left that file on the disk until somebody reimaged
+        # the device. `docs/WAY_OUT.md` tells a reader pulling a device
+        # to look for exactly that file.
+        import signal as signal_mod
+        from software.scout import scout as scout_mod
+
+        path = os.path.join(self.root, "raccoon.yaml")
+        with open(path, "w") as handle:
+            handle.write("c2:\n  way_out:\n    enabled: true\n"
+                         "    state_dir: %s\n" % self.root)
+        handoff.write_borrow(self.root, {"version": handoff.BORROW_VERSION,
+                                         "credentials": [], "portal": None})
+        handoff.write_document(self.root,
+                               {"version": handoff.DOCUMENT_VERSION})
+        self.assertTrue(os.path.exists(handoff.borrow_path(self.root)))
+        with mock.patch.object(signal_mod, "signal", lambda sig, handler: None), \
+                mock.patch.object(scout_mod.Scout, "run",
+                                  lambda self, interval: None):
+            self.assertEqual(scout_mod.main(["-c", path]), 0)
+
+        self.assertFalse(os.path.exists(handoff.borrow_path(self.root)),
+                         "the captured credential outlived a clean stop")
+        self.assertFalse(os.path.exists(handoff.document_path(self.root)))
 
     def test_it_sleeps_between_publishes_while_the_beacon_is_stuck(self):
         scout = self.scout()

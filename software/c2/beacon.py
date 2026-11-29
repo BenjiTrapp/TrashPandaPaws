@@ -2306,6 +2306,50 @@ def _radio_lease(path: str) -> Tuple[str, int, str]:
     return address, prefix, router
 
 
+def _way_out_on_this_network(host) -> bool:
+    """Whether `host` is somewhere rung 2 may send a borrowed request.
+
+    A copy of `scout.evidence._is_local`, held against it by a test, for
+    the reason every copy in this file is one: the scout needs scapy and
+    this file is served to a target as source text. The scout refuses a
+    captive portal at anything but a private address or a name, and this
+    file -- the one that actually *sends* the request -- checked only
+    that a URL began with `http://`. The guard belongs on both sides of
+    a handoff whose directory this project's own threat model says a
+    local attacker may win: a planted borrow file otherwise bought one
+    arbitrary POST, with an arbitrary body, to any host it named, from
+    the one device on the network that cannot afford to make one.
+
+    Loopback is refused for the same reason it is on the scout's side:
+    it is not a portal on the host's network, and the one listener this
+    design restricts to loopback is the model's.
+    """
+    if not isinstance(host, str) or not host.strip():
+        return False
+    name = host.split(":", 1)[0].strip().lower().rstrip(".")
+    if not name or name.startswith("["):
+        return False
+    parts = name.split(".")
+    numeric = all(part and not (set(part) - set("0123456789"))
+                  for part in parts)
+    spelled = (not (set(name) - set("0123456789.")) or
+               (name.startswith("0x")
+                and not (set(name[2:]) - set("0123456789abcdef"))
+                and len(name) > 2))
+    if spelled and (not numeric or len(parts) != 4):
+        return False
+    if not numeric or len(parts) != 4:
+        return True
+    if name.startswith(("10.", "192.168.", "169.254.")):
+        return True
+    if parts[0] == "172":
+        try:
+            return 16 <= int(parts[1]) <= 31
+        except ValueError:
+            return False
+    return False
+
+
 def _is_ipv4(value: str) -> bool:
     """Whether `value` is a dotted-quad address and nothing else.
 
@@ -7063,6 +7107,7 @@ class Beacon:
         # the verb has never run.
         self._radio_raised = False
         self._radio_displaced = ""
+        self._radio_route = ""
         # The proxy and headers the implant used on the tapped port,
         # while the radio rung holds a lease. Stashed rather than carried
         # onto the radio -- a proxy on the host's network is not reachable
@@ -10896,17 +10941,30 @@ class Beacon:
         return [entry for entry in entries
                 if isinstance(entry, dict) and entry.get("secret")
                 and entry.get("user") and entry.get("where")
-                and entry.get("kind")]
+                and entry.get("kind")
+                and _way_out_on_this_network(entry.get("where"))]
 
     @staticmethod
     def _replayable_portal(borrow: dict) -> Optional[dict]:
-        """The portal request the rung can replay, or None. One owner."""
+        """The portal request the rung can replay, or None. One owner.
+
+        **And the host is checked here as well as by the scout.** The
+        scout refuses a redirect to anything but a private address or a
+        name, and this file checked only the `http://` prefix -- so the
+        one guard on where rung 2 sends a request lived in the process
+        that does not send it, over a file in a directory this project's
+        own threat model says a local attacker may win. A planted borrow
+        file bought one arbitrary POST, with an arbitrary body, to any
+        host it named.
+        """
         portal = borrow.get("portal")
         if not isinstance(portal, dict):
             return None
         url = portal.get("url")
         if (not isinstance(url, str) or not url.startswith("http://")
                 or not isinstance(portal.get("body"), str)):
+            return None
+        if not _way_out_on_this_network(url[len("http://"):].split("/")[0]):
             return None
         return portal
 
@@ -11282,13 +11340,23 @@ class Beacon:
         # `_RADIO_RULE_PREF` already makes about the *rules* in it.
         # `nac_bypass` keeps the same ledger for the main table's default
         # and for the same reason.
-        self._radio_displaced = self._radio_table_route(iface)
-        failure = step(["ip", "route", "replace", "default", "via", router,
-                        "dev", iface, "table", self._RADIO_TABLE])
+        installing = "default via %s dev %s" % (router, iface)
+        self._radio_displaced = self._radio_table_route(installing)
+        failure = step(["ip", "route", "replace"] + installing.split()
+                       + ["table", self._RADIO_TABLE])
         if failure:
             return self._radio_rollback(
                 iface, address,
                 "the scoped route could not be installed: %s" % failure)
+        # What to delete on the way out, which is **this** route and not
+        # "whatever default is on that device": the rollback used to run
+        # `ip route del default dev <iface> table 100`, which takes an
+        # operator's own default on the radio -- at a metric this rung
+        # never uses, on attempts that installed nothing at all, with no
+        # record of it anywhere. The kernel refuses a `del` whose
+        # gateway does not match, measured, so the exact form is both
+        # safe and idempotent.
+        self._radio_route = installing
         # `ip rule` has no `replace` and stacks silently, so the rule is
         # removed before it is added. A delete of a rule that is not there
         # is a non-zero exit and nothing else.
@@ -11406,13 +11474,20 @@ class Beacon:
         # sentence says every step the rung could have taken was undone,
         # and whose read-back looks only at addresses and rules.
         #
-        # `default dev <iface>` is the only shape this rung installs, so
-        # that is the only shape it deletes; and what the install's own
-        # `replace` displaced is put back, because `replace` overwrites a
-        # route with that key silently and the key can be an operator's.
-        self._radio_run(["ip", "route", "del", "default", "dev", iface,
-                         "table", self._RADIO_TABLE],
-                        timeout=self._RADIO_TIMEOUT)
+        # **The route this process installed, exactly**, and nothing when
+        # it installed none: `ip route del default dev <iface> table 100`
+        # took an operator's own default on the radio, including on the
+        # attempts that failed before the install -- an association that
+        # was refused, a DHCP server that did not answer -- where this
+        # rung had put nothing there to take. The kernel refuses a `del`
+        # whose gateway does not match, measured, so naming the route is
+        # what makes the command safe.
+        if self._radio_route:
+            self._radio_run(["ip", "route", "del"]
+                            + self._radio_route.split()
+                            + ["table", self._RADIO_TABLE],
+                            timeout=self._RADIO_TIMEOUT)
+            self._radio_route = ""
         # The address comes off in the **same** loop as the rule, and for
         # the same reason the loop exists: an attempt that failed before
         # it had an address of its own -- the DHCP arm is the ordinary
@@ -11445,7 +11520,24 @@ class Beacon:
         # and `dhclient -r` keeps its `fixed-address` and its mask in the
         # release block it appends -- measured. So it is read back here
         # as well as for the prefix.
-        candidates = self._radio_installed(iface) or []
+        # `None` from either reader is **not** "none": it is "the
+        # kernel could not be asked", and the two readers carry that
+        # distinction in their docstrings. Laundered into `[]` and `{}`,
+        # the prefix fell back to the lease's guess and the wrong-prefix
+        # `ip addr del` this method exists to avoid went out anyway. The
+        # read-back below says so, which is why this is a warning and
+        # not a refusal: the undo is still worth running.
+        installed = self._radio_installed(iface)
+        shown_now = self._radio_addresses(iface)
+        if installed is None or shown_now is None:
+            logger.warning(
+                "way out: the radio rung is rolling back on %s without the "
+                "kernel's answer about %s, so an address it installed may "
+                "come off at the lease's length rather than its own (%s)",
+                iface,
+                "its own rules" if installed is None else "its addresses",
+                problem)
+        candidates = installed or []
         known = [found for found, _bits in candidates]
         # **The kernel's own length first, the lease's only as a
         # fallback.** `_radio_lease` answers 24 for a lease it could not
@@ -11456,10 +11548,10 @@ class Beacon:
         # kernel, measured, leaving the address on the radio with its
         # lease already released. Twenty lines below, this method
         # refuses to guess at all.
-        shown_now = self._radio_addresses(iface) or {}
         for extra in (address, leased):
             if extra and extra not in known:
-                candidates.append((extra, shown_now.get(extra, prefix)))
+                candidates.append((extra,
+                                   (shown_now or {}).get(extra, prefix)))
                 known.append(extra)
         for candidate, bits in candidates:
             if not candidate:
@@ -11787,25 +11879,37 @@ class Beacon:
         return session
 
     def _radio_is_up(self, iface: str) -> bool:
-        """Whether `iface` is up now, from sysfs and not from a command.
+        """Whether `iface` is **administratively** up, from sysfs.
 
         One read, so that the rollback can tell a step it took from a
-        state it found. `operstate` is "up", "down", "unknown" or
-        "dormant".
+        state it found.
+
+        **`flags`, not `operstate`.** `operstate` is the *operational*
+        state, and a station-mode radio has no carrier until it
+        associates: measured, an administratively-up interface with no
+        carrier reads `unknown` (a dummy) or `down` (a veth whose peer is
+        down), which is indistinguishable from an interface nobody
+        brought up. Both readings this method serves are about an
+        administrative step -- "did this rung bring it up" and "is it up
+        after the rollback asked for it to go down" -- and the rollback
+        runs `iw dev <iface> disconnect` two commands before the second
+        of them, which drops the carrier by itself. So an operator's own
+        up-but-unassociated radio read as down and got downed, and a
+        refused `ip link set <iface> down` read as a success. `IFF_UP`
+        is 0x1 of the hex flags the kernel prints.
 
         **Unreadable answers "down"**, which is the direction that keeps
         the rollback's promise: it then undoes the step it is about to
         take, which is what the rung's own refusal sentence claims. The
         case this guard exists for -- an interface already up, carrying
         an operator's management address -- is one where sysfs *is*
-        readable and says "up", because the interface exists; a path
-        where this file cannot be read is not that case.
+        readable, because the interface exists; a path where this file
+        cannot be read is not that case.
         """
         try:
-            with open("%s/%s/operstate" % (_RADIO_SYSFS, iface),
-                      "r") as handle:
-                return handle.read().strip() == "up"
-        except OSError:
+            with open("%s/%s/flags" % (_RADIO_SYSFS, iface), "r") as handle:
+                return bool(int(handle.read().strip(), 16) & 0x1)
+        except (OSError, ValueError):
             return False
 
     def _radio_release(self, iface: str) -> None:
@@ -11847,39 +11951,82 @@ class Beacon:
             except OSError:
                 pass
 
-    def _radio_table_route(self, iface: str) -> str:
-        """The default route this rung's table already holds for `iface`.
+    def _radio_table_route(self, installing: str) -> str:
+        """The route in this rung's table that `installing` will displace.
 
         Read before the install's `ip route replace`, which overwrites a
-        route with that key without saying so, and replayed by the
-        rollback. `nac_bypass` keeps the same ledger for the main
-        table's default; this is that ruling one table over.
+        route with the same **key** without saying so, and replayed by
+        the rollback.
 
-        The spec comes back as `ip` prints it with the device in it --
-        an unfiltered `show` prints `dev <iface>` on every line, which
-        is the reading `nac_bypass._displaced_routes` arrived at after
-        two forms that could not replay what they read -- and `table
-        <n>` is added by the caller, because `ip route show table <n>`
-        does not print it.
+        **The key is not the device.** A route's key is its destination,
+        its table, its metric and its tos -- so `ip route replace
+        default via <router> dev <iface> table 100` takes *any*
+        metric-less default in that table, on any interface. Measured:
+        with `default via 10.0.0.1 dev e9` in table 100, the install on
+        `d0` removed it and left a `metric 50` default beside it
+        untouched. The first form of this ledger looked for a default
+        whose device was the radio's, found none, and recorded nothing
+        -- so the rollback, whose read-back asks only about addresses and
+        rules, reported a clean interface with the operator's own route
+        gone for the life of the deployment.
+
+        So the reading is **device-blind and metric-matched**, which is
+        the shape `nac_bypass._displaced_routes` arrived at after two
+        forms that could not replay what they read; a multipath route's
+        legs are joined onto it, because `ip` prints them on
+        continuation lines and neither half is a spec `ip route replace`
+        takes; `proto kernel` is skipped, because the kernel re-adds
+        those; and the status words it prints and `replace` refuses are
+        taken out, including `expires NNNsec`, which keeps the seconds
+        the route had left.
+
+        A route identical to the one being installed is **not** recorded:
+        a repeat of this rung is the ordinary case, and recording its own
+        route made the rollback either put the rung's route back after
+        saying it was gone, or warn that a route it had deleted itself
+        was "displaced" and lost.
         """
         code, output = self._radio_run(
             ["ip", "route", "show", "table", self._RADIO_TABLE],
             timeout=self._RADIO_TIMEOUT)
         if code != 0:
             return ""
+        entries = []                # type: List[str]
         for line in output.splitlines():
             spec = line.strip()
-            parts = spec.split()
-            if parts[:1] != ["default"]:
+            if not spec:
                 continue
-            if any(parts[index + 1] == iface
-                   for index, token in enumerate(parts[:-1])
-                   if token == "dev"):
-                # The status words `ip` prints and `replace` refuses, the
-                # same list `nac_bypass` measured: a carrier-down radio
-                # prints `linkdown`, and the whole spec is then refused.
-                return " ".join(word for word in parts
-                                if word not in ("linkdown", "dead"))
+            if spec.startswith("nexthop ") and entries:
+                entries[-1] = "%s %s" % (entries[-1], spec)
+            else:
+                entries.append(spec)
+        for spec in entries:
+            parts = spec.split()
+            if parts[:1] != ["default"] or "proto" in parts and "kernel" in (
+                    parts[parts.index("proto") + 1:parts.index("proto") + 2]):
+                continue
+            # A different metric is a different key, so the install does
+            # not touch it.
+            if "metric" in parts:
+                continue
+            kept = []
+            index = 0
+            while index < len(parts):
+                token = parts[index]
+                if token in ("linkdown", "dead"):
+                    index += 1
+                    continue
+                if (token == "expires" and index + 1 < len(parts)
+                        and parts[index + 1].endswith("sec")):
+                    seconds = parts[index + 1][:-3]
+                    kept.extend([token,
+                                 "1" if seconds in ("", "0") else seconds])
+                    index += 2
+                    continue
+                kept.append(token)
+                index += 1
+            spec = " ".join(kept)
+            return "" if spec == installing else spec
         return ""
 
     def _radio_rule(self, verb: str, address: str) -> List[str]:
@@ -12397,9 +12544,12 @@ class Beacon:
     def _way_out_append_trail(self, entry: dict) -> None:
         """One line onto the append-only trail. Raises nothing.
 
-        Opened `O_APPEND` and `O_NOFOLLOW` at 0600, as `handoff.py` does
-        for the same file from the other side: a link planted at this name
-        would have the root beacon appending wherever it pointed.
+        Opened `O_APPEND` and `O_NOFOLLOW` at 0600: a link planted at
+        this name would have the root beacon appending wherever it
+        pointed. The scout had a writer for this file once and the
+        shape was different -- scratch-and-replace, which `handoff.py`
+        still says is gone and why -- so this is the only reader of that
+        flag in the feature, and no sibling to cite.
         """
         path = self._way_out_path(_WAY_OUT_TRAIL_NAME)
         try:
@@ -12879,7 +13029,26 @@ class Beacon:
                                                     _MAX_INTERVAL)))) / 3600.0
 
     def _way_out_read(self, name: str, version: int) -> Optional[dict]:
+        """One of the handoff's files, or None. Raises nothing.
+
+        **Only when it is this process's own**, which is the test
+        `scout/trigger.py` applies to rung 4's request and nothing
+        applied to the other five: `chmod` on the directory does not
+        change its owner, so a local process that created `state_dir`
+        first could still replace what is in it -- measured -- and a
+        planted borrow file bought the next check-in a proxy of their
+        choosing and one arbitrary POST. A copy of `handoff.ours`, for
+        the reason every copy here is one.
+        """
         if not self._way_out_state_dir:
+            return None
+        path = self._way_out_path(name)
+        if not self._way_out_ours(path):
+            logger.warning(
+                "way out: %s is not owned by this process (uid %d) or its "
+                "directory is writable by somebody else, so it is not read: "
+                "that file chooses what this implant does next",
+                path, os.geteuid())
             return None
         try:
             with open(self._way_out_path(name), "rb") as handle:
@@ -12889,6 +13058,27 @@ class Beacon:
         if not isinstance(loaded, dict) or loaded.get("version") != version:
             return None
         return loaded
+
+    @staticmethod
+    def _way_out_ours(path: str) -> bool:
+        """Whether `path` and its directory are this process's own.
+
+        A copy of `handoff.ours`, which is a copy of
+        `trigger.IdentityTrigger._ours`: owned by this euid, not
+        writable by group or other, on the file and on the directory
+        holding it, and not a symlink.
+        """
+        try:
+            found = os.lstat(path)
+            holder = os.lstat(os.path.dirname(path) or ".")
+        except OSError:
+            return False
+        mine = os.geteuid()
+        for entry in (found, holder):
+            if (entry.st_uid != mine
+                    or entry.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+                return False
+        return not stat.S_ISLNK(found.st_mode)
 
     def _way_out_write(self, name: str, document: dict) -> None:
         """One small JSON file 0600, whole or not at all. Raises nothing.
@@ -12922,6 +13112,15 @@ class Beacon:
                     % directory)
             elif not stat.S_ISDIR(found.st_mode):
                 raise ValueError("%s is not a directory" % directory)
+            elif found.st_uid != os.geteuid():
+                # `chmod` is not `chown`: a directory somebody else
+                # created stays theirs, and 0700 then hands *them*
+                # exclusive owner-rwx. Measured, so the mode was never
+                # the guard it was documented as.
+                raise ValueError(
+                    "%s belongs to uid %d and this process is uid %d, so "
+                    "tightening its mode would not take it back"
+                    % (directory, found.st_uid, os.geteuid()))
             elif stat.S_IMODE(found.st_mode) != 0o700:
                 os.chmod(directory, 0o700)
             data = (json.dumps(document, sort_keys=True) + "\n").encode()
