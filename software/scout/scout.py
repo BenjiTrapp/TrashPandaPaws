@@ -268,18 +268,42 @@ class Scout(object):
                    _WINDOW_STALE_CYCLES * self._cycle_seconds(state))
 
     def _cycle_seconds(self, state: dict) -> float:
-        """How long one of the beacon's cycles currently takes."""
-        cycles = state.get("stuck_cycles")
+        """How long one of the beacon's cycles currently takes.
+
+        **Both numbers through `_stamp`**, which is the reader that
+        exists for exactly this file -- its own docstring named this
+        method as one of the two that `OverflowError` reached. A JSON
+        integer has no bound, so `stuck_cycles` read with a bare
+        `isinstance(..., int)` passed `10 ** 400` straight into
+        `float()`, which raises: out of `wanted()`, out of `run()`,
+        under a docstring that says nothing here raises, and the scout's
+        loop ends. The sweep that proved the other three fields of this
+        file safe had left this one out -- a property is only as wide as
+        the dimensions it sweeps.
+
+        The config fallback is read the same way. `float()` raises
+        `OverflowError` on a 400-digit yaml integer too, and that one was
+        uncaught as well; `inf` is worse than a raise, because a ceiling
+        of `inf` reads **every** window as live for ever and that is the
+        detection signature `wanted` exists to bound.
+        """
+        cycles = _stamp(state.get("stuck_cycles"))
         hours = _stamp(state.get("hours_dark"))
-        if (isinstance(cycles, int) and not isinstance(cycles, bool)
-                and cycles > 0 and hours is not None and hours > 0):
-            return min(float(_MAX_CYCLE_SECONDS),
-                       (hours * 3600.0) / float(cycles))
+        if (cycles is not None and cycles > 0
+                and hours is not None and hours > 0):
+            return min(float(_MAX_CYCLE_SECONDS), (hours * 3600.0) / cycles)
         raw = _block(self.config, "c2").get("beacon_interval_seconds")
         try:
-            return max(0.0, float(raw))
-        except (TypeError, ValueError):
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError):
             return 0.0
+        # Not `max(0.0, number)`, which **launders** `NaN` into 0.0 by
+        # the order of its arguments: neither a reader nor a test can
+        # then tell a refused `NaN` from one carried through.
+        if (number != number or number in (float("inf"), float("-inf"))
+                or number < 0):
+            return 0.0
+        return number
 
     def observe(self, packet) -> None:
         """One captured frame. Raises nothing, whatever it is."""

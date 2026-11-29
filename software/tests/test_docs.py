@@ -3689,6 +3689,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("raises `keep_addr_on_down` for its own length",
                    "drops its global ipv6 addresses",
                    "why the bridge's IPv6 addresses survive")
+        self.claim("a multipath route is the one it cannot put back",
+                   "one `nexthop` line per leg",
+                   "which route the teardown cannot restore, and why")
+        self.claim("which addresses are this rung's is asked of the kernel",
+                   "a rule into it is one this rung installed",
+                   "how a radio rollback knows which addresses to remove")
         self.claim("`/etc/resolv.conf` is not on that list",
                    "-sf /bin/true",
                    "why the DHCP client's script never runs")

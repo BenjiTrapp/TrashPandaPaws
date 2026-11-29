@@ -683,15 +683,22 @@ class TestTeardown(_TheBridgeAgrees):
         # rung-4 attempt, including on the refusal path, and again at
         # every boot because the restore re-runs the sequence. A device
         # managed over `br0` is what `configs/raccoon.yaml` describes.
+        # **A transcript of what `ip` really prints**, which is the
+        # whole of this test: a `dev`-filtered query does **not** print
+        # `dev br0`, and the first form of this fixture put it in -- so
+        # the replay was asserted as argv and `ip route replace` would
+        # have answered "No such device" for every one of them. Taken
+        # from iproute2 on a real bridge.
         answers = {
             "ip route show default":
                 "default via 192.168.77.1 dev br0 metric 100\n",
             "ip route show dev br0":
-                "10.88.0.0/16 via 192.168.77.254 dev br0\n"
-                "192.168.77.0/24 dev br0 proto kernel scope link "
-                "src 192.168.77.5\n",
+                "192.168.77.0/24 proto kernel scope link "
+                "src 192.168.77.5\n"
+                "10.88.0.0/16 via 192.168.77.254\n"
+                "172.31.5.0/24 scope link\n",
             "ip -6 route show dev br0":
-                "fd88::/32 via fd77::254 dev br0 metric 1024 pref medium\n",
+                "default via fe80::1 metric 1024 pref medium\n",
         }
         mock_run.side_effect = lambda command, *a, **k: _completed(
             stdout=answers.get(command, ""))
@@ -710,8 +717,10 @@ class TestTeardown(_TheBridgeAgrees):
             nac._route_displaced,
             [("", "default via 192.168.77.1 dev br0 metric 100"),
              ("", "10.88.0.0/16 via 192.168.77.254 dev br0"),
-             ("-6", "fd88::/32 via fd77::254 dev br0 metric 1024 "
-                    "pref medium")])
+             ("", "172.31.5.0/24 scope link dev br0"),
+             ("-6", "default via fe80::1 metric 1024 pref medium dev br0")],
+            "a spec with no device is one `ip route replace` answers "
+            "'No such device' to")
 
         nac.configure_network()
         nac.stop()
@@ -719,10 +728,44 @@ class TestTeardown(_TheBridgeAgrees):
         ran = [call[0][0] for call in mock_rq.call_args_list]
         self.assertIn("ip route replace 10.88.0.0/16 via 192.168.77.254 "
                       "dev br0", ran)
-        self.assertIn("ip -6 route replace fd88::/32 via fd77::254 dev br0 "
-                      "metric 1024 pref medium", ran,
-                      "an IPv6 route was replayed without `-6`, so it was "
-                      "not replayed: %r" % (ran,))
+        self.assertIn("ip route replace 172.31.5.0/24 scope link dev br0",
+                      ran, "a link-scope route through the bridge was not "
+                           "put back: %r" % (ran,))
+        self.assertIn("ip -6 route replace default via fe80::1 metric 1024 "
+                      "pref medium dev br0", ran,
+                      "an IPv6 route was replayed without `-6` or without a "
+                      "device, so it was not replayed: %r" % (ran,))
+        # Every replay names a device, because that is what the kernel
+        # refuses without.
+        for command in ran:
+            if "route replace" in command:
+                with self.subTest(command=command):
+                    self.assertIn(" dev ", command)
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_multipath_default_is_said_out_loud_and_not_mangled(
+            self, mock_rq, mock_run):
+        # `ip route show default` prints a multipath route as `default`
+        # and one `nexthop ...` line per leg, and neither half is a spec
+        # `ip route replace` takes. A route this teardown cannot put back
+        # is one it must not claim to have kept.
+        mock_run.side_effect = lambda command, *a, **k: _completed(
+            stdout=("default proto static \n"
+                    "\tnexthop via 10.0.0.1 dev br0 weight 1 \n"
+                    "\tnexthop via 10.0.0.2 dev br0 weight 1 \n")
+            if command == "ip route show default" else "")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+
+        self.assertEqual(
+            nac._route_displaced, [],
+            "a multipath route was kept as though the teardown could put "
+            "it back: %r" % (nac._route_displaced,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")

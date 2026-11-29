@@ -63,6 +63,11 @@ def _lease_fields(path: str):
     bridge -- including the one an operator manages this implant on --
     and nothing can put that back. So the lease is read and the address
     installed by hand, exactly as the radio rung does it.
+
+    Per `lease {` block, which is the other reader's rule and the reason
+    it has one: the newest `fixed-address` with the newest subnet mask
+    found anywhere in the file is an address paired with the mask of a
+    network it was never on.
     """
     try:
         with open(path, "r") as handle:
@@ -73,7 +78,10 @@ def _lease_fields(path: str):
     prefix = 24
     for line in text.splitlines():
         line = line.strip().rstrip(";")
-        if line.startswith("fixed-address "):
+        if line.startswith("lease ") or line == "lease":
+            address = router = ""
+            prefix = 24
+        elif line.startswith("fixed-address "):
             address = line.split(None, 1)[1].strip()
         elif line.startswith("option routers "):
             router = line.split(None, 2)[2].strip().split(",")[0].strip()
@@ -190,9 +198,10 @@ def _displaced_routes(bridge: str):
     device was in.
     """
     found = []
-    for flag, command in (("", "ip route show default"),
-                          ("", "ip route show dev %s" % bridge),
-                          ("-6", "ip -6 route show dev %s" % bridge)):
+    for flag, command, device in (
+            ("", "ip route show default", False),
+            ("", "ip route show dev %s" % bridge, True),
+            ("-6", "ip -6 route show dev %s" % bridge, True)):
         try:
             done = _run(command, check=False)
         except Exception as exc:                    # pragma: no cover
@@ -201,6 +210,32 @@ def _displaced_routes(bridge: str):
         for line in (done.stdout or "").splitlines():
             spec = line.strip()
             if not spec or "proto kernel" in spec:
+                continue
+            # **A multipath route** prints as a head line and one
+            # `nexthop ...` line per leg, and neither half is a spec
+            # `ip route replace` takes.
+            if spec.startswith("nexthop "):
+                continue
+            # **The device, because a `dev`-filtered query does not print
+            # it.** `ip route show dev br0` answers `172.31.5.0/24 scope
+            # link` with no `dev`, and `ip route replace` of that is "No
+            # such device" -- so the first form of this read the routes
+            # and could not put a single one of them back, which is the
+            # half of the job that was already broken. Measured, both
+            # families.
+            if device and " dev " not in spec:
+                spec = "%s dev %s" % (spec, bridge)
+            # And what is left with neither a device nor a gateway is a
+            # multipath head: unreplayable, so it is said out loud rather
+            # than kept. A route this teardown cannot put back must not
+            # be one it claims to have kept.
+            if " dev " not in spec and " via " not in spec:
+                logger.warning(
+                    "nac_bypass: %r is a route this teardown cannot put "
+                    "back -- a multipath route is printed as a head and a "
+                    "`nexthop` line per leg, and neither is a spec `ip "
+                    "route replace` takes. The bridge going down will "
+                    "delete it", spec)
                 continue
             if (flag, spec) not in found:
                 found.append((flag, spec))

@@ -1027,6 +1027,42 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
     `safety.py`, the flag names against `dns_rescue.py`.
     """
 
+    # A renewal the server answered with no option 1, one it answered
+    # with no router, and a file whose last block is a torn write. The
+    # three shapes that tell a reader of **one** lease from a reader of
+    # the newest of each field: named, because the test below pins each
+    # answer as well as the agreement between the two readers.
+    MASKLESS_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.5.77;\n"
+        "  option routers 10.0.5.1;\n}\n")
+    ROUTERLESS_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.5.77;\n"
+        "  option subnet-mask 255.255.255.0;\n}\n")
+    TORN_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  interface \"wlan0\";\n")
+    # And a block whose brace is on the next line, which is a `lease`
+    # line too. dhclient does not write this shape; the reader tolerates
+    # it because the file lives in the state directory this project
+    # hardens against a local attacker who got there first, and the
+    # conservative direction for *that* reader is to treat more lines as
+    # block boundaries, not fewer -- a boundary it misses is how two
+    # leases become one reading.
+    BARE_BLOCK_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease\n{\n  fixed-address 10.0.5.77;\n"
+        "  option routers 10.0.5.1;\n}\n")
+
     LEASES = (
         "lease {\n  interface \"br0\";\n  fixed-address 10.0.0.9;\n"
         "  option subnet-mask 255.255.255.0;\n"
@@ -1044,6 +1080,10 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
         "lease {\n  option routers 10.0.0.254;\n}\n",
         "",
         "{ not a lease at all",
+        MASKLESS_RENEWAL,
+        ROUTERLESS_RENEWAL,
+        TORN_RENEWAL,
+        BARE_BLOCK_RENEWAL,
     )
 
     def test_both_readers_answer_the_same_for_every_shape(self):
@@ -1056,6 +1096,39 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                     handle.write(text)
                 self.assertEqual(nac_bypass._lease_fields(path),
                                  beacon_mod._radio_lease(path))
+
+    def test_the_fields_come_from_one_lease_block(self):
+        # dhclient **appends**, so a renewed file holds several blocks --
+        # and the newest `fixed-address` paired with the newest
+        # `option subnet-mask` found *anywhere* in the file is an address
+        # with the mask of a network it was never on. One server that
+        # offers no option 1 is enough: `ip addr replace 10.0.5.77/16` on
+        # a /24 network claims 65534 addresses that are not there. The
+        # same pairing hands the rung a **gateway** out of the previous
+        # network, and a torn last block hands it an address this attempt
+        # does not hold -- with the lease of the one it does already
+        # released. The agreement test above cannot see any of it: both
+        # readers are the same copy, so both are wrong together.
+        from software import nac_bypass
+
+        for text, expected, why in (
+                (self.MASKLESS_RENEWAL, ("10.0.5.77", 24, "10.0.5.1"),
+                 "the mask of the lease before it"),
+                (self.ROUTERLESS_RENEWAL, ("10.0.5.77", 24, ""),
+                 "the gateway of the lease before it"),
+                (self.TORN_RENEWAL, ("", 24, ""),
+                 "the address of the lease before it"),
+                (self.BARE_BLOCK_RENEWAL, ("10.0.5.77", 24, "10.0.5.1"),
+                 "the mask of the lease before it, because a `lease` line "
+                 "with its brace on the next line was not read as a block")):
+            for reader in (beacon_mod._radio_lease,
+                           nac_bypass._lease_fields):
+                with self.subTest(reader=reader.__name__, lease=text[:40]):
+                    path = os.path.join(self.root, "lease")
+                    with open(path, "w") as handle:
+                        handle.write(text)
+                    self.assertEqual(reader(path), expected,
+                                     "this lease was read with %s" % why)
 
     def test_both_address_checks_answer_the_same(self):
         # The half of the reading that is not the file: `str.isdigit`

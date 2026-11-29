@@ -113,6 +113,20 @@ class TestTheBeaconKeepsIt(TrailCase):
 
     def test_each_line_says_what_drove_it(self):
         beacon = self.beacon()
+        # **The verb's own answer, whole.** The trail is what an operator
+        # reads after a burned implant, so a line that summarised,
+        # re-worded or cut the answer short would be a second account of
+        # what happened -- and the rungs' answers are written to be the
+        # record: rung 4's says, in its last sentence, whether the radio
+        # rung was rolled back before the one irreversible move was made.
+        # Hence a long one here, which a truncation would take the end
+        # off.
+        spoken = ("Asked main.py to take the host's identity: one request, "
+                  "once per deployment. The radio rung could not be rolled "
+                  "back: the source bind was dropped, so this rung's "
+                  "traffic will use the tapped port, but an address, an "
+                  "association and a DHCP client may be left on the radio.")
+        beacon._exec_egress = lambda task: spoken
         beacon._way_out_publish_state()
         beacon._egress_act()
         line = self.trail()[0]
@@ -121,6 +135,7 @@ class TestTheBeaconKeepsIt(TrailCase):
             self.assertIn(key, line, key)
         self.assertEqual(line["chose"], "policy")
         self.assertEqual(line["gate"]["row"], "way_out_borrow")
+        self.assertEqual(line["outcome"], spoken)
 
     def test_the_trail_is_private(self):
         beacon = self.beacon()

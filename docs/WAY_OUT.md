@@ -207,7 +207,15 @@ client is released before a new one starts**: `dhclient` overwrites a pid
 file rather than refusing to run beside a live client, so without that each
 repeat left a daemon renewing on the guest SSID with nothing on the device
 naming it. Nothing flushes the interface: a management address an operator
-keeps on the onboard radio is not this rung's to delete.
+keeps on the onboard radio is not this rung's to delete. **Which addresses
+are this rung's is asked of the kernel**, not of the lease file — the source
+rules into table `100`, which is this rung's and nobody else's, so an address
+with a rule into it is one this rung installed and an address without one is
+left alone. The lease file was tried for that question twice and is wrong
+both ways: it holds the newest block, so a repeat that landed on a different
+address left the first one configured with its lease released, and reading
+every block misses the third attempt of a deployment because `dhclient`
+keeps two.
 
 A failure at any step rolls back every step it took, and says so — including
 the client, whose effect is a process and not a table entry. **The interface
@@ -288,7 +296,11 @@ the state directory and `software/main.py` polls it.
   first bounce, raises `keep_addr_on_down` for its own length, and
   restores both. Without that, a device managed over `br0` lost a static
   IPv6 address or a static route at the first rung-4 attempt, including
-  the attempts that were *refused*, and again at every boot.
+  the attempts that were *refused*, and again at every boot. **A
+  multipath route is the one it cannot put back, and it says so in the
+  log** rather than keeping a spec that would fail: `ip route show`
+  prints such a route as a head line and one `nexthop` line per leg, and
+  neither half is something `ip route replace` takes.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 
@@ -519,7 +531,7 @@ phone is the one number that has to be right:
 | `way_out_borrow.json` | the scout | the credentials and the portal request — the only one that can carry a secret, and removed when the window closes |
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
-| `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads to undo a rule it did not install |
+| `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads for the prefix of an address the kernel has no rule for |
 
 **And what it leaves outside that directory**, which the list above does
 not cover and a reader pulling a device needs:

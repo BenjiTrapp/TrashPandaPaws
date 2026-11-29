@@ -715,10 +715,15 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
         import json
 
         scout = self.scout()
-        # **All three fields of this file**, not two: `opened` was read
+        # **All four fields of this file**, not three: `opened` was read
         # by `_window_turned` with a bare `isinstance`, and the sweep
-        # that proved the other two had left it out.
-        for field in ("touched", "hours_dark", "opened"):
+        # that proved the other two had left it out; then `stuck_cycles`
+        # was read by `_cycle_seconds` with a bare `isinstance(..., int)`
+        # -- `float(10 ** 400)` raises, out of `wanted()`, out of
+        # `run()`, and the loop ends -- and the sweep that proved the
+        # other three had left *that* one out. A property is only as wide
+        # as the dimensions it sweeps.
+        for field in ("touched", "hours_dark", "opened", "stuck_cycles"):
             for value in (10 ** 400, -10 ** 400, float("nan"),
                           float("inf")):
                 with self.subTest(field=field, value=repr(value)):
@@ -1076,9 +1081,53 @@ class TestADeadBeaconDoesNotLeaveItRunning(ScoutCase):
                        {"stuck_cycles": 12, "hours_dark": 0},
                        {"stuck_cycles": True, "hours_dark": 4.0},
                        {"stuck_cycles": 12, "hours_dark": "four"},
-                       {"stuck_cycles": -12, "hours_dark": 4.0}):
+                       {"stuck_cycles": -12, "hours_dark": 4.0},
+                       # And the two a JSON number can be that a Python
+                       # float cannot: `float(10 ** 400)` **raises**, and
+                       # this is called from `wanted()`, which is called
+                       # from `run()`, under a docstring that says nothing
+                       # here raises. `stuck_cycles` went in with a bare
+                       # `isinstance(..., int)` while the field beside it
+                       # went through `_stamp`.
+                       {"stuck_cycles": 10 ** 400, "hours_dark": 4.0},
+                       {"stuck_cycles": 12, "hours_dark": 10 ** 400},
+                       {"stuck_cycles": float("nan"), "hours_dark": 4.0},
+                       {"stuck_cycles": float("inf"), "hours_dark": 4.0}):
             with self.subTest(window=window):
                 self.assertEqual(scout._window_ceiling(window), 12 * 600)
+
+    def test_a_poisoned_interval_is_not_a_ceiling_of_for_ever(self):
+        # The config side of the same reading, which had the same two
+        # holes. `float()` raises `OverflowError` on a 400-digit yaml
+        # integer; and `inf` is worse than a raise, because
+        # `max(3600, 12 * inf)` is a ceiling no window is ever older
+        # than -- so a dead beacon's window reads as live for ever, and
+        # this process captures and scans the radio for the life of the
+        # device. That signature is the whole reason `wanted` asks.
+        for value in (10 ** 400, -10 ** 400, float("nan"), float("inf"),
+                      float("-inf"), -300):
+            with self.subTest(interval=repr(value)):
+                scout = self.scout(config=_config(c2={
+                    "beacon_interval_seconds": value,
+                    "way_out": {"enabled": True, "state_dir": self.root}}))
+                # Asserted on the cycle itself as well as on the ceiling:
+                # `max()` absorbs `NaN` by argument order, so the ceiling
+                # alone cannot tell a refused `NaN` from one carried
+                # through.
+                self.assertEqual(scout._cycle_seconds({}), 0.0)
+                self.assertEqual(scout._window_ceiling({}), 3600)
+                # And through `wanted()`, on a window that carries no
+                # numbers of its own -- so the config is what the ceiling
+                # is made of, which is the path `run()` walks.
+                handoff.write_private_json(
+                    handoff.state_path(self.root),
+                    {"version": handoff.STATE_VERSION,
+                     "opened": time.time() - 30 * 86400,
+                     "touched": time.time() - 30 * 86400, "evidence": {}})
+                self.assertFalse(
+                    scout.wanted(),
+                    "a month-old window read as live, so the capture and "
+                    "the radio scan never stop")
 
 
 class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
