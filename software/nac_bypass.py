@@ -38,23 +38,130 @@ logger = logging.getLogger("raccoon.nac")
 # the default lease file is mode 0644 under `/var/lib/dhcp` and names
 # the address this implant took as the host, its gateway and its
 # resolver.
+# Longer than dhclient's own 60 s give-up, so that the client's answer
+# is what ends this and the deadline is only the backstop; and shorter
+# than rung 4's own 180 s watch, so a wedged client is killed before the
+# poller gives up on the sequence.
+_NAC_DHCP_TIMEOUT = 90
 _NAC_DHCP_PID = "/run/raccoon-nac.pid"
 _NAC_DHCP_LEASE = "/run/raccoon-nac.leases"
 
 
-def _run(cmd: str, check: bool = True) -> subprocess.CompletedProcess:
+def _lease_fields(path: str):
+    """`(address, prefix, router)` from a dhclient lease file.
+
+    A copy of `beacon.py`'s `_radio_lease`, held against it by a test,
+    for the reason that file states about every copy in this project:
+    `beacon.py` is served as source to drop-box builds and may not
+    import from the repository, and this module may not import *it*
+    either -- that would pull the whole beacon into a component that
+    needs fifteen lines.
+
+    It is needed because the client runs with `-sf /bin/true`: dhclient's
+    own script installs the address, and it answers a **release** with
+    `ip -4 addr flush dev <iface>`, which would take every address on the
+    bridge -- including the one an operator manages this implant on --
+    and nothing can put that back. So the lease is read and the address
+    installed by hand, exactly as the radio rung does it.
+    """
+    try:
+        with open(path, "r") as handle:
+            text = handle.read()
+    except OSError:
+        return "", 24, ""
+    address = router = ""
+    prefix = 24
+    for line in text.splitlines():
+        line = line.strip().rstrip(";")
+        if line.startswith("fixed-address "):
+            address = line.split(None, 1)[1].strip()
+        elif line.startswith("option routers "):
+            router = line.split(None, 2)[2].strip().split(",")[0].strip()
+        elif line.startswith("option subnet-mask "):
+            mask = line.split(None, 2)[2].strip()
+            try:
+                bits = sum(bin(int(part)).count("1")
+                           for part in mask.split("."))
+            except ValueError:
+                continue
+            if 0 < bits <= 32:
+                prefix = bits
+    # Each field refused on its own, which is the other reader's rule:
+    # a lease with a good router and a nonsense address answers with the
+    # router and no address, and the caller treats "no address" as the
+    # failure it is. Checked against ASCII digits rather than
+    # `str.isdigit`, which answers True for Unicode digits -- so a
+    # fullwidth "１２７" would otherwise reach `ip addr replace` as
+    # something nobody typed.
+    if not _is_ipv4(address):
+        address = ""
+    if not _is_ipv4(router):
+        router = ""
+    return address, prefix, router
+
+
+def _is_ipv4(value: str) -> bool:
+    """Whether `value` is a dotted-quad address and nothing else."""
+    parts = (value or "").split(".")
+    if len(parts) != 4:
+        return False
+    for part in parts:
+        if not part or len(part) > 3:
+            return False
+        if any(character not in "0123456789" for character in part):
+            return False
+        if int(part) > 255:
+            return False
+    return True
+
+
+def _run(cmd: str, check: bool = True,
+         timeout: Optional[int] = None) -> subprocess.CompletedProcess:
     logger.debug("exec: %s", cmd)
     return subprocess.run(
         shlex.split(cmd),
         capture_output=True,
         text=True,
         check=check,
+        timeout=timeout,
     )
 
 
-def _run_quiet(cmd: str) -> bool:
-    r = _run(cmd, check=False)
+def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
+    """One command, swallowing its exit status. Never raises.
+
+    `timeout` is for the one command here that waits on the network:
+    `dhclient` in the foreground. Everything else answers at once, and
+    this sequence runs on a thread of its own that `stop()` can only ask
+    to finish -- a `subprocess.run` with no deadline cannot be
+    interrupted at all, so a wedged client would leave the identity
+    half-taken for ever. The radio rung has the same deadline for the
+    same reason, and its page says so.
+    """
+    try:
+        r = _run(cmd, check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.error("%s did not finish within %ss and was killed",
+                     cmd.split()[0], timeout)
+        return False
     return r.returncode == 0
+
+
+def _default_routes():
+    """The main table's default routes, as `ip route` prints them.
+
+    Read so that `stop()` can put back what `ip route replace default`
+    deleted silently. Never raises: a missing `ip` or a kernel that
+    answers nothing leaves the list empty, and an empty list means the
+    teardown restores nothing -- which is the state the device was in.
+    """
+    try:
+        done = _run("ip route show default", check=False)
+    except Exception as exc:                        # pragma: no cover
+        logger.debug("the default route could not be read: %s", exc)
+        return []
+    return [line.strip() for line in (done.stdout or "").splitlines()
+            if line.strip()]
 
 
 class NACBypass:
@@ -110,6 +217,9 @@ class NACBypass:
         self._address_taken = None
         self._route_taken = None
         self._lease_taken = False
+        # The default route `ip route replace` displaced, as `ip route
+        # show default` printed it, so that `stop()` can put it back.
+        self._route_displaced = []
         # And the address the bridge had before this sequence changed it,
         # read out of sysfs at the moment of the change. See `stop()`.
         self._mac_taken = None
@@ -456,48 +566,78 @@ class NACBypass:
 
     def configure_network(self):
         """Give the bridge an IP address (DHCP or static victim IP)."""
+        address = gateway = ""
         if self.victim_ip and self.gateway_ip:
-            # `replace` and not `add`, and **no flush**. The flush that
-            # stood here deleted every address on the bridge -- including
-            # the one `configs/raccoon.yaml` tells an operator to manage
-            # this implant on -- and nothing could put it back, which is
-            # the reason this project refused a flush one rung lower
-            # down. `replace` is also what makes a second run of the
-            # sequence idempotent, and the restore runs it at every boot.
-            _run_quiet(f"ip addr replace {self.victim_ip}/24 dev {self.bridge}")
-            _run_quiet(
-                f"ip route replace default via {self.gateway_ip} "
-                f"dev {self.bridge}"
-            )
-            logger.info("Static IP %s/24 gw %s on %s", self.victim_ip, self.gateway_ip, self.bridge)
-            # **Remembered, because `stop()` has to undo exactly this.**
-            # Not re-derived there from `victim_ip`: a teardown that
-            # guessed would delete an address this method never added.
-            self._address_taken = "%s/24" % self.victim_ip
-            self._route_taken = self.gateway_ip
+            address, gateway = "%s/24" % self.victim_ip, self.gateway_ip
+            logger.info("Static IP %s gw %s on %s",
+                        address, gateway, self.bridge)
         else:
             logger.info("Running DHCP on %s (MAC already spoofed)", self.bridge)
-            # **Its own pid and lease files.** Both of this feature's DHCP
-            # clients used dhclient's defaults, so they shared
-            # `/var/run/dhclient.pid` -- and `dhclient -r` kills whatever
-            # that file names. The way out's radio rung runs a client of
-            # its own and can run *after* this one, so the release in
-            # `stop()` ended the radio's client and left this one, which
-            # then leased the host's address back twenty seconds after
-            # the teardown whose line says the bridge is transparent.
-            # `/run` rather than `/var/lib/dhcp` for the lease, because
-            # the default file is mode 0644 outside the hardened state
-            # directory and names the address this implant took as the
-            # host, its gateway and its resolver.
+            # **Its own pid and lease files, one attempt, and no script.**
+            #
+            # The files, because both of this feature's DHCP clients used
+            # dhclient's defaults and so shared `/var/run/dhclient.pid`
+            # -- and `dhclient -r` ends whatever that file names. The
+            # radio rung runs a client of its own and can run *after*
+            # this one, so the release in `stop()` ended the radio's
+            # client and left this one, which leased the host's address
+            # back twenty seconds after the teardown whose line says the
+            # bridge is transparent again.
+            #
+            # `-1` rather than `-nw`, because `-nw` detaches: a daemon
+            # holding a lease taken under the host's MAC, which nothing
+            # stopped and which renewed for the life of the device.
+            #
+            # `-sf /bin/true` and the lease read by hand, because
+            # dhclient's own script answers a **release** with
+            # `ip -4 addr flush dev <iface>` -- every address on the
+            # bridge, including the one `configs/raccoon.yaml` tells an
+            # operator to manage this implant on, with nothing able to
+            # put it back. The same script is also what rewrote
+            # `/etc/resolv.conf`, which the page had to list as a residue
+            # nothing could undo; with no script there is nothing to
+            # undo.
             _run_quiet(
-                f"dhclient -nw -pf {_NAC_DHCP_PID} -lf {_NAC_DHCP_LEASE} "
-                f"{self.bridge}"
+                f"dhclient -1 -sf /bin/true -pf {_NAC_DHCP_PID} "
+                f"-lf {_NAC_DHCP_LEASE} {self.bridge}",
+                timeout=_NAC_DHCP_TIMEOUT,
             )
-            # `-nw` detaches, so this is a *daemon* holding a lease taken
-            # under the host's MAC. Nothing stopped it: it renewed for the
-            # life of the device, and its default script had installed a
-            # default route and rewritten /etc/resolv.conf.
             self._lease_taken = True
+            leased, prefix, router = _lease_fields(_NAC_DHCP_LEASE)
+            if not leased or not router:
+                logger.error(
+                    "The DHCP lease named no address and gateway this "
+                    "sequence could use, so %s has neither: the identity "
+                    "is taken and nothing can leave under it",
+                    self.bridge)
+                return
+            address, gateway = "%s/%d" % (leased, prefix), router
+            logger.info("DHCP lease %s gw %s on %s",
+                        address, gateway, self.bridge)
+
+        # **The default route that was there**, kept so that `stop()` can
+        # put it back. `replace` deletes whatever default route the main
+        # table held -- which is this implant's own way off the box -- and
+        # a teardown that deleted only the route it added left the device
+        # with none at all: "the predecessor design's hardest anti-goal",
+        # in this project's own words, reached by the teardown. `add`
+        # instead is not the answer either: it fails with "File exists"
+        # and then nothing leaves under the identity this rung just took.
+        self._route_displaced = _default_routes()
+
+        # `replace` and not `add`, and **no flush**. The flush that stood
+        # here deleted every address on the bridge; `replace` is also what
+        # makes a second run idempotent, and the restore runs one at every
+        # boot.
+        _run_quiet(f"ip addr replace {address} dev {self.bridge}")
+        _run_quiet(f"ip route replace default via {gateway} "
+                   f"dev {self.bridge}")
+        # **Remembered, because `stop()` has to undo exactly this.** Not
+        # re-derived there from `victim_ip`: a teardown that guessed would
+        # delete an address this method never added, and on the DHCP arm
+        # there is no `victim_ip` to guess from at all.
+        self._address_taken = address
+        self._route_taken = gateway
 
     # ── Lifecycle ──
 
@@ -613,8 +753,8 @@ class NACBypass:
             # the radio rung's client instead, which is what the shared
             # defaults did.
             _run_quiet(
-                f"dhclient -r -pf {_NAC_DHCP_PID} -lf {_NAC_DHCP_LEASE} "
-                f"{self.bridge}"
+                f"dhclient -r -sf /bin/true -pf {_NAC_DHCP_PID} "
+                f"-lf {_NAC_DHCP_LEASE} {self.bridge}"
             )
             self._lease_taken = False
         if self._route_taken:
@@ -626,6 +766,12 @@ class NACBypass:
         if self._address_taken:
             _run_quiet(f"ip addr del {self._address_taken} dev {self.bridge}")
             self._address_taken = None
+        # And the default route this sequence displaced, which `ip route
+        # replace` deleted silently: without this the teardown left the
+        # device with no way off the box at all.
+        for route in self._route_displaced:
+            _run_quiet("ip route replace %s" % route)
+        self._route_displaced = []
 
         # Restore bridge-nf-call-iptables to transparent bridging default
         _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=0")

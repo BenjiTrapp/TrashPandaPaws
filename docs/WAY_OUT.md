@@ -184,12 +184,28 @@ routes this implant's own traffic through it. Three bounds, all in code:
   verb says so in its answer.
 
 Repeating the rung is the ordinary case — no verb tests its own result — so
-`ip addr replace` and `ip route replace` are used rather than `add`, and the
-source rule is deleted before it is added. Nothing flushes the interface: a
-management address an operator keeps on the onboard radio is not this rung's
-to delete.
+`ip addr replace` and `ip route replace` are used rather than `add`, the
+source rule is deleted before it is added, and **the previous attempt's DHCP
+client is released before a new one starts**: `dhclient` overwrites a pid
+file rather than refusing to run beside a live client, so without that each
+repeat left a daemon renewing on the guest SSID with nothing on the device
+naming it. Nothing flushes the interface: a management address an operator
+keeps on the onboard radio is not this rung's to delete.
 
-A failure at any step rolls back every step it took, and says so.
+A failure at any step rolls back every step it took, and says so — including
+the client, whose effect is a process and not a table entry. **The interface
+is left down only if this rung brought it up.** One that was already up is
+one the rung found, and a radio that is down answers a scan with nothing: the
+scout would publish no SSID, the gate would decline this rung before the verb
+that raises the interface could run, and the rung would be gone for the rest
+of the deployment — including after rung 4 has burned the port, which is
+exactly when it is the only thing left.
+
+**And the beacon rolls this rung back when it stops.** What makes the rung
+useful is a socket bind held in memory, which does not outlive the process;
+the association, the lease, the client, the address and the scoped route do.
+`raccoon-beacon.service` restarts always, so a restart used to leave an
+implant associated to a guest network with nothing bound to it.
 
 ### 4. Take an identity — once per deployment
 
@@ -246,10 +262,10 @@ the state directory and `software/main.py` polls it.
   workstation's address under a second MAC, which is this page's own
   definition of a NAC violation; `ip link set <bridge> down` does not
   drop an IPv4 address. So the teardown deletes exactly what it added,
-  releases the lease it took, and does **not** flush the bridge — a
-  flush takes an operator's own address with it. **What it cannot put
-  back** is `/etc/resolv.conf` on the DHCP arm: `dhclient`'s default
-  script rewrites it, and nothing here snapshots it first.
+  releases the lease it took, puts back the default route the take
+  displaced, and does **not** flush the bridge — a flush takes an
+  operator's own address with it, which is why neither client here runs
+  `dhclient`'s own script.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 
@@ -491,15 +507,22 @@ not cover and a reader pulling a device needs:
   at the next boot; the default lease file would have been mode 0644
   under `/var/lib/dhcp`, naming the address this implant took as the
   host, its gateway and its resolver.
-- `/etc/resolv.conf`, if rung 4 reached its DHCP arm: `dhclient`'s
-  default script rewrites it and nothing here snapshots it first. The
-  teardown cannot put it back.
 - The bridge's `group_fwd_mask` (`0x0` to `0x8`) and one `ebtables`
   FORWARD ACCEPT rule for the EAPOL group address, both of which rung 4
   needs and **keeps**: the teardown re-applies the rule deliberately, so
   that a host whose 802.1X exchange is in flight is not cut off by the
   teardown. A build that never enabled `nac_bypass` has them after one
   rung-4 attempt, refused or not.
+
+**`/etc/resolv.conf` is not on that list**, and it was: both of this
+feature's DHCP clients run with `-sf /bin/true`, so `dhclient`'s own
+script never runs — which is also what stops it answering a *release*
+with `ip -4 addr flush`, the one command that would take an operator's
+own management address off the bridge with nothing able to put it back.
+Each client has its own pid and lease file for the same family of
+reason: they shared dhclient's defaults, and a release ends whatever the
+pid file names, so rung 4's teardown used to end rung 3's client and
+leave its own.
 
 The directory's mode is enforced on every write, not only when it is
 created, and a symlink in place of any of these is refused rather than

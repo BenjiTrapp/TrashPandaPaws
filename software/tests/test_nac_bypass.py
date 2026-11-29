@@ -7,6 +7,7 @@ issued during each phase, without requiring root or real interfaces.
 All subprocess calls are mocked.
 """
 
+import os
 import subprocess
 import unittest
 from unittest.mock import MagicMock, call, mock_open, patch
@@ -672,6 +673,106 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
+    def test_the_dhcp_arm_configures_what_the_lease_names(self, mock_rq,
+                                                          mock_run):
+        # With `-sf /bin/true` the client installs nothing -- that script
+        # is what used to do it, and it is also what answers a *release*
+        # with `ip -4 addr flush dev <iface>`, every address on the
+        # bridge. So the lease is read and the address and route are
+        # installed by hand, exactly as the radio rung does it; and
+        # `stop()` can then delete precisely what went on.
+        import tempfile
+
+        mock_run.return_value = _completed()
+        lease = os.path.join(tempfile.mkdtemp(), "nac.leases")
+        with open(lease, "w") as handle:
+            handle.write("lease {\n  interface \"br0\";\n"
+                         "  fixed-address 10.0.0.77;\n"
+                         "  option subnet-mask 255.255.255.0;\n"
+                         "  option routers 10.0.0.254;\n}\n")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"      # the MAC, and no
+        nac.victim_ip = None                      # addresses: the DHCP arm
+        nac.gateway_ip = None
+
+        with patch("software.nac_bypass._NAC_DHCP_LEASE", lease):
+            nac.configure_network()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("ip addr replace 10.0.0.77/24 dev br0", ran,
+                      "the lease was not read: %r" % (ran,))
+        self.assertIn("ip route replace default via 10.0.0.254 dev br0", ran)
+        self.assertEqual(nac._address_taken, "10.0.0.77/24")
+        self.assertEqual(nac._route_taken, "10.0.0.254")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    def test_a_dhcp_arm_whose_lease_says_nothing_configures_nothing(
+            self, mock_rq, mock_run):
+        # And it says so: the identity is taken and nothing can leave
+        # under it, which is a state an operator has to be able to read
+        # out of the log rather than infer from silence.
+        import tempfile
+
+        mock_run.return_value = _completed()
+        lease = os.path.join(tempfile.mkdtemp(), "empty.leases")
+        with open(lease, "w") as handle:
+            handle.write("lease {\n}\n")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = nac.gateway_ip = None
+
+        with patch("software.nac_bypass._NAC_DHCP_LEASE", lease):
+            nac.configure_network()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertEqual([c for c in ran if "addr replace" in c
+                          or "route replace" in c], [], ran)
+        self.assertIsNone(nac._address_taken)
+        self.assertIsNone(nac._route_taken)
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_stop_puts_back_the_default_route_it_displaced(self, mock_rq,
+                                                           mock_run):
+        # `ip route replace default` deletes whatever default route the
+        # main table held -- this implant's own way off the box -- and the
+        # teardown deleted only the route it had added, so the device was
+        # left with none at all: "the predecessor design's hardest
+        # anti-goal", reached by the teardown. `add` instead is not the
+        # answer either: it fails with "File exists", and then nothing
+        # leaves under the identity the rung just took.
+        mock_run.return_value = _completed(
+            stdout="default via 192.168.77.1 dev br0 proto dhcp metric 100\n")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.9"
+        nac.gateway_ip = "10.0.0.254"
+        nac._mac_taken = "00:11:22:33:44:55"
+        nac.configure_network()
+        self.assertEqual(
+            nac._route_displaced,
+            ["default via 192.168.77.1 dev br0 proto dhcp metric 100"],
+            "the route that was there was not read")
+        nac.stop()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("ip route del default via 10.0.0.254 dev br0", ran)
+        self.assertIn("ip route replace default via 192.168.77.1 dev br0 "
+                      "proto dhcp metric 100", ran,
+                      "the displaced default route was not put back: %r"
+                      % (ran,))
+        self.assertLess(ran.index("ip route del default via 10.0.0.254 "
+                                  "dev br0"),
+                        ran.index("ip route replace default via "
+                                  "192.168.77.1 dev br0 proto dhcp "
+                                  "metric 100"),
+                        "the old route was restored before the new one was "
+                        "deleted, so the delete took the restored one")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
     def test_stop_ends_the_lease_it_took_as_the_host(self, mock_rq,
                                                      mock_run):
@@ -692,9 +793,9 @@ class TestTeardown(_TheBridgeAgrees):
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        taken = ("dhclient -nw -pf /run/raccoon-nac.pid "
+        taken = ("dhclient -1 -sf /bin/true -pf /run/raccoon-nac.pid "
                  "-lf /run/raccoon-nac.leases br0")
-        released = ("dhclient -r -pf /run/raccoon-nac.pid "
+        released = ("dhclient -r -sf /bin/true -pf /run/raccoon-nac.pid "
                     "-lf /run/raccoon-nac.leases br0")
         self.assertIn(taken, ran)
         # Released through **this** client's own pid file, or the release
@@ -912,9 +1013,13 @@ class TestConfigureNetwork(unittest.TestCase):
         # `/var/run/dhclient.pid` -- and `dhclient -r` ends whatever that
         # names, which made this sequence's teardown kill the radio
         # rung's client and leave this one renewing the host's lease.
+        # With a deadline, because `-1` waits in the foreground where
+        # `-nw` forked: this runs on a thread `stop()` can only ask to
+        # finish, and a `subprocess.run` with no timeout cannot be
+        # interrupted at all.
         mock_rq.assert_any_call(
-            "dhclient -nw -pf /run/raccoon-nac.pid "
-            "-lf /run/raccoon-nac.leases br0")
+            "dhclient -1 -sf /bin/true -pf /run/raccoon-nac.pid "
+            "-lf /run/raccoon-nac.leases br0", timeout=90)
 
 
 class TestStopCanActuallyStopIt(unittest.TestCase):

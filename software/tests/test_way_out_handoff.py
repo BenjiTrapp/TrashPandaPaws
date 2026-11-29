@@ -895,6 +895,70 @@ class TestATapOfTheWrongShapeDoesNotCostTheLoop(WayOutCase):
                 self.assertIsNone(beacon._replayable_portal(borrow))
 
 
+class TestTheLeaseReaderIsOneReading(WayOutCase):
+    """`nac_bypass._lease_fields` is a copy of `beacon._radio_lease`.
+
+    A copy because neither file may import the other: `beacon.py` is
+    served as source to drop-box builds and imports nothing from the
+    repository, and pulling the whole beacon into `nac_bypass` for
+    fifteen lines is worse. So the two are held together here, the way
+    this project holds its other copies -- the risk table against
+    `safety.py`, the flag names against `dns_rescue.py`.
+    """
+
+    LEASES = (
+        "lease {\n  interface \"br0\";\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        # A second lease appended, which is what dhclient does: the last
+        # one wins.
+        "lease {\n  fixed-address 10.0.0.9;\n  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.0.77;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        # The shapes each reader refuses.
+        "lease {\n  fixed-address not-an-address;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        "lease {\n  fixed-address 10.0.0.9;\n}\n",
+        "lease {\n  option routers 10.0.0.254;\n}\n",
+        "",
+        "{ not a lease at all",
+    )
+
+    def test_both_readers_answer_the_same_for_every_shape(self):
+        from software import nac_bypass
+
+        for text in self.LEASES:
+            with self.subTest(lease=text[:40]):
+                path = os.path.join(self.root, "lease")
+                with open(path, "w") as handle:
+                    handle.write(text)
+                self.assertEqual(nac_bypass._lease_fields(path),
+                                 beacon_mod._radio_lease(path))
+
+    def test_both_address_checks_answer_the_same(self):
+        # The half of the reading that is not the file: `str.isdigit`
+        # answers True for Unicode digits, so a fullwidth "１２７" would
+        # otherwise reach `ip addr replace` as something nobody typed.
+        from software import nac_bypass
+
+        for value in ("10.0.0.1", "0.0.0.0", "255.255.255.255",
+                      "256.1.1.1", "1.2.3", "1.2.3.4.5", "", "   ",
+                      "a.b.c.d", "１２７.0.0.1", "01.1.1.1",
+                      "1.1.1.1 ", "-1.1.1.1", "1.1.1.1/24"):
+            with self.subTest(value=value):
+                self.assertEqual(nac_bypass._is_ipv4(value),
+                                 beacon_mod._is_ipv4(value))
+
+    def test_a_missing_file_answers_the_same(self):
+        from software import nac_bypass
+
+        path = os.path.join(self.root, "nothing-here")
+        self.assertEqual(nac_bypass._lease_fields(path),
+                         beacon_mod._radio_lease(path))
+        self.assertEqual(nac_bypass._lease_fields(path), ("", 24, ""))
+
+
 # ── one vocabulary, two files ──
 
 

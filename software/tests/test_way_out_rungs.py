@@ -524,14 +524,24 @@ class TestTheRadioVerb(RadioCase):
         # the nine characters that stop it, and nothing asserted them --
         # delete them and the implant strands itself the first time this
         # rung fires, with nothing red.
+        # Two of them: the release of whatever a previous attempt left --
+        # `dhclient` overwrites a pid file rather than refusing to start
+        # beside a live client, so without this each repeat of the rung
+        # orphaned a daemon -- and then the acquire.
         dhclient = [argv for argv in ran if argv and argv[0] == "dhclient"]
-        self.assertEqual(len(dhclient), 1, ran)
-        self.assertIn("-sf", dhclient[0])
-        self.assertEqual(dhclient[0][dhclient[0].index("-sf") + 1],
-                         "/bin/true",
+        self.assertEqual([argv[1] for argv in dhclient], ["-r", "-1"], ran)
+        for argv in dhclient:
+            with self.subTest(argv=argv):
+                self.assertIn("-sf", argv)
+                self.assertIn("/bin/true", argv)
+        acquire = dhclient[-1]
+        self.assertEqual(acquire[acquire.index("-sf") + 1], "/bin/true",
                          "dhclient's own script installs a default route, "
-                         "which is the one thing this rung may never do")
-        self.assertIn("-1", dhclient[0],
+                         "which is the one thing this rung may never do -- "
+                         "and answers a *release* with `ip -4 addr flush`, "
+                         "which would take an operator's own address off "
+                         "the interface")
+        self.assertIn("-1", acquire,
                       "one attempt and then give up: this runs on the "
                       "beacon's thread")
 
@@ -583,13 +593,144 @@ class TestTheRadioVerb(RadioCase):
         # whatever that file names.
         released = [command for command in joined
                     if command.startswith("dhclient -r")]
-        self.assertEqual(len(released), 1, joined)
-        self.assertIn("-pf", released[0])
-        self.assertIn("way_out_radio.pid", released[0])
-        self.assertLess(joined.index(released[0]),
+        # Two: one before the acquire, which ends whatever a previous
+        # attempt left -- `dhclient` overwrites a pid file rather than
+        # refusing to start beside a live client, so each repeat of this
+        # rung orphaned a daemon nothing on the device named any more --
+        # and one in the rollback.
+        self.assertEqual(len(released), 2, joined)
+        for command in released:
+            with self.subTest(command=command):
+                self.assertIn("-pf", command)
+                self.assertIn("way_out_radio.pid", command)
+                self.assertIn("-sf /bin/true", command)
+        self.assertLess(joined.index(released[-1]),
                         joined.index("iw dev wlan0 disconnect"),
                         "the lease was released after the interface was "
                         "disconnected, so it left from nowhere")
+
+    def sysfs(self, iface="wlan0", state="down"):
+        """What the kernel says about the interface, as a file."""
+        root = os.path.join(self.root, "sysfs-%s" % state)
+        os.makedirs(os.path.join(root, iface), exist_ok=True)
+        with open(os.path.join(root, iface, "operstate"), "w") as handle:
+            handle.write(state + "\n")
+        patcher = mock.patch.object(beacon_mod, "_RADIO_SYSFS", root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    def test_an_interfaces_state_is_read_from_the_kernel(self):
+        beacon = self.beacon(tap=self.open_ssid())
+        for state, expected in (("up", True), ("down", False),
+                                ("unknown", False), ("dormant", False)):
+            with self.subTest(state=state):
+                self.sysfs(state=state)
+                self.assertEqual(beacon._radio_is_up("wlan0"), expected)
+        # And an interface the kernel says nothing about reads as down,
+        # which is the direction that keeps the rollback's promise: it
+        # then undoes the step it is about to take.
+        self.assertFalse(beacon._radio_is_up("nonesuch"))
+
+    def test_a_rollback_leaves_an_interface_it_found_up_alone(self):
+        # The rollback downs the interface, and it used to do that
+        # whatever it found. One failed attempt therefore left the radio
+        # down -- and a down radio answers `iw scan` with nothing, so the
+        # scout publishes no SSID, the gate declines this rung before the
+        # verb that raises the interface can run, and the rung is gone
+        # for the rest of the deployment. An interface that was already
+        # up can also be carrying an operator's own management address.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="up")
+        ran = self.radio(beacon, fail_at="ip rule add")
+
+        answer = beacon._exec_egress("radio")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("[error]", answer)
+        self.assertEqual([c for c in joined if c == "ip link set wlan0 down"],
+                         [], joined)
+        self.assertIn("left up", answer,
+                      "the refusal claims the interface is down: %r" % answer)
+
+    def test_a_rollback_downs_an_interface_it_raised(self):
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        ran = self.radio(beacon, fail_at="ip rule add")
+
+        answer = beacon._exec_egress("radio")
+
+        self.assertIn("ip link set wlan0 down",
+                      [" ".join(argv) for argv in ran])
+        self.assertIn("is down", answer)
+
+    def test_the_lease_and_pid_files_are_not_dhclients_0644(self):
+        # The page's footprint table says 0600 in a 0700 directory, and
+        # `dhclient` writes both of its files 0644. The directory
+        # contains them either way, so the cost was the claim -- and a
+        # claim about the forensic footprint is the one this design says
+        # has to be right.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        for name in ("way_out_radio.lease", "way_out_radio.pid"):
+            path = os.path.join(beacon._way_out_state_dir, name)
+            with open(path, "w") as handle:
+                handle.write("x")
+            os.chmod(path, 0o644)
+
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        for name in ("way_out_radio.lease", "way_out_radio.pid"):
+            with self.subTest(name=name):
+                path = os.path.join(beacon._way_out_state_dir, name)
+                self.assertEqual(
+                    oct(os.stat(path).st_mode & 0o777), oct(0o600),
+                    "%s is %s" % (name,
+                                  oct(os.stat(path).st_mode & 0o777)))
+
+    def test_stopping_the_beacon_rolls_the_rung_back(self):
+        # What makes this rung useful is `_way_out_source` -- a socket
+        # bind held in memory, which dies with the process. What it
+        # leaves behind does not: an association, a lease, a DHCP client,
+        # an address and a scoped route. `raccoon-beacon.service` is
+        # `Restart=always`, so a restart left an implant associated to a
+        # guest network with nothing bound to it and a client renewing
+        # there for the life of the device -- and the page's "until the
+        # device is restarted or the rung is rolled back" calls a unit
+        # restart neither.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._way_out_source, "the rung did not take")
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertTrue(
+            [c for c in joined if c.startswith("dhclient -r")],
+            "the client was left renewing: %r" % (joined,))
+        self.assertIn("ip route flush table 100", joined)
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
+        self.assertIn("iw dev wlan0 disconnect", joined)
+        self.assertEqual(beacon._way_out_source, "")
+
+    def test_a_beacon_that_never_took_the_rung_rolls_nothing_back(self):
+        # The other direction, so the teardown cannot become "always run
+        # the rollback": a beacon that never associated has nothing to
+        # undo, and `iw`/`dhclient` on an interface it never touched is
+        # noise on the one channel an operator reads.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+
+        beacon.stop()
+
+        self.assertEqual([" ".join(argv) for argv in ran], [])
 
     def test_the_rungs_own_dhclient_does_not_share_a_pid_file(self):
         # The two clients used dhclient's default `/var/run/dhclient.pid`

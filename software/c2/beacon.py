@@ -2344,6 +2344,10 @@ _WAY_OUT_RADIO_LEASE_NAME = "way_out_radio.lease"
 # the downstream host's identity. Under the state directory with the
 # lease, which is mode 0700 and the one place this design puts files.
 _WAY_OUT_RADIO_PID_NAME = "way_out_radio.pid"
+# Where the kernel says what an interface is doing. A constant because
+# the rung's rollback has to tell a step it took from a state it found,
+# and a test cannot write under `/sys`.
+_RADIO_SYSFS = "/sys/class/net"
 _WAY_OUT_STATE_VERSION = 1
 _WAY_OUT_DOCUMENT_VERSION = 1
 _WAY_OUT_BORROW_VERSION = 1
@@ -10781,6 +10785,17 @@ class Beacon:
                 return output or ("%s exited %d" % (argv[0], code))
             return ""
 
+        # **Was it already up?** The rollback downs this interface, and
+        # it used to do so whatever the rung found -- so one failed
+        # attempt left the radio down, the scout's `iw dev <iface> scan`
+        # answers nothing on a down interface, and the gate then declines
+        # `radio` for "no open SSID" before the verb that would bring it
+        # up again ever runs. Rung 3 was gone for the rest of the
+        # deployment, including after rung 4 burned the port, which round
+        # nine ruled is exactly when it is the only thing left. And an
+        # interface this rung never raised may be carrying an operator's
+        # own management address, which this verb's own comment posits.
+        self._radio_raised = not self._radio_is_up(iface)
         failure = step(["ip", "link", "set", iface, "up"])
         if failure:
             return self._radio_rollback(
@@ -10804,9 +10819,28 @@ class Beacon:
         # `-pf` as well, for the reason the constant gives: the default
         # pid file is shared with rung 4's client, and a release reads it
         # to find the client to end.
+        #
+        # **And the previous attempt's client is released first.**
+        # `dhclient` overwrites a pid file rather than refusing to start
+        # beside a live client, so a repeat of this rung -- which the
+        # page calls the ordinary case -- left the earlier daemon running
+        # with nothing on the device naming it any more: one orphan per
+        # attempt, renewing on the guest SSID for the life of the device,
+        # and the rollback's release could only ever end the last one.
+        self._radio_release(iface)
         failure = step(["dhclient", "-1", "-sf", "/bin/true", "-lf", lease,
                         "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
                         iface])
+        # dhclient writes both of its files 0644, and this page's own
+        # footprint table says 0600 in a 0700 directory. The directory
+        # contains them either way, so the cost was the claim rather than
+        # the exposure -- and a claim about the forensic footprint is the
+        # one this design says has to be right.
+        for name in (_WAY_OUT_RADIO_LEASE_NAME, _WAY_OUT_RADIO_PID_NAME):
+            try:
+                os.chmod(self._way_out_path(name), 0o600)
+            except OSError:
+                pass
         if failure:
             return self._radio_rollback(
                 iface, None, "DHCP on %s failed: %s" % (iface, failure))
@@ -10887,10 +10921,7 @@ class Beacon:
         The release goes first, while the interface still has the
         address it is releasing.
         """
-        self._radio_run(["dhclient", "-r", "-sf", "/bin/true",
-                         "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
-                         "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
-                         iface], timeout=self._RADIO_TIMEOUT)
+        self._radio_release(iface)
         self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
         for candidate in [address] + self._radio_lease_address(address):
@@ -10903,12 +10934,24 @@ class Beacon:
                              "dev", iface], timeout=self._RADIO_TIMEOUT)
         self._radio_run(["iw", "dev", iface, "disconnect"],
                         timeout=self._RADIO_TIMEOUT)
-        self._radio_run(["ip", "link", "set", iface, "down"],
-                        timeout=self._RADIO_TIMEOUT)
+        # **Down only if this rung raised it.** An interface that was
+        # already up is one the rung found, and downing it undoes a step
+        # nobody took: it can be carrying an operator's own management
+        # address, and a down radio answers `iw scan` with nothing -- so
+        # the scout publishes no SSID, the gate declines `radio` before
+        # the verb that raises it can run, and the rung is gone for the
+        # rest of the deployment.
+        downed = self._radio_raised
+        if downed:
+            self._radio_run(["ip", "link", "set", iface, "down"],
+                            timeout=self._RADIO_TIMEOUT)
+            self._radio_raised = False
         self._way_out_bind("")
         return ("[error] Not using this implant's own radio: %s. Every step "
-                "the rung could have taken has been rolled back and %s is "
-                "down." % (problem, iface))
+                "the rung could have taken has been rolled back and %s %s."
+                % (problem, iface,
+                   "is down" if downed else "is left up, as this rung "
+                                            "found it"))
 
     def _way_out_bind(self, address: str) -> None:
         """Pin every socket this implant opens to `address`, or unpin them.
@@ -11084,6 +11127,45 @@ class Beacon:
         if self._way_out_source:
             session.source_address = (self._way_out_source, 0)
         return session
+
+    def _radio_is_up(self, iface: str) -> bool:
+        """Whether `iface` is up now, from sysfs and not from a command.
+
+        One read, so that the rollback can tell a step it took from a
+        state it found. `operstate` is "up", "down", "unknown" or
+        "dormant".
+
+        **Unreadable answers "down"**, which is the direction that keeps
+        the rollback's promise: it then undoes the step it is about to
+        take, which is what the rung's own refusal sentence claims. The
+        case this guard exists for -- an interface already up, carrying
+        an operator's management address -- is one where sysfs *is*
+        readable and says "up", because the interface exists; a path
+        where this file cannot be read is not that case.
+        """
+        try:
+            with open("%s/%s/operstate" % (_RADIO_SYSFS, iface),
+                      "r") as handle:
+                return handle.read().strip() == "up"
+        except OSError:
+            return False
+
+    def _radio_release(self, iface: str) -> None:
+        """End this rung's DHCP client and release its lease. Idempotent.
+
+        One owner, because two places need it: the acquire, which must
+        not leave the previous attempt's daemon orphaned, and the
+        rollback. `-sf /bin/true` because dhclient's own script answers a
+        release with `ip -4 addr flush dev <iface>`, which would take an
+        operator's management address with it -- the flush this project
+        refuses everywhere else.
+        """
+        if not iface:
+            return
+        self._radio_run(["dhclient", "-r", "-sf", "/bin/true",
+                         "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
+                         "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
+                         iface], timeout=self._RADIO_TIMEOUT)
 
     def _radio_lease_address(self, already) -> List[str]:
         """The address a previous attempt's lease named, if it is still there.
@@ -13768,4 +13850,23 @@ class Beacon:
         # it on every check-in and the implant would look reachable while
         # being gone.
         self._gsocket_stop()
+        # **And the radio rung, for exactly the reason the two above give
+        # together.** Its benefit is `_way_out_source` -- an in-memory
+        # bind that dies with this process -- and its residue is an
+        # association, a lease, a DHCP client, an address, a scoped route
+        # and a source rule, none of which does. `raccoon-beacon.service`
+        # is `Restart=always`, so a restart left an implant associated to
+        # a guest SSID with nothing bound to it and a client renewing
+        # there for the life of the device. Rolled back here rather than
+        # left, and the page says "until the device is restarted or the
+        # rung is rolled back" -- a unit restart is neither, which is
+        # what made this wrong.
+        if self._way_out_source:
+            iface, _why = self._radio_iface()
+            if iface:
+                logger.info("Beacon stopping: rolling the radio rung back, "
+                            "because the bind that makes it useful does not "
+                            "outlive this process")
+                self._radio_rollback(iface, self._way_out_source,
+                                     "the beacon is stopping")
         logger.info("Beacon stopped")

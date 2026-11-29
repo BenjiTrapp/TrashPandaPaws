@@ -3650,8 +3650,26 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")
-        self.claim("what it cannot put back", "/etc/resolv.conf",
-                   "the one residue the teardown leaves")
+        self.claim("the previous attempt's dhcp client is released before "
+                   "a new one starts",
+                   "overwrites a pid file",
+                   "why a repeat of rung 3 does not orphan a client")
+        self.claim("the interface is left down only if this rung brought "
+                   "it up",
+                   "answers a scan with nothing",
+                   "why a rollback does not down an interface it found up")
+        self.claim("and the beacon rolls this rung back when it stops",
+                   "does not outlive the process",
+                   "why stopping the beacon rolls the radio rung back")
+        self.claim("puts back the default route the take displaced",
+                   "deletes exactly what it added",
+                   "that the teardown restores the route it displaced")
+        self.claim("`/etc/resolv.conf` is not on that list",
+                   "-sf /bin/true",
+                   "why the DHCP client's script never runs")
+        self.claim("they shared dhclient's defaults",
+                   "a release ends whatever the pid file names",
+                   "why each client has its own pid file")
         self.claim("and what it leaves outside that directory",
                    "a reader pulling a device needs",
                    "that the page lists the residue outside the state "
