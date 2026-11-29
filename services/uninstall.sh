@@ -36,7 +36,10 @@ rm -f /etc/udev/rules.d/99-raccoon-beacon.rules
 rm -f /etc/udev/rules.d/99-raccoon-promisc.rules
 udevadm control --reload-rules 2>/dev/null || true
 
-# PID file
+# PID file. The second path is where it used to live, which an upgraded
+# box may still carry: a private /tmp made that guard invisible between
+# the two units that can each run a beacon.
+rm -f /run/raccoon-beacon.pid
 rm -f /tmp/.raccoon_beacon.pid
 
 echo "[+] All services and persistence removed"

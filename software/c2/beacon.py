@@ -11450,9 +11450,23 @@ class Beacon:
             # prefix nobody reported.
             if bits is None:
                 continue
+            # **And the kernel's secondaries, kept.** Deleting a
+            # *primary* address removes every secondary in its subnet on
+            # that device -- measured, `promote_secondaries` is 0 by
+            # default -- so an operator with their own address on the
+            # radio's network lost it to this `del`, after a sentence
+            # saying this rung deletes exactly what it added. With the
+            # flag at 1 the secondary is promoted instead; measured
+            # both ways. Written through `/proc` and put back, which is
+            # the shape `nac_bypass` arrived at for `keep_addr_on_down`:
+            # `sysctl -w` cannot address a dotted device name, and a
+            # radio can be `wlan0.5`.
+            promote = self._radio_promote(iface, "1")
             self._radio_run(["ip", "addr", "del",
                              "%s/%d" % (candidate, bits),
                              "dev", iface], timeout=self._RADIO_TIMEOUT)
+            if promote is not None:
+                self._radio_promote(iface, promote)
         self._radio_run(["iw", "dev", iface, "disconnect"],
                         timeout=self._RADIO_TIMEOUT)
         # **Down only if this rung raised it.** An interface that was
@@ -11830,7 +11844,7 @@ class Beacon:
             except OSError:
                 pass
 
-    def _radio_table_route(self, installing: str) -> str:
+    def _radio_table_route(self, installing: str) -> Tuple[str, bool]:
         """The route in this rung's table that `installing` will displace.
 
         Read before the install's `ip route replace`, which overwrites a
@@ -11904,6 +11918,31 @@ class Beacon:
                             if word not in ("linkdown", "dead"))
             return ("", True) if spec == installing else (spec, False)
         return "", False
+
+    @staticmethod
+    def _radio_promote(iface: str, value: str) -> Optional[str]:
+        """Set `promote_secondaries` for `iface`, answering its old value.
+
+        `None` when the file cannot be read or written, which is the
+        answer that stops the caller putting a value back it never took:
+        the delete then runs with whatever the device had, which is the
+        behaviour before this existed.
+
+        Through `/proc` and not `sysctl -w`, because a device name with
+        a dot in it cannot be addressed that way -- `nac_bypass` found
+        that for `keep_addr_on_down` and this is the same reading one
+        knob over.
+        """
+        path = "/proc/sys/net/ipv4/conf/%s/promote_secondaries" % iface
+        try:
+            with open(path, "r") as handle:
+                before = handle.read().strip()
+            if before != value:
+                with open(path, "w") as handle:
+                    handle.write("%s\n" % value)
+            return before
+        except (OSError, ValueError):
+            return None
 
     def _radio_rule(self, verb: str, address: str) -> List[str]:
         """`ip rule <verb>` for one of this rung's own source rules.
@@ -13428,7 +13467,8 @@ class Beacon:
                     # the document.
                     return "none of the credentials the scout captured is "\
                            "usable: one needs a kind, an account, a "\
-                           "password and the proxy it was sent to"
+                           "password and the proxy it was sent to, and that "\
+                           "proxy has to be on this network"
                 if argument and self._egress_credential_named(
                         argument, usable) is None:
                     return "%r is neither a number of the scout's usable "\
@@ -14831,6 +14871,36 @@ class Beacon:
         rule is the mark, the rule names the address, and the address
         names the device.
 
+        **And the device the mark names is the device it acts on.** It
+        preferred `_radio_iface()`, so `_radio_device_of` was only ever
+        reached when no radio was discoverable at all -- and on a host
+        where the marked address had moved, this released a lease and
+        ran `iw dev <radio> disconnect` against an association an
+        operator established, left the address where it actually was,
+        and reported the interface clean. Measured. Where the two
+        disagree the sweep does **nothing but say so**: the address
+        belongs to a rung whose own radio is somewhere else, so neither
+        device can be acted on honestly.
+
+        **A rule naming an address nobody holds** -- a lease that
+        expired, an address something else removed -- costs the rule
+        and nothing else. The alternative was `iw dev <radio>
+        disconnect` for residue that is not there.
+
+        **And no route is deleted here.** The install refuses to claim a
+        route it found already in the table, on the ground that an
+        operator may hold the same words; this reconstructed one from
+        the lease and deleted it by name, which is that same route, one
+        process later, with nothing recording whose it was. Measured: an
+        operator's `default via <the guest gateway> dev <radio> table
+        100` went, their own rule at another priority then selected an
+        empty table, and their traffic fell through to `main` -- the
+        tapped port. The kernel settles it instead: deleting the address
+        a route's gateway is reachable through deletes the route too,
+        measured, and when it does *not* -- another address on the same
+        device, which is the case where the route may be an operator's
+        -- what is left is read back and named rather than guessed at.
+
         **The interface is left up.** Whether the dead process raised it
         is not written anywhere, and downing one an operator raised is
         the harm two earlier rounds of this rung were about -- so the
@@ -14841,23 +14911,71 @@ class Beacon:
         if not self._way_out_enabled:
             return
         marked = self._radio_marked()
+        if marked is None:
+            # Not "no residue": every other reader in this rung says so
+            # out loud, and this is the one place where what cannot be
+            # read may be live.
+            logger.warning(
+                "way out: the kernel could not be asked whether an earlier "
+                "run of this process left the radio rung up, so anything it "
+                "left is still there")
+            return
         if not marked:
             return
-        iface = self._radio_iface()[0] or self._radio_device_of(marked)
-        installed = self._radio_installed(iface) if iface else None
-        if iface and not installed:
+        holder = self._radio_device_of(marked)
+        radio, _why = self._radio_iface()
+        if holder and radio and holder != radio:
+            logger.warning(
+                "way out: an earlier run of this process marked %s, which is "
+                "on %s, and this host's radio is %s -- so the mark and the "
+                "radio disagree and the sweep will not act on either. The "
+                "address is this rung's to remove and the association is "
+                "not; `ip rule del from %s table %s pref %s` and `ip addr "
+                "del` on %s are the two commands, by hand",
+                ", ".join(marked), holder, radio, marked[0],
+                self._RADIO_TABLE, self._RADIO_RULE_PREF, holder)
+            self._way_out_append_trail({
+                "event": "sweep",
+                "verb": "radio",
+                "why": "the mark is on %s and the radio is %s" % (holder,
+                                                                  radio),
+                "found": list(marked),
+                "rolled": False,
+                "at": time.time(),
+            })
             return
-        _leased, _prefix, router = _radio_lease(
-            self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
-        if router and iface:
-            self._radio_route = "default via %s dev %s" % (router, iface)
+        iface = holder or radio
+        if not holder:
+            # The rule, and nothing else: there is no device to act on.
+            left = []               # type: List[str]
+            for address in marked:
+                code, _output = self._radio_run(
+                    self._radio_rule("del", address),
+                    timeout=self._RADIO_TIMEOUT)
+                if code != 0:
+                    left.append(address)
+            logger.warning(
+                "way out: an earlier run of this process left a source rule "
+                "for %s in table %s and nothing holds that address, so the "
+                "rule is all there was to remove%s", ", ".join(marked),
+                self._RADIO_TABLE,
+                "" if not left else "; %s could not be removed"
+                % ", ".join(left))
+            self._way_out_append_trail({
+                "event": "sweep",
+                "verb": "radio",
+                "why": "a source rule for an address nobody holds",
+                "found": list(marked),
+                "rolled": not left,
+                "at": time.time(),
+            })
+            return
         logger.warning(
             "way out: an earlier run of this process left the radio rung up "
             "on %s (%s), and nothing in this one is bound to it -- rolling "
-            "it back", iface or "an interface it cannot name",
-            ", ".join(marked))
+            "it back", iface, ", ".join(marked))
         answer, rolled = self._radio_rollback_report(
-            iface or "", None, "an earlier run of this beacon left it up")
+            iface, None, "an earlier run of this beacon left it up")
         if not rolled:
             # Said in full rather than summarised, because this is the
             # one teardown nobody watched the other half of: an address
@@ -14865,17 +14983,53 @@ class Beacon:
             # a duplicate address on an open network, and the sentence
             # names it.
             logger.warning("way out: the sweep did not finish: %s", answer)
-        # On the trail too, and this is the line that matters most of
-        # the three: nobody watched the process that left this behind.
-        # A trail read after a deployment otherwise shows a radio rung
-        # taken up with no line saying it ever came down, and no hint
-        # that the thing which took it down was a *restart*.
+        # And the route, which this does not delete: what the kernel
+        # kept is named, because a default in this rung's table that
+        # nothing here can prove is its own is residue either way --
+        # reported residue, rather than an operator's route deleted in
+        # silence.
+        _leased, _prefix, router = _radio_lease(
+            self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
+        route = ""
+        if not router:
+            # The lease is read after the release, which keeps the
+            # address, the mask and the router in the block it appends
+            # -- measured against a real server. An empty one means
+            # there is no lease file, so the table cannot be asked about
+            # a route by its gateway, and saying nothing was left would
+            # be a claim this cannot support.
+            logger.warning(
+                "way out: the sweep cannot name the gateway an earlier run "
+                "used -- there is no lease to read -- so it cannot say "
+                "whether table %s still holds a route of that run's",
+                self._RADIO_TABLE)
+        if router:
+            # Both halves of that reader: `already` is the table holding
+            # exactly the route this rung installs, which is the shape
+            # this sweep is about, and `displaced` is a metric-less
+            # default worded some other way. Either is residue or an
+            # operator's, and the gateway is what makes it this rung's
+            # business at all.
+            installs = "default via %s dev %s" % (router, iface)
+            displaced, already = self._radio_table_route(installs)
+            found = installs if already else displaced
+            parts = found.split()
+            if "via" in parts and parts[parts.index("via") + 1] == router:
+                route = found
+        if route:
+            logger.warning(
+                "way out: table %s still holds `%s` after the sweep. If an "
+                "earlier run of this process put it there it is residue; if "
+                "an operator did, it is theirs -- nothing here can tell, so "
+                "it is left", self._RADIO_TABLE, route)
         self._way_out_append_trail({
             "event": "sweep",
             "verb": "radio",
             "why": "an earlier run of this beacon left it up",
             "found": list(marked),
             "rolled": rolled,
+            "route_left": route if router else "unknown: no lease to read",
+            "outcome": answer,
             "at": time.time(),
         })
 
@@ -14938,8 +15092,17 @@ class Beacon:
             # happened. With the radio gone it drops the bind, logs what
             # may be left on a device that is not there any more, and
             # runs nothing.
-            self._radio_rollback(iface or "", self._way_out_source,
-                                 "the beacon is stopping")
+            # **The report and not only the sentence**, which is the
+            # half `_radio_rollback` throws away: a teardown that ran
+            # every step and left an address on an open network is the
+            # one thing this line has to be able to say, and the line
+            # said "a rollback happened" and stopped there. Its sibling
+            # in the sweep carries `rolled`; this is the same ruling one
+            # caller over, which is the species this review keeps
+            # finding.
+            answer, rolled = self._radio_rollback_report(
+                iface or "", self._way_out_source,
+                "the beacon is stopping")
             # **And onto the trail**, because the trail is the only
             # record that outlives this process and this is a change to
             # the device: every *attempt* writes a line, and the
@@ -14952,6 +15115,8 @@ class Beacon:
                 "event": "rollback",
                 "verb": "radio",
                 "why": "the beacon is stopping",
+                "rolled": rolled,
+                "outcome": answer,
                 "at": time.time(),
             })
         logger.info("Beacon stopped")

@@ -2147,6 +2147,59 @@ class TestTheScoutsReaderAndWriter(WayOutCase):
             os.stat(handoff.borrow_path(self.root)).st_mode & 0o777, 0o600)
 
 
+class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
+    """Two units can each run a Beacon, and only one of them may.
+
+    `install.sh` enables `raccoon-beacon.service` **and**
+    `raccoon-implant.service`; the second starts `main.py`, which starts
+    an embedded fallback beacon unless the standalone one is already
+    running. That guard is a pid file, it lived in `/tmp`, and both units
+    set `PrivateTmp=true` -- which is the fact `c2.way_out.state_dir`
+    refuses a `/tmp` path over, in writing, in this same feature. So each
+    process saw its own empty `/tmp`, the guard never fired between the
+    two units it exists for, and two beacons ran on every shipped install
+    that can use the way out at all.
+
+    Harmless before this feature. With it: each process's startup sweep
+    reads the kernel's mark, finds the *other* process's live radio rung
+    -- an address, a rule, a lease, a client -- and tears it down, while
+    the live one goes on binding every socket to an address that no
+    longer exists. And both adopt and write one window's `spent` count,
+    so the one bound on an implant acting with nobody watching is twice
+    what the operator wrote.
+    """
+
+    def test_the_duplicate_guard_does_not_live_in_a_private_tmp(self):
+        from software.c2 import beacon_standalone
+
+        guard = str(beacon_standalone.PID_FILE)
+        private = [unit for unit in ("services/raccoon-beacon.service",
+                                     "services/raccoon-implant.service")
+                   if "PrivateTmp=true" in (REPO_ROOT / unit).read_text()]
+        self.assertEqual(len(private), 2,
+                         "this test is about the two units that isolate "
+                         "/tmp; one of them no longer does")
+        for directory in ("/tmp/", "/var/tmp/"):
+            self.assertFalse(
+                guard.startswith(directory),
+                "the duplicate-beacon guard is %r, and both units that can "
+                "run a beacon isolate %s -- so the guard cannot see across "
+                "them and two beacons run, each sweeping the other's live "
+                "radio rung" % (guard, directory))
+
+    def test_mainpy_asks_that_guard_before_starting_its_own(self):
+        # The other half: a guard nothing reads is a guard that does not
+        # exist. Read from the source, because the alternative is
+        # standing up two processes.
+        source = (REPO_ROOT / "software/main.py").read_text()
+        self.assertIn("already_running", source,
+                      "main.py does not ask whether a beacon is already "
+                      "running before starting one")
+        where = source.index("already_running")
+        self.assertIn("skipping embedded C2", source[where:where + 400],
+                      "main.py asks and then starts one anyway")
+
+
 class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
     """A unit's `PATH` against the binaries the code it starts invokes.
 
@@ -2175,15 +2228,28 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
     UNITS = {
         "services/raccoon-scout.service": ("software/scout/scout.py",),
         "services/raccoon-beacon.service": ("software/c2/beacon.py",),
+        # **The implant unit runs a Beacon too**, which this table left
+        # out: it starts `main.py`, and `main.py` runs the embedded
+        # fallback beacon -- the whole radio rung, `ip`, `iw`,
+        # `dhclient`. The check passed only because both units happen to
+        # declare the same PATH, which is the shape of a test that
+        # cannot fail.
         "services/raccoon-implant.service": ("software/nac_bypass.py",
-                                            "software/sniffer/bridge_tap.py"),
+                                             "software/sniffer/bridge_tap.py",
+                                             "software/c2/beacon.py"),
     }
     # Where the base image keeps each of them, measured with `command -v`
-    # on `debian:bookworm-slim`: these eight are `/usr/sbin`, which is
-    # why a PATH of `.../usr/bin:/bin` finds none of them. `tcpdump` is
-    # `/usr/bin/tcpdump` and is deliberately **not** in this list: it
-    # would pass on either PATH and would make the check look wider than
-    # it is.
+    # on `debian:bookworm-slim`: all eight are in `/usr/sbin`, and seven
+    # of them are **only** there -- a PATH of `.../usr/bin:/bin` finds
+    # none of those seven. `ip` is the exception and the comment here
+    # used to get it wrong: the image also carries `/usr/bin/ip`, a
+    # compat symlink, so `ip` alone would have been found on the PATH
+    # the units used to declare. It stays in the list because it is a
+    # `/usr/sbin` tool and an image without that symlink farm is the
+    # ordinary case; it is simply not what makes this check bite.
+    # `tcpdump` is `/usr/bin/tcpdump` and is deliberately **not** in
+    # this list: it would pass on either PATH and would make the check
+    # look wider than it is.
     SBIN = ("ip", "iw", "bridge", "dhclient", "ebtables", "arptables",
             "iptables", "sysctl")
 
@@ -2219,6 +2285,14 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
                     first = argument.elts[0] if argument.elts else None
                 elif isinstance(argument, ast.JoinedStr):
                     first = argument.values[0] if argument.values else None
+                elif isinstance(argument, ast.BinOp):
+                    # `"ip %sroute replace %s" % (...)`, which
+                    # `nac_bypass.stop()` uses and this reader could not
+                    # see -- so the audit was narrower than the thing it
+                    # audits. The left operand of the leftmost `%`/`+`.
+                    while isinstance(argument, ast.BinOp):
+                        argument = argument.left
+                    first = argument
                 if (isinstance(first, ast.Constant)
                         and isinstance(first.value, str)
                         and first.value.strip()):
@@ -2242,6 +2316,12 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
         self.assertEqual(
             self.argv_heads('_run_quiet("ebtables -t nat -F")'),
             {"ebtables"})
+        self.assertEqual(
+            self.argv_heads('_run("ip %sroute replace %s" % (v, spec))'),
+            {"ip"})
+        self.assertEqual(
+            self.argv_heads('self._run("dhclient -r " + iface)'),
+            {"dhclient"})
         for ignored in ('def f():\n    """ip route is read here."""\n',
                         '# bridge fdb show is run below\nx = 1\n',
                         'NOTE = "iw dev wlan0 scan"\n',

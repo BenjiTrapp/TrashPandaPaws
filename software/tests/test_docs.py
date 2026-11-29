@@ -3639,6 +3639,10 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("`beacon.log` and not `raccoon.log`",
                    "skips its embedded beacon",
                    "why the attempts are in the standalone beacon's own log")
+        self.claim("when it is **not** running",
+                   "attaches its handler to the *root* logger",
+                   "where the attempts are when the embedded beacon makes "
+                   "them")
         self.claim("and neither does a move this host has nothing for",
                    "declined before the attempt",
                    "that a guaranteed refusal is declined and not made")
@@ -3730,6 +3734,18 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("so the beacon asks the kernel at startup",
                    "rolled back before the first cycle",
                    "when the startup sweep acts")
+        self.claim("there is **no check that nothing is bound to it**",
+                   "a bind lives in a process's memory",
+                   "why the sweep cannot check for a bind")
+        self.claim("that is why exactly one process on the device",
+                   "guard had to move out of a private `/tmp`",
+                   "why only one beacon may run with this on")
+        self.claim("what the sweep does **not** do",
+                   "deletes no route",
+                   "what the startup sweep leaves alone")
+        self.claim("and a `del` takes more than it names",
+                   "promote_secondaries",
+                   "why the rollback raises a kernel flag for one command")
         self.claim("nor does it flush a table",
                    "nothing reserves those tables",
                    "that the rung-4 teardown flushes no NAT table")

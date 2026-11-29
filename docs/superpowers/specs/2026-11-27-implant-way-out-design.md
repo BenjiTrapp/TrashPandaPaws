@@ -283,6 +283,14 @@ each process would get its own private `/tmp` and the handoff would silently
 never happen — the same isolation the existing `/tmp/.raccoon_beacon.pid`
 already lives under. They live under the configured data directory.
 
+That parenthesis turned out to name a live defect rather than a
+precedent: the duplicate-beacon guard in that file never fired *between*
+those two units, so `main.py` always started its embedded beacon beside
+the standalone one. Harmless before this feature; with the way out on,
+each process's startup sweep tears down the other's live radio rung, and
+the two share one window's `spent` count. The pid file now lives in
+`/run`, which is not private.
+
 A document older than the scout's publishing interval is ignored, so a dead
 scout degrades to today's five lines instead of to a stale decision. The two
 dead flags stop being dead as a side effect, which makes the existing policy

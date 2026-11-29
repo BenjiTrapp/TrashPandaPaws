@@ -256,6 +256,16 @@ one, and the kernel's rule table cannot see it. `dhclient -r` keeps the
 address and its mask in the release block it appends, which is what makes
 that reading possible.
 
+**And a `del` takes more than it names, so the kernel is told not to.**
+Deleting a *primary* address removes every secondary in its subnet on
+that device — measured, with `promote_secondaries` at its default of 0 —
+so an operator holding their own address on the radio's network lost it
+to this rung's `ip addr del`, under a sentence that says the rung
+deletes exactly what it added. The flag is raised to 1 for the one
+command and put back after it, through `/proc` because `sysctl -w`
+cannot address a device name with a dot in it. With it raised, the
+secondary is promoted and survives; measured both ways.
+
 A failure at any step rolls back every step it took, and says so — including
 the client, whose effect is a process and not a table entry. **The interface
 is left down only if this rung brought it up.** One that was already up is
@@ -277,10 +287,28 @@ reaches no teardown at all, and the next process holds no bind — so it saw
 nothing to undo and the radio stayed up for the rest of the deployment,
 which is the detection signature this section spends a paragraph on. So
 the beacon asks the kernel at startup instead of asking itself: a source
-rule at this rung's own priority in its own table, with nothing in this
-process bound to it, is residue, and it is rolled back before the first
-cycle. Both teardowns write a line on the trail — the startup one
-especially, because nobody watched the process that left it behind.
+rule at this rung's own priority in its own table is residue, and it is
+rolled back before the first cycle. There is **no check that nothing is
+bound to it**, and there cannot be — a bind lives in a process's memory
+and the process is gone. That is why exactly one process on the device
+may run a beacon with this feature on, and why the duplicate-beacon
+guard had to move out of a private `/tmp`: with two, each one's sweep
+tears down the other's live rung.
+
+What the sweep does **not** do: it leaves the interface up, because
+nothing records whether the dead process raised it and downing an
+operator's radio is worse; it refuses to act at all when the marked
+address is on one device and this host's radio is another, and says so;
+and it deletes no route. That last one is the install's ruling one
+process later — a default in this table may be an operator's, worded
+exactly as this rung words its own — so the kernel settles it: deleting
+the address a gateway was reachable through takes the route with it, and
+when it does not, what is left is named in the log and on the trail
+instead of guessed at.
+
+Both teardowns write a line on the trail, with whether they finished —
+the startup one especially, because nobody watched the process that left
+it behind. The cost when there is nothing to sweep is one `ip rule show`.
 
 ### 4. Take an identity — once per deployment
 
@@ -566,11 +594,18 @@ cat /opt/raccoon/logs/raccoon.log           # rung 4's side, from main.py
 cat /opt/raccoon/state/way_out_trail.jsonl
 ```
 
-**`beacon.log` and not `raccoon.log`** for the attempts: `install.sh`
-enables `raccoon-beacon.service` as well, `main.py` skips its embedded
-beacon when that unit is running, and the standalone beacon logs to a
-file of its own. `raccoon.log` carries rung 4's poller — the request
-being taken, and what came of it — and nothing else of this.
+**`beacon.log` and not `raccoon.log`** for the attempts, *when the
+standalone unit is the one running them*: `install.sh` enables
+`raccoon-beacon.service` as well, `main.py` skips its embedded beacon
+when that unit is running, and the standalone beacon logs to a file of
+its own. When it is **not** running, `main.py`'s embedded beacon makes
+the attempts and `main.py` attaches its handler to the *root* logger, so
+they land in `raccoon.log` beside rung 4's poller. Read both. (The skip
+itself was broken until a review measured it: the guard is a pid file,
+it lived in `/tmp`, and both units set `PrivateTmp=true` — so each saw
+its own empty `/tmp`, two beacons ran, and with this feature on each
+one's startup sweep tore down the other's live radio rung. It lives in
+`/run` now.)
 
 The trail holds no password: a line names the verb, its argument, the rung
 and the gate's numbers. The one file that *does* hold one — a proxy

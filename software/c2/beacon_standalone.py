@@ -25,7 +25,17 @@ CONFIG_PATHS = [
 ]
 
 LOG_DIR = Path("/opt/raccoon/logs")
-PID_FILE = Path("/tmp/.raccoon_beacon.pid")
+# **In `/run`, not in `/tmp`.** `raccoon-beacon.service` and
+# `raccoon-implant.service` both set `PrivateTmp=true`, which is the
+# fact `c2.way_out.state_dir` refuses a `/tmp` path over in writing: a
+# pid written in one unit's private `/tmp` is invisible in the other's.
+# So this guard never fired between the two units that can each run a
+# Beacon, `main.py` always started its embedded one beside the
+# standalone, and with the way out on each process's startup sweep tore
+# down the other's live radio rung -- and the two shared one window's
+# `spent` count, so the budget an operator wrote was doubled. `/run` is
+# shared between units and is where a pid file belongs.
+PID_FILE = Path("/run/raccoon-beacon.pid")
 
 
 def already_running() -> bool:
