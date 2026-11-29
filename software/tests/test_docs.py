@@ -3714,6 +3714,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("and neither client announces this device's name",
                    "option 12",
                    "that neither DHCP client sends the device's hostname")
+        self.claim("and the mode was never the guard it reads like",
+                   "chmod` is not `chown",
+                   "why a directory this process does not own is refused")
+        self.claim("where rung 2 may send what it borrowed",
+                   "both sides of the handoff",
+                   "that the borrow targets are checked where they are sent")
         self.claim("they shared dhclient's defaults",
                    "a release ends whatever the pid file names",
                    "why each client has its own pid file")
@@ -3797,9 +3803,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 ("a refusal is not the end of the cycle",
                  "**next** candidate",
                  "that a refused rung does not silence the ones below"),
-                ("rung 4's request is acted on only if",
-                 "own uid and not writable by anyone else",
-                 "who may write rung 4's request"),
+                ("every one of these six files is read only where",
+                 "this euid owns it and nobody else can write it",
+                 "who may write the files the implant acts on"),
                 ("the directory's mode is enforced",
                  "every write, not only when it is created",
                  "that the directory is re-tightened"),

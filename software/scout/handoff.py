@@ -142,7 +142,34 @@ def read_document(state_dir: str) -> Optional[dict]:
     return read_document_at(document_path(state_dir), DOCUMENT_VERSION)
 
 
+def ours(path: str) -> bool:
+    """Whether `path` and its directory are this process's own to trust.
+
+    The same test `trigger._ours` applies to rung 4's request file, and
+    for the same reason one file over: `_ensure_dir` only runs when
+    something *writes*, and a stuck cycle can read the borrow file
+    without writing anything. Owned by this euid, and not writable by
+    group or other -- on the file and on the directory holding it.
+    """
+    try:
+        found = os.lstat(path)
+        holder = os.lstat(os.path.dirname(path) or ".")
+    except OSError:
+        return False
+    mine = os.geteuid()
+    for entry in (found, holder):
+        if entry.st_uid != mine or entry.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            return False
+    return not stat.S_ISLNK(found.st_mode)
+
+
 def read_document_at(path: str, version: int) -> Optional[dict]:
+    if not ours(path):
+        logger.warning(
+            "%s is not owned by this process (uid %d), so it is not read: "
+            "a file somebody else can write chooses what this implant does "
+            "next", path, os.geteuid())
+        return None
     try:
         with open(path, "rb") as handle:
             loaded = json.loads(handle.read().decode("utf-8"))
@@ -236,13 +263,20 @@ def remove(path: str) -> None:
 def _ensure_dir(directory: str) -> None:
     """The handoff's directory, 0700 and not a symlink. Raises if it cannot.
 
-    **Tightened even when it already exists**, and that is the fix for a
-    real hole: this used to return early on a pre-existing directory, so
-    an operator who pointed `state_dir` at `/var/tmp/raccoon` -- or a
-    local process that got there first -- left a world-writable directory
-    holding 0600 files, and anybody who could write it could replace them.
-    `/tmp` is refused by name in the config reader; every other path is
-    refused here by mode.
+    **Refused when somebody else owns it**, which is the fix for the
+    hole the mode could not close: `chmod` changes the mode and not the
+    owner, so a directory a local process created first stayed theirs --
+    0700 then handed *them* exclusive owner-rwx while root kept access
+    by being root. Measured: an unprivileged user who made
+    `/var/tmp/raccoon` first could still replace every file in it after
+    this tightened the mode, and a planted `way_out_borrow.json` then
+    bought the beacon's next check-in a proxy of their choosing and one
+    arbitrary POST. `trigger._ours` already applies this test to the one
+    file rung 4 acts on; this applies it to the directory, which is all
+    six of them.
+
+    The mode is still tightened, for the operator who pointed
+    `state_dir` somewhere group-readable of their own.
 
     `lstat` and not `isdir`, because a symlink to a directory answers
     `isdir` with True: a link planted at this name would have the root
@@ -267,6 +301,13 @@ def _ensure_dir(directory: str) -> None:
     if not stat.S_ISDIR(found.st_mode):
         raise ValueError("the handoff directory %s is not a directory"
                          % directory)
+    if found.st_uid != os.geteuid():
+        raise ValueError(
+            "the handoff directory %s belongs to uid %d and this process is "
+            "uid %d: tightening its mode would not take it back, so a "
+            "stranger could still replace the files in it -- and one of them "
+            "chooses a proxy to post through and a URL to post to"
+            % (directory, found.st_uid, os.geteuid()))
     if stat.S_IMODE(found.st_mode) != _PRIVATE_DIR:
         os.chmod(directory, _PRIVATE_DIR)
 

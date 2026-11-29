@@ -45,6 +45,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from typing import List, Optional
 
@@ -214,6 +215,11 @@ class Scout(object):
         # a window can end reach the same place exactly once.
         self._swept = False
         self._running = True
+        # What `stop()` sets, and what `_sleep` waits on: a handler that
+        # returns does not shorten `time.sleep`, so a `SIGTERM` during
+        # the stuck arm's wait left this process asleep until systemd
+        # turned it into a `SIGKILL` -- measured.
+        self._stopping = threading.Event()
         # The capture's filter: narrowed to `inbound` so that this
         # implant's own frames are not collected as the host's, and
         # dropped back by `capture_slice` if libpcap refuses it.
@@ -310,8 +316,31 @@ class Scout(object):
         """One captured frame. Raises nothing, whatever it is."""
         self.evidence.observe(packet)
 
+    def forget_the_window(self) -> None:
+        """Drop this window's files. For a clean stop; raises nothing.
+
+        `_forget` is the sweep the publishing loop already does when a
+        window closes; this is the same call for the other way a window
+        ends, which is this process being asked to stop in the middle of
+        one.
+        """
+        try:
+            self._forget()
+        except Exception as exc:                    # pragma: no cover
+            logger.warning("scout: the window's files could not be removed "
+                           "on the way out: %s", exc)
+
     def stop(self) -> None:
+        """Ask the loop to finish: the capture slice and the sleep both.
+
+        An `Event` and not the flag alone, because a handler that
+        returns does not shorten `time.sleep` -- PEP 475, measured: a
+        `SIGTERM` during the stuck arm's 435-second wait left the
+        process in that sleep until systemd's 90-second
+        `TimeoutStopSec` turned it into a `SIGKILL`.
+        """
         self._running = False
+        self._stopping.set()
 
     # ── publishing ──
 
@@ -445,6 +474,14 @@ class Scout(object):
     def _tap_fields(self) -> dict:
         fields = self.evidence.as_document_fields()
         fields["ssids"] = self._ssids_now()
+        # **When that list was seen**, because it is the one field here
+        # that can be older than the document: a scan that cannot be
+        # made keeps the last one rather than erasing it, which is right
+        # for a transient failure and leaves an arbitrarily old list on
+        # a radio that has died. The beacon prices the radio rung from
+        # this field, so an operator reading the document needs the two
+        # numbers side by side.
+        fields["ssids_at"] = self._scanned_at
         return fields
 
     def _ssids_now(self) -> List[dict]:
@@ -469,6 +506,13 @@ class Scout(object):
         Two ways, and both are true statements about the same thing: the
         operator set `nac_bypass.enabled`, so the identity was taken at
         boot; or a request was made and taken in an earlier window.
+
+        The reader it asks -- `handoff.read_document_at` -- carries the
+        ownership test `trigger._ours` applies to this same file: a
+        planted request with `taken` in it would otherwise have
+        published `identity_pre_spent`, and the beacon's answer would
+        have told an operator that a build whose `nac_bypass.enabled` is
+        false had taken the identity at boot.
         """
         if _block(self.config, "nac_bypass").get("enabled"):
             return True
@@ -587,9 +631,16 @@ class Scout(object):
         code, output = self._run(["bridge", "fdb", "show", "br",
                                   self.bridge, "dev", self.downstream])
         if code != 0:
-            logger.debug("scout: the bridge's forwarding table could not be "
-                         "read (%s), so the host side is whoever speaks "
-                         "first", output.strip()[:200])
+            # At warning, for the reason `_scan_ssids` is: `main()` logs
+            # at INFO, so the only trace of the anchor this package's
+            # forged-evidence argument rests on was invisible on the
+            # device it mattered on -- and the fallback it announces is
+            # "whoever speaks first".
+            logger.warning(
+                "scout: the bridge's forwarding table could not be read "
+                "(%s), so the host side is whoever speaks first -- the "
+                "narrowing this package documents is not in force",
+                output.strip()[:200])
             return None
         found = []
         for line in output.splitlines():
@@ -871,8 +922,13 @@ class Scout(object):
                 self._sleep(min(interval, 30))
 
     def _sleep(self, seconds: float) -> None:
-        """The one place this process waits, so a test can stand in for it."""
-        time.sleep(seconds)
+        """The one place this process waits, so a test can stand in for it.
+
+        On the event rather than on the clock, so `stop()` ends it: the
+        stuck arm waits 435 seconds at the shipped freshness window, and
+        `systemctl stop` would otherwise sit through it.
+        """
+        self._stopping.wait(seconds)
 
 
 def main(argv=None) -> int:
@@ -928,6 +984,13 @@ def main(argv=None) -> int:
     # Half the freshness window, so a published document is never stale by
     # the time the beacon's next cycle reads it.
     scout.run(max(1.0, policy["document_max_age_seconds"] / 2.0))
+    # **And the window's files go with a clean stop.** `_forget` is what
+    # removes the document and the borrow file -- the one that holds a
+    # third party's captured proxy password -- and nothing called it on
+    # the way out, so a `systemctl stop` during an outage left that file
+    # on the disk until somebody reimaged the device. The page tells a
+    # reader pulling a device to look for exactly that file.
+    scout.forget_the_window()
     return 0
 
 

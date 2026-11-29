@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -1017,6 +1018,151 @@ class TestATimestampNoFloatCanHold(WayOutCase):
                                  self.beacon()._way_out_stamp(value))
 
 
+class TestAFileSomebodyElseCanWriteIsNotRead(WayOutCase):
+    """The handoff is only read where this process owns it.
+
+    `trigger.IdentityTrigger` has refused a planted `way_out_identity.json`
+    since round three, on the ground that *"write access to this
+    directory would otherwise be write access to the one irreversible
+    move"*. The other five files had only a `chmod` -- and `chmod` is not
+    `chown`: a directory an unprivileged process created first stays
+    theirs, and 0700 then hands **them** exclusive owner-rwx while root
+    keeps access by being root. Measured by a review: after the beacon
+    had tightened the mode, uid 1000 could still replace
+    `way_out_borrow.json`, and the next check-in went out through a
+    proxy of their choosing with a `Proxy-Authorization` they wrote,
+    followed by one arbitrary POST to any host they named.
+
+    On the shipped `state_dir` -- `/opt/raccoon/state`, under a
+    root-owned `/opt/raccoon` -- no unprivileged process can win that
+    race. The hole was reachable for an operator who moved `state_dir`,
+    which the config reader refuses only for `/tmp` by name, and the
+    claim it falsified was the one in `_ensure_dir`'s own docstring.
+    """
+
+    def foreign(self, path, mode=None):
+        """`path` as a file this process does not own, without root.
+
+        `os.chown` needs privilege this test does not have, so the
+        ownership test is driven through `os.lstat` instead: the subject
+        is the comparison, not the syscall. `mode` stands in for a
+        group- or other-writable one, with the ownership left alone.
+        """
+        real = os.lstat
+        found = real(path)
+        other = os.stat_result((mode if mode is not None else found.st_mode,
+                                0, 0, 1,
+                                found.st_uid if mode is not None
+                                else found.st_uid + 1,
+                                0, 0, 0, 0, 0))
+        return mock.patch("os.lstat",
+                          lambda name: other if os.path.samefile(
+                              name, path) else real(name))
+
+    def test_a_group_writable_file_is_not_this_processs_own(self):
+        # Ownership is not the whole of the test: a file this process
+        # owns and a *group* can write is a file somebody else chooses
+        # the contents of. `trigger._ours` has checked both since round
+        # three; the two copies of it do now.
+        from software.scout.trigger import IdentityTrigger
+
+        beacon = self.beacon()
+        handoff.write_document(self.root, {"version": handoff.DOCUMENT_VERSION})
+        path = handoff.document_path(self.root)
+        for extra in (stat.S_IWGRP, stat.S_IWOTH):
+            with self.subTest(mode=oct(extra)):
+                with self.foreign(path, mode=0o100600 | extra):
+                    self.assertFalse(beacon._way_out_ours(path))
+                    self.assertFalse(handoff.ours(path))
+                    self.assertFalse(
+                        IdentityTrigger(self.root)._ours(path))
+
+    def test_a_group_writable_directory_is_not_this_processs_own(self):
+        # The holder matters as much as the file: a 0600 file in a
+        # directory somebody else can write is a file they can replace,
+        # which is the whole of the attack this check exists for.
+        from software.scout.trigger import IdentityTrigger
+
+        beacon = self.beacon()
+        handoff.write_document(self.root, {"version": handoff.DOCUMENT_VERSION})
+        path = handoff.document_path(self.root)
+        for extra in (stat.S_IWGRP, stat.S_IWOTH):
+            with self.subTest(mode=oct(extra)):
+                with self.foreign(self.root, mode=0o040700 | extra):
+                    self.assertFalse(beacon._way_out_ours(path))
+                    self.assertFalse(handoff.ours(path))
+                    # The trigger asks about the file and the directory
+                    # in two calls, which its caller makes; the other
+                    # two readers fold both into one.
+                    self.assertFalse(
+                        IdentityTrigger(self.root)._ours(self.root))
+
+    def test_the_beacon_does_not_read_a_file_it_does_not_own(self):
+        beacon = self.beacon()
+        handoff.write_borrow(self.root, {"version": handoff.BORROW_VERSION,
+                                         "credentials": [], "portal": None})
+        path = handoff.borrow_path(self.root)
+        self.assertIsNotNone(beacon._way_out_read(
+            handoff.BORROW_NAME, handoff.BORROW_VERSION))
+        with self.foreign(path):
+            self.assertIsNone(
+                beacon._way_out_read(handoff.BORROW_NAME,
+                                     handoff.BORROW_VERSION),
+                "a file somebody else can write chose what this implant "
+                "does next")
+
+    def test_the_scouts_reader_refuses_the_same_file(self):
+        handoff.write_document(self.root, {"version": handoff.DOCUMENT_VERSION})
+        path = handoff.document_path(self.root)
+        self.assertIsNotNone(
+            handoff.read_document_at(path, handoff.DOCUMENT_VERSION))
+        with self.foreign(path):
+            self.assertIsNone(
+                handoff.read_document_at(path, handoff.DOCUMENT_VERSION))
+
+    def test_a_directory_somebody_else_owns_is_refused_not_chmodded(self):
+        # The write side, where the mode was the whole of the guard: a
+        # `chmod` on a directory somebody else owns leaves it theirs.
+        import software.scout.handoff as handoff_mod
+
+        with self.foreign(self.root):
+            with self.assertRaises(ValueError) as caught:
+                handoff_mod._ensure_dir(self.root)
+        self.assertIn("belongs to uid", str(caught.exception))
+        # And the beacon's own copy of that reading.
+        beacon = self.beacon()
+        with self.foreign(self.root):
+            beacon._way_out_write(handoff.STATE_NAME,
+                                  {"version": handoff.STATE_VERSION})
+        self.assertIsNone(handoff.read_state(self.root),
+                          "the beacon wrote into a directory somebody else "
+                          "owns")
+
+    def test_the_three_readings_are_one_rule(self):
+        # One rule, three copies -- the beacon's, the handoff's and the
+        # trigger's -- because the two processes cannot import each
+        # other and `beacon.py` may import nothing from this repository.
+        from software.scout.trigger import IdentityTrigger
+
+        beacon = self.beacon()
+        trigger = IdentityTrigger(self.root)
+        handoff.write_document(self.root, {"version": handoff.DOCUMENT_VERSION})
+        path = handoff.document_path(self.root)
+        for owned in (True, False):
+            with self.subTest(owned=owned):
+                if owned:
+                    answers = (beacon._way_out_ours(path),
+                               handoff.ours(path),
+                               trigger._ours(path))
+                else:
+                    with self.foreign(path):
+                        answers = (beacon._way_out_ours(path),
+                                   handoff.ours(path),
+                                   trigger._ours(path))
+                self.assertEqual(set(answers), {owned},
+                                 "the three readings disagree: %r" % (answers,))
+
+
 class TestTheLeaseReaderIsOneReading(WayOutCase):
     """`nac_bypass._lease_fields` is a copy of `beacon._radio_lease`.
 
@@ -1133,6 +1279,41 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                         handle.write(text)
                     self.assertEqual(reader(path), expected,
                                      "this lease was read with %s" % why)
+
+    def test_the_beacon_and_the_scout_agree_on_where_a_request_may_go(self):
+        # The guard on where rung 2 sends a borrowed request lived in
+        # the scout -- the process that does not send it -- over a file
+        # in a directory this project's own threat model says a local
+        # attacker may win. The beacon checked only that a URL began
+        # with `http://`. Two readers, one rule, held together here the
+        # way this project holds its other copies.
+        from software.scout import evidence as evidence_mod
+
+        for host in ("10.0.0.1", "10.0.0.1:3128", "192.168.1.1",
+                     "169.254.1.1", "172.16.0.1", "172.31.255.1",
+                     "172.32.0.1", "172.15.0.1", "8.8.8.8", "127.0.0.1",
+                     "127.0.0.1:11434", "134744072", "0x08080808", "8.8",
+                     "010.000.000.001", "8.8.8.8.8", "portal.example",
+                     "portal.de", "portal.cafe", "cafe.feed", "0x",
+                     "[2001:db8::1]", "wpad.corp.lan", "", "   ",
+                     "portal.example:8080"):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    beacon_mod._way_out_on_this_network(host),
+                    evidence_mod._is_local(host),
+                    "the two sides of the handoff disagree about %r" % host)
+        # And the half of the rule that matters most, stated once here so
+        # a reader does not have to run both: every spelling of a public
+        # address is refused, and loopback is not a portal.
+        for host in ("8.8.8.8", "134744072", "0x08080808", "8.8",
+                     "127.0.0.1", "[2001:db8::1]"):
+            with self.subTest(refused=host):
+                self.assertFalse(beacon_mod._way_out_on_this_network(host))
+        # A value that is not a string at all is refused rather than
+        # raising: this reads a file a stranger may have written.
+        for value in (None, 1, [], {}, True):
+            with self.subTest(value=repr(value)):
+                self.assertFalse(beacon_mod._way_out_on_this_network(value))
 
     def test_both_address_checks_answer_the_same(self):
         # The half of the reading that is not the file: `str.isdigit`
@@ -1968,20 +2149,39 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
                                             "software/sniffer/bridge_tap.py"),
     }
     # Where the base image keeps each of them, measured with `command -v`
-    # on `debian:bookworm-slim`: all of these are `/usr/sbin`, which is
-    # why a PATH of `.../usr/bin:/bin` finds none of them.
+    # on `debian:bookworm-slim`: these eight are `/usr/sbin`, which is
+    # why a PATH of `.../usr/bin:/bin` finds none of them. `tcpdump` is
+    # `/usr/bin/tcpdump` and is deliberately **not** in this list: it
+    # would pass on either PATH and would make the check look wider than
+    # it is.
     SBIN = ("ip", "iw", "bridge", "dhclient", "ebtables", "arptables",
-            "iptables", "sysctl", "tcpdump")
+            "iptables", "sysctl")
 
     def commands(self, source: str):
-        """Every bare `argv[0]` this file hands to a subprocess."""
-        text = (REPO_ROOT / source).read_text()
+        """Every bare `argv[0]` this file hands to a subprocess.
+
+        Read from the **parsed** source and not from its text, because a
+        text scrape counts a tool named in a comment: the self-check
+        below ("this unit runs none of them") would then be satisfied by
+        prose, which is the shape of mistake this whole class is about.
+        """
+        import ast
+
+        tree = ast.parse((REPO_ROOT / source).read_text())
         found = set()
-        for match in re.finditer(r'(?:\[|\(|f?")\s*"?([a-z0-9_-]+)"?[ "]',
-                                 text):
-            name = match.group(1)
-            if name in self.SBIN:
-                found.add(name)
+        for node in ast.walk(tree):
+            first = None
+            if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+                first = node.elts[0]
+            elif isinstance(node, ast.JoinedStr) and node.values:
+                first = node.values[0]
+            elif isinstance(node, ast.Constant):
+                first = node
+            if isinstance(first, ast.Constant) and isinstance(first.value,
+                                                              str):
+                name = first.value.split()[0] if first.value.strip() else ""
+                if name in self.SBIN:
+                    found.add(name)
         return found
 
     def test_each_unit_declares_a_path_that_finds_them(self):

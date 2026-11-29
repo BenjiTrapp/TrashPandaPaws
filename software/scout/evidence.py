@@ -130,7 +130,13 @@ MAX_PORTAL_BODY = 4096
 # frame pointing the implant at somebody's canary URL. Checked by prefix
 # rather than with `ipaddress`, which `beacon.py` cannot have and this
 # file keeps in step with by hand.
-_PRIVATE_PREFIXES = ("10.", "192.168.", "169.254.", "127.")
+# The address ranges a captive portal can be on, from the point of view
+# of a host being held off a network. **Not `127.`**: a redirect to
+# loopback is not a portal on this network, it is this device's own
+# private space -- and the one listener this design restricts to
+# loopback is the model's, which the portal arm would then POST an
+# attacker-chosen body to.
+_PRIVATE_PREFIXES = ("10.", "192.168.", "169.254.")
 
 
 class Evidence(object):
@@ -729,6 +735,23 @@ def _is_local(host: str) -> bool:
     parts = name.split(".")
     numeric = all(part and not (set(part) - set("0123456789"))
                   for part in parts)
+    # **Every spelling of an address is an address.** `inet_aton` takes
+    # one, two, three and four parts and hex forms, so `134744072`,
+    # `0x08080808` and `8.8` all reach `getaddrinfo` as 8.8.8.8 or
+    # 8.0.0.8 -- measured. Read as "a name, not an address", each of
+    # them was accepted and the portal replay then posted to a public
+    # host, which is the one thing this function exists to refuse.
+    #
+    # A host made only of digits and dots is an address spelling, and a
+    # `0x...` one is too; everything else is a name, which is the test
+    # that keeps a portal called `portal.de` a name rather than a hex
+    # literal.
+    spelled = (not (set(name) - set("0123456789.")) or
+               (name.startswith("0x")
+                and not (set(name[2:]) - set("0123456789abcdef"))
+                and len(name) > 2))
+    if spelled and (not numeric or len(parts) != 4):
+        return False           # an address, and not one of these ranges
     if not numeric or len(parts) != 4:
         return True            # a name, not an address
     if name.startswith(_PRIVATE_PREFIXES):
