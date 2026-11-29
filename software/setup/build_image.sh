@@ -458,8 +458,19 @@ apt-get update -qq
 
 # Install dependencies
 echo "[+] Installing dependencies..."
+# gcc and python3-dev because the pip install below compiles: pyaudio
+# publishes no Linux aarch64 wheel, so on this device the install builds
+# from source, and portaudio19-dev below was headers with nothing to read
+# them. Measured in an aarch64 container against this list as it stood.
+# The narrow pair, not build-essential, on a device impersonating an IP
+# phone. No Rust toolchain: nothing here installs NetExec, which is the
+# only thing that wants aardwolf.
+#
+# This list and bootstrap.sh's are held equal by a test. They provision the
+# same device and had drifted: bootstrap.sh installed `git`, this did not,
+# and nothing in the implant's runtime needs it.
 apt-get install -y -qq \
-    python3-pip python3-venv python3-scapy \
+    python3-pip python3-venv python3-dev gcc python3-scapy \
     bridge-utils tcpdump iptables ebtables arptables nftables \
     ethtool net-tools macchanger autossh x11vnc xvfb \
     libpcap-dev portaudio19-dev dnsutils

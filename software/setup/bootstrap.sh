@@ -51,10 +51,33 @@ apt-get upgrade -y -qq
 # ── Dependencies ──
 # ParrotOS ships many of these pre-installed (tcpdump, scapy, nmap, etc.)
 # We install only what might be missing.
+#
+# `gcc` and `python3-dev` are here because the pip install below compiles.
+# Measured in a native aarch64 Debian container carrying exactly this list
+# as it stood before: `building 'pyaudio._portaudio' extension` then
+# `error: [Errno 2] No such file or directory: 'aarch64-linux-gnu-gcc'`.
+# `pyaudio` 0.2.14 publishes no Linux aarch64 wheel -- only an sdist -- so
+# on the architecture this device ships on the install has to compile, and
+# `portaudio19-dev` and `libpcap-dev` below were headers with nothing to
+# read them. The narrow pair rather than `build-essential`: this device is
+# impersonating an IP phone, and `software/c2/Dockerfile` installs the same
+# two for the same reason.
+#
+# A C compiler and nothing more. No Rust toolchain reaches this device:
+# `aardwolf` is the one package that would need one, NetExec is the only
+# thing that wants `aardwolf`, and nothing here installs NetExec.
+#
+# `git` left this list. Nothing in the implant's runtime runs it -- the
+# code is copied here by this script, not cloned -- and the first-boot
+# script never installed it, so the two paths disagreed about what the
+# device carries. The narrower list is the one to converge on, for the
+# same cover reason as above.
 echo -e "${GREEN}[+] Installing dependencies${NC}"
 apt-get install -y -qq \
     python3-pip \
     python3-venv \
+    python3-dev \
+    gcc \
     python3-scapy \
     bridge-utils \
     tcpdump \
@@ -70,7 +93,6 @@ apt-get install -y -qq \
     xvfb \
     libpcap-dev \
     portaudio19-dev \
-    git \
     dnsutils
 
 # ── Install Directory ──

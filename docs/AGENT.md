@@ -1126,15 +1126,33 @@ more.
   twice to take a second task off the queue. Neither needed the key, and
   the second needed nothing but the bytes.
 
-  What is left is the cache's shape. It holds **4096** nonces and is
-  trimmed oldest-first, so a byte-identical envelope replayed after that
-  many others is accepted again. Bounding it by *time* instead would need
-  a clock both ends agree on, and the implant is a Pi with no RTC; a
-  per-agent counter would need somewhere on the implant to persist it,
-  which a build that is a single pasted file does not have. Both are the
-  same decision as [the implant
-  id](#would-stop-a-release), and both are the operator's. The cache is
-  also per running server: a restart forgets it, as it forgets `results`.
+  What is left is the cache's shape. It holds **4096** nonces per
+  `ServerCrypto` and is trimmed oldest-first, so a byte-identical envelope
+  replayed after that many others is accepted again. At the shipped
+  300-second interval one beacon spends roughly a fortnight of its own
+  traffic reaching that, and only an envelope the server could decrypt
+  enters the cache at all — so an attacker without the key cannot flush
+  it, only wait.
+
+  **An earlier version of this entry gave the wrong reason for leaving it
+  there, and the reason matters more than the number.** It said bounding
+  the cache by time would need a clock both ends agree on. That is false
+  for a cache: only the *server's* clock would be involved, and the server
+  has a reliable one. What a clock would buy, though, is nothing here —
+  the trim is already oldest-first, so a count bound *is* an age bound,
+  measured in traffic rather than in seconds, and adding a time bound
+  could only make the guarantee weaker, by evicting a nonce a quiet server
+  would otherwise still be holding.
+
+  What a clock cannot give without help is the thing that would close this
+  outright: refusing anything *older than a window*, which needs a
+  timestamp inside the message and therefore the implant's clock — and the
+  implant is a Pi with no RTC. The alternative is a per-agent counter,
+  which needs somewhere on the implant to persist it, which a build that is
+  a single pasted file does not have. That is the same decision as [the
+  implant id](#would-stop-a-release), and it is the operator's. The cache
+  is also per running server: a restart forgets it, as it forgets
+  `results`.
 
 #### Would stop a release
 
@@ -1182,11 +1200,28 @@ more.
   `_generate_id` hashes `platform.node()` and `platform.machine()`, plus the
   eth0 MAC where that file exists. So two implants on one machine register as
   one agent and share one task queue, and since tasking is dequeued, whichever
-  polls first takes the task — a redundant pair of HTTPS primary and DNS
-  fallback is one agent, not two. On any host without
+  polls first takes the task. On any host without
   `/sys/class/net/eth0/address` — macOS, Windows, and containers whose
   interface is not named eth0 — the id is computable by anyone who knows the
-  hostname, and so is the DNS query name derived from it.
+  hostname, and so is the DNS query name derived from it. (The Pi *does*
+  have that file, so on the hardware implant the MAC is mixed in and the
+  hostname alone is not enough. The computable case is the generated build
+  on a corporate host.)
+
+  **Why this is not fixed, stated as a decision rather than a shrug.** Two
+  implants on one host can only be told apart by something that differs
+  between them and survives a restart, and there are exactly two candidates:
+
+  | Candidate | Closes | Costs |
+  |---|---|---|
+  | A random salt written once, beside the implant | both halves — the id stops being derivable at all | every deployed implant re-registers once, under a new id, and its old fleet entry goes quiet |
+  | The absolute path of the beacon's own file | two installs on one host; **not** the computable half, since the paths are documented defaults | the same one-time re-registration, because the input changed |
+
+  Both change the identity of every implant already in the field exactly
+  once. On a drop-box nobody can reach, an agent going quiet while a new
+  one appears is indistinguishable at a glance from a device that was
+  found and replaced — which is the operator's call to make, not this
+  register's. Either candidate is a small change once that call is made.
 - **`vnc_password` is a literal `raccoon`** in `configs/raccoon.yaml`, in a
   file that says, in its agent section, "Secrets never go in this file,
   because this file is in git". VNC ships disabled and binds to loopback, so

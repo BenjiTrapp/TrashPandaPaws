@@ -34,6 +34,8 @@ What it can do, and is held to here:
     makes, for the same reason.
 """
 
+import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -215,14 +217,52 @@ class TestTheImplantProvisioningIsHonestAboutNxc(unittest.TestCase):
     PATHS = ("software/setup/bootstrap.sh", "software/setup/build_image.sh")
 
     def test_neither_provisioning_path_installs_netexec(self):
+        # Commands, not prose. Both scripts now *explain* why NetExec is
+        # absent -- "nothing here installs NetExec, which is the only thing
+        # that wants aardwolf" -- and the first version of this test read
+        # the whole file, so the explanation failed it. That is the shape
+        # `_code` above exists for and the one `_directive_lines` in
+        # test_docs.py carries the same lesson about: a check that reads a
+        # comment is answered by the comment.
         for name in self.PATHS:
-            text = (REPO_ROOT / name).read_text()
+            lines = [line.split("#", 1)[0]
+                     for line in (REPO_ROOT / name).read_text().splitlines()
+                     if not line.lstrip().startswith("#")]
+            code = "\n".join(lines)
             with self.subTest(path=name):
                 for needle in ("pipx install", "netexec", "NetExec"):
                     self.assertNotIn(
-                        needle, text,
+                        needle, code,
                         "%s installs NetExec; on aarch64 that needs a Rust "
                         "compiler on the device" % name)
+
+    def test_that_check_still_catches_an_install(self):
+        # The guard above now strips comments, so it has to be shown that
+        # it still sees a real command. Both spellings, in the shape a
+        # provisioning script would use.
+        import tempfile
+
+        for line in ('pipx install git+https://github.com/Pennyw0rth/NetExec',
+                     'apt-get install -y netexec',
+                     'pip install netexec  # with a trailing comment'):
+            with tempfile.NamedTemporaryFile("w", suffix=".sh",
+                                             delete=False) as handle:
+                handle.write("#!/bin/sh\n# NetExec is not installed here\n"
+                             + line + "\n")
+                path = handle.name
+            try:
+                code = "\n".join(
+                    l.split("#", 1)[0]
+                    for l in pathlib.Path(path).read_text().splitlines()
+                    if not l.lstrip().startswith("#"))
+                with self.subTest(line=line):
+                    self.assertTrue(
+                        any(n in code for n in ("pipx install", "netexec",
+                                                "NetExec")),
+                        "the comment-stripped check no longer sees %r"
+                        % line)
+            finally:
+                os.unlink(path)
 
     def test_the_implant_requirements_do_not_grow_netexec(self):
         text = (REPO_ROOT / "software" / "requirements.txt").read_text()

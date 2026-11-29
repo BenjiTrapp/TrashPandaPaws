@@ -236,11 +236,20 @@ smaller honest fix than the first reading credited:
 What stands after both passes, and why each needs the operator rather than
 another pass:
 
-- **Pinning for a self-signed team-server certificate.** The switch works;
-  pinning does not exist. A fingerprint or a CA file is a trust decision
-  and a key-distribution question.
-- **Replay bounded by time instead of count.** Needs a clock both ends
-  agree on; the implant is a Pi with no RTC.
+- ~~**Pinning for a self-signed team-server certificate.**~~ **Closed.**
+  `c2.fallback.https.pin_sha256` is read, a pin supersedes the chain, and
+  the fingerprint is checked against the certificate the peer presented
+  before any request body is written. Which fingerprint to pin is still
+  the operator's, which is a value and not a mechanism. What a pin does
+  *not* give, and nothing here offers, is a configurable certificate
+  authority.
+- **Replay refused by age rather than by traffic.** The cache's count
+  bound already evicts oldest-first, so it *is* an age bound measured in
+  messages; a server-side clock would add nothing and could weaken it. What
+  would close this outright is refusing anything older than a window, which
+  needs a timestamp inside the message and therefore the implant's clock —
+  and the implant is a Pi with no RTC. The Known-limits entry carried the
+  wrong reason for a day and now carries this one.
 - **A per-implant identity.** `_generate_id` hashes the hostname and
   architecture, so two implants on one host are one agent. Fixing it means
   deciding where an implant keeps an identity that survives a restart —
@@ -252,7 +261,28 @@ another pass:
   a shipped default, a choice of licence, and GitHub Support's removal
   flow.
 
-## 12. The gsocket leg, the egress decider, and the deferred minors
+## 12. The way-out ledger (`2026-11-27-implant-way-out`)
+
+That ledger is the eighth, it is the longest, and it is the one this
+document did not cover when it was first written, because the work was
+still running: another session carried that branch through **twenty-seven
+hostile review rounds** while this sweep was going on, and it was merged
+into main four times here as the rounds landed.
+
+**Read, and it has no parked items.** Every finding in it is recorded as
+fixed with its measurement, and the one thing it carries forward it
+carries as a decision rather than as a deferral: `_way_out_least_points`
+keeps an unreachable `max(1, ...)`, and the ledger says why — it is a
+reader anything may call, and a suggestion has to be a number an operator
+can write down.
+
+**Ruled: nothing to add.** That ledger is the one register in this
+repository that needed no sweep, and saying so is the honest entry rather
+than leaving a reader to wonder whether it was looked at. Its own closing
+measurements are the evidence: the full suite green on the branch, 3 of 3
+on `tools/e2e_lab.py`, and a mutation check on each round's new rules.
+
+## 13. The gsocket leg, the egress decider, and the deferred minors
 
 These are not parked items: they are *Known limits* entries with their own
 section in `docs/AGENT.md`, each written as a property of an arrangement
