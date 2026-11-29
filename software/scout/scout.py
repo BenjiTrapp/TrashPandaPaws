@@ -128,14 +128,43 @@ def _parse_scan(output: str) -> List[dict]:
     return found
 
 
+def _stamp(value) -> Optional[float]:
+    """A usable number out of the beacon's window file, or None.
+
+    A copy of `Beacon._way_out_stamp`, for the reason `handoff.py`'s
+    vocabulary is copied: neither file may import the other, and a test
+    holds the two against each other.
+
+    A JSON number has no bound, so `float(10 ** 400)` raises
+    `OverflowError` -- which `wanted()` and `_cycle_seconds` did not
+    catch, on the two calls `run()` makes under a docstring that says
+    "Nothing here raises". `NaN` is worse: every comparison against it
+    is False, so a window stamped with one read as live for ever and the
+    scout never dropped its evidence or its captured credential.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
 def _block(config, *keys) -> dict:
     """A nested mapping out of the config, or an empty one.
 
     `(x or {}).get(...)` guards `None` and `[]` and **not a scalar**, and
     a review found three raises reachable from one config typo --
-    `nac_bypass: enabled` instead of `nac_bypass: {enabled: true}`. The
-    unit is `Restart=on-failure` with a burst limit, so five of those in
-    five minutes and systemd stops trying, on a device nobody can reach.
+    `nac_bypass: enabled` instead of `nac_bypass: {enabled: true}`.
+    `raccoon-scout.service` is `Restart=on-failure` with
+    `StartLimitIntervalSec=0`, which that unit chose deliberately -- so
+    the cost is not systemd giving up but a scout that restarts every
+    60 s for the life of the deployment, collecting nothing in between
+    and logging once a minute on a device whose own detection signature
+    this package spends a paragraph on.
     """
     found = config
     for key in keys:
@@ -157,6 +186,10 @@ class Scout(object):
         # wire fact rather than a guess about a frame. `configs/raccoon.yaml`
         # names it, because the bridge is built from it.
         self.downstream = network.get("downstream_iface") or "eth1"
+        # The switch-facing port, whose NIC keeps this implant's own
+        # address even while the *bridge* is wearing the host's. See
+        # `_own_mac`.
+        self.upstream = network.get("upstream_iface") or "eth0"
         # When the radio was last scanned, and what it saw. The scan is a
         # command per publish otherwise, and a device shaped like an IP
         # phone scanning for wireless networks four times a minute for
@@ -164,8 +197,7 @@ class Scout(object):
         self._scanned_at = 0.0
         self._ssids = []            # type: List[dict]
         self._scan_interval = float(_SCAN_EVERY)
-        self.evidence = Evidence(own_mac=self._own_mac(),
-                                 host_macs=self._host_macs())
+        self.evidence = self._fresh_evidence()
         # The `opened` stamp of the window this evidence belongs to, or
         # None before the first one is seen. `_window_turned` is where it
         # matters and why.
@@ -181,6 +213,10 @@ class Scout(object):
         # a window can end reach the same place exactly once.
         self._swept = False
         self._running = True
+        # The capture's filter: narrowed to `inbound` so that this
+        # implant's own frames are not collected as the host's, and
+        # dropped back by `capture_slice` if libpcap refuses it.
+        self._capture_filter = "inbound and (%s)" % BPF_FILTER
 
     # ── the question the loop asks ──
 
@@ -203,10 +239,10 @@ class Scout(object):
         state = handoff.read_state(self.state_dir)
         if state is None:
             return False
-        touched = state.get("touched")
-        if not isinstance(touched, (int, float)) or isinstance(touched, bool):
+        touched = _stamp(state.get("touched"))
+        if touched is None:
             return True
-        return abs(time.time() - float(touched)) <= self._window_ceiling(state)
+        return abs(time.time() - touched) <= self._window_ceiling(state)
 
     def _window_ceiling(self, state: dict) -> float:
         """How long a window may go unwritten before this process drops it.
@@ -232,20 +268,42 @@ class Scout(object):
                    _WINDOW_STALE_CYCLES * self._cycle_seconds(state))
 
     def _cycle_seconds(self, state: dict) -> float:
-        """How long one of the beacon's cycles currently takes."""
-        cycles = state.get("stuck_cycles")
-        hours = state.get("hours_dark")
-        if (isinstance(cycles, int) and not isinstance(cycles, bool)
-                and cycles > 0
-                and isinstance(hours, (int, float))
-                and not isinstance(hours, bool) and hours > 0):
-            return min(float(_MAX_CYCLE_SECONDS),
-                       (float(hours) * 3600.0) / float(cycles))
+        """How long one of the beacon's cycles currently takes.
+
+        **Both numbers through `_stamp`**, which is the reader that
+        exists for exactly this file -- its own docstring named this
+        method as one of the two that `OverflowError` reached. A JSON
+        integer has no bound, so `stuck_cycles` read with a bare
+        `isinstance(..., int)` passed `10 ** 400` straight into
+        `float()`, which raises: out of `wanted()`, out of `run()`,
+        under a docstring that says nothing here raises, and the scout's
+        loop ends. The sweep that proved the other three fields of this
+        file safe had left this one out -- a property is only as wide as
+        the dimensions it sweeps.
+
+        The config fallback is read the same way. `float()` raises
+        `OverflowError` on a 400-digit yaml integer too, and that one was
+        uncaught as well; `inf` is worse than a raise, because a ceiling
+        of `inf` reads **every** window as live for ever and that is the
+        detection signature `wanted` exists to bound.
+        """
+        cycles = _stamp(state.get("stuck_cycles"))
+        hours = _stamp(state.get("hours_dark"))
+        if (cycles is not None and cycles > 0
+                and hours is not None and hours > 0):
+            return min(float(_MAX_CYCLE_SECONDS), (hours * 3600.0) / cycles)
         raw = _block(self.config, "c2").get("beacon_interval_seconds")
         try:
-            return max(0.0, float(raw))
-        except (TypeError, ValueError):
+            number = float(raw)
+        except (TypeError, ValueError, OverflowError):
             return 0.0
+        # Not `max(0.0, number)`, which **launders** `NaN` into 0.0 by
+        # the order of its arguments: neither a reader nor a test can
+        # then tell a refused `NaN` from one carried through.
+        if (number != number or number in (float("inf"), float("-inf"))
+                or number < 0):
+            return 0.0
+        return number
 
     def observe(self, packet) -> None:
         """One captured frame. Raises nothing, whatever it is."""
@@ -343,7 +401,15 @@ class Scout(object):
         with no `touched`: reading an upgrade as a new window every cycle
         would throw the evidence away every cycle.
         """
-        if not isinstance(opened, (int, float)) or isinstance(opened, bool):
+        # Through `_stamp`, which is the one reader for this file's
+        # numbers: a bare `isinstance` let `NaN` through, and `NaN ==
+        # NaN` is False -- so every publish read a new window, called
+        # `_forget`, and published an empty document and an empty borrow
+        # file for the life of the window. The same outcome as a blind
+        # scout, by a third route. This was the third reader of `opened`
+        # and the only one that was not `_stamp`.
+        opened = _stamp(opened)
+        if opened is None:
             return
         if self._window is not None and self._window == opened:
             return
@@ -371,8 +437,7 @@ class Scout(object):
 
         Raises nothing: `handoff.remove` does not.
         """
-        self.evidence = Evidence(own_mac=self._own_mac(),
-                                 host_macs=self._host_macs())
+        self.evidence = self._fresh_evidence()
         handoff.remove(handoff.borrow_path(self.state_dir))
         handoff.remove(handoff.document_path(self.state_dir))
 
@@ -464,6 +529,18 @@ class Scout(object):
         self.evidence.host_macs = self.evidence.__class__(
             host_macs=self._host_macs()).host_macs
 
+    def _fresh_evidence(self) -> Evidence:
+        """An empty table, anchored to this port and this implant.
+
+        One place, because both readings answer the same question -- is
+        the bridge wearing an address `nac_bypass` put there -- and they
+        have to agree: if they did not, the scout would either drop every
+        frame from the host as its own or read its own traffic as the
+        host's. `_taken_identity` is the one reader.
+        """
+        return Evidence(own_mac=self._own_mac(),
+                        host_macs=self._host_macs())
+
     def _host_macs(self) -> Optional[List[str]]:
         """The MACs the bridge learned on the downstream port, or None.
 
@@ -477,6 +554,27 @@ class Scout(object):
         handling, not a device behind the port. One check, not two: the
         broadcast address has the group bit set, so a second test for it
         by name would be a branch no input can reach.
+
+        **And every `permanent` entry**, which is what "learned" means
+        and what this method had not kept to: a bridge port's own unicast
+        address is in its table as `permanent`, so on a device whose
+        downstream NIC has the lower MAC -- the bridge then inherits it,
+        and the reference board's Realtek adapter sorts below every
+        Raspberry Pi OUI -- the bridge's *own* address was read as a
+        device behind the port. `_own_mac` then saw a collision on a
+        build where `nac_bypass` had never run, moved to the upstream
+        NIC, and the implant's own traffic on `br0` became the host's
+        evidence: its own C2 proxy password published as a captured
+        credential, and its own address reported to the operator as the
+        host's.
+
+        **And the bridge's own address when it is wearing the host's**,
+        which the kernel will not learn: it drops a frame whose source is
+        the bridge's address with "received packet on <port> with own
+        address as source address" and never adds it to this table. So
+        after rung 4 the one MAC that *is* the host's is the one entry
+        missing, and `_from_the_host` answered False for every frame from
+        it. `_own_mac` names that case; this adds the address back.
         """
         code, output = self._run(["bridge", "fdb", "show", "br",
                                   self.bridge, "dev", self.downstream])
@@ -498,20 +596,109 @@ class Scout(object):
                     continue            # a group address, broadcast included
             except ValueError:
                 continue
+            if "permanent" in parts:
+                continue                # the port's own, not a device on it
             if mac not in found:
                 found.append(mac)
+        taken = self._taken_identity()
+        if taken and taken not in found:
+            found.append(taken)
         return found or None
 
-    def _own_mac(self) -> Optional[str]:
-        """The bridge's own address, so the implant is not read as the host.
+    def _taken_identity(self) -> Optional[str]:
+        """The host's MAC if the bridge is wearing it, else None.
 
-        Read once from sysfs, and None when it cannot be: a scout that
-        refused to collect because it could not find its own MAC would be
-        worse than one that occasionally reads its own traffic.
+        Asked of the two ports rather than of the fdb, because the fdb
+        cannot answer: a bridge normally takes the lowest of its ports'
+        addresses, so an address that is *neither* port's is one
+        `nac_bypass` wrote -- which is what rung 4 is. The first form of
+        this check looked for the bridge's address among the MACs the
+        bridge had learned, and the kernel refuses to learn exactly that
+        one, so it could never fire.
+
+        Nothing else writes the bridge's address: `network.bridge_mac`
+        has no reader anywhere in the tree. One state can say "taken"
+        falsely all the same -- `stop()` restores the address explicitly,
+        which sets `addr_assign_type` and stops the kernel tracking the
+        ports for the rest of the boot, so a port's address changing
+        afterwards leaves the bridge wearing neither port's. What that
+        costs is bounded by the capture: with `inbound` filtering, a
+        wrongly-added address is one nothing can arrive from, and no
+        learned address is ever removed.
         """
+        mine = self._iface_mac(self.bridge)
+        if not mine:
+            return None
+        ports = {self._iface_mac(self.upstream),
+                 self._iface_mac(self.downstream)}
+        if None in ports or not ports:
+            # Both ports have to be readable for "neither port's" to
+            # mean anything. Unreadable answers "not taken", which keeps
+            # the bridge's own address as this implant's -- the reading
+            # this had before the question was asked at all, and the
+            # conservative one: it costs the scout the host's frames
+            # while rung 4 is active, where the other direction would
+            # publish the implant's own traffic as the host's on every
+            # build.
+            return None
+        return None if mine in ports else mine
+
+    def _own_mac(self) -> Optional[str]:
+        """This implant's own address, so it is not read as the host.
+
+        The bridge's, and **the upstream NIC's when the bridge is wearing
+        an address that is neither port's** -- which is one `nac_bypass`
+        wrote, because that is what rung 4 is. `Evidence` drops every
+        frame whose source equals this value as the implant's own.
+        So on a build with `nac_bypass.enabled: true`, and on any build
+        after rung 4 has fired, the two collided and the scout went blind
+        for the rest of the deployment: no flags, no resolvers, no
+        proxies, no credentials, and a document telling the operator the
+        host has none of them. Rung 2 depends entirely on that reading.
+        `ip link set dev <bridge> address` changes only the bridge, so
+        the switch-facing NIC still carries the real one.
+
+        **Asked of the ports and not of the forwarding table**: the first
+        form of this check looked for the bridge's address among the MACs
+        the bridge had *learned* on the downstream port, and the kernel
+        refuses to learn that address at all -- it drops the frame with
+        "received packet on <port> with own address as source address" --
+        so the branch could never fire on real hardware. The test that
+        proved it fed a table no kernel produces. A bridge normally takes
+        the lowest of its two ports' addresses, so one that matches
+        neither is one somebody wrote.
+
+        Once rung 4 is active this implant's own frames carry the host's
+        address too, so this value cannot separate them and an earlier
+        version of this docstring called that an unclosable limit. It is
+        closed, one layer down: `capture_slice` filters on `inbound`, so
+        a locally-originated frame never reaches `Evidence` at all. This
+        is the second line against a frame that filter *admits* -- a
+        forger who copies the host's address off the wire, which the page
+        states -- and against a libpcap that refused the keyword, which
+        `capture_slice` notices and says out loud.
+
+        Read from sysfs, and None when it cannot be: a scout that refused
+        to collect because it could not find its own MAC would be worse
+        than one that occasionally reads its own traffic.
+        """
+        taken = self._taken_identity()
+        if taken:
+            upstream = self._iface_mac(self.upstream)
+            logger.info(
+                "scout: the bridge is wearing %s, which is neither port's "
+                "own address -- so nac_bypass has taken the host's "
+                "identity. This implant's own address is read from %s (%s) "
+                "instead, or every frame from the host would be dropped as "
+                "this implant's own",
+                taken, self.upstream, upstream or "unknown")
+            return upstream
+        return self._iface_mac(self.bridge)
+
+    def _iface_mac(self, iface: str) -> Optional[str]:
+        """One interface's address from sysfs, lowercased, or None."""
         try:
-            with open(os.path.join(_SYSFS_NET, self.bridge,
-                                   "address")) as handle:
+            with open(os.path.join(_SYSFS_NET, iface, "address")) as handle:
                 return handle.read().strip().lower() or None
         except OSError:
             return None
@@ -552,15 +739,49 @@ class Scout(object):
 
         Its own narrow capture with `BPF_FILTER`, not the sniffer's pcaps
         and not a callback into `BridgeTap`: see the module docstring.
+
+        **`inbound and ...`, which is what keeps this implant's own
+        traffic out of the host's evidence.** `conf.L2listen` keeps
+        locally-originated frames, and after rung 4 the bridge wears the
+        host's address -- so the implant's own frames and the host's
+        carry the *same* source MAC and no reading of an address can
+        separate them. Two comments in this package said that limit
+        could not be closed; it closes here, because libpcap can filter
+        on the kernel's own `PACKET_OUTGOING`. Without it, taking the
+        identity turned the scout from blind into a leak: measured, its
+        own proxy password into `way_out_borrow.json` and the team
+        server's SNI into `way_out_scout.json`, on a device built to be
+        recovered.
+
+        **libpcap does not ignore the keyword**, which an earlier draft
+        of this comment claimed: it compiles it or it refuses the whole
+        filter, and a refused filter costs the *entire* capture -- one
+        warning a slice and an empty document for the life of the
+        deployment, which is the same false negative this feature has
+        already shipped twice. So a refusal drops this process back to
+        the bare filter for every later slice, which is also the only
+        arrangement in which `Evidence.own_mac` is really the second
+        line. On Linux, where this runs, `inbound` compiles on every
+        interface type -- measured.
         """
         from scapy.all import sniff
+        wanted = self._capture_filter
         try:
-            sniff(iface=self.bridge, filter=BPF_FILTER, store=False,
+            sniff(iface=self.bridge, filter=wanted, store=False,
                   prn=self.observe, timeout=seconds,
                   stop_filter=lambda _packet: not self._running)
         except Exception as exc:
             logger.warning("scout: the capture on %s stopped: %s",
                            self.bridge, exc)
+            if wanted != BPF_FILTER:
+                logger.warning(
+                    "scout: the next capture drops 'inbound' from the "
+                    "filter. If this libpcap refused it, every slice until "
+                    "now collected nothing -- and without it a frame this "
+                    "implant sent on %s is kept, which only "
+                    "Evidence.own_mac then drops, and it cannot once rung 4 "
+                    "is active", self.bridge)
+                self._capture_filter = BPF_FILTER
 
     def run(self, interval: float) -> None:
         """Collect and publish for as long as the beacon is stuck.

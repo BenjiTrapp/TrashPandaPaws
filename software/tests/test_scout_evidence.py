@@ -749,6 +749,35 @@ class TestTheFilterIsTheTableAndNoMore(unittest.TestCase):
     def test_the_filter_is_not_a_full_capture(self):
         self.assertNotEqual(evidence_mod.BPF_FILTER.strip(), "")
 
+    def test_the_filter_does_not_pay_for_frames_this_reader_drops(self):
+        # `observe` returns on the first line of a frame with no IPv4
+        # layer, so every row of the evidence table except `dot1x_seen`
+        # is an IPv4 reading -- while a bare `udp port 53` admits IPv6
+        # too (`0x86dd` is in the compiled program, measured with
+        # `tcpdump -d`). On a dual-stack segment that is a second
+        # promiscuous reader's budget spent on frames this file then
+        # drops. The limit is on `docs/WAY_OUT.md` beside the table; the
+        # filter is where it stops costing anything.
+        self.assertIn("ip and", evidence_mod.BPF_FILTER)
+        self.assertTrue(evidence_mod.BPF_FILTER.startswith(
+            "ether proto 0x888e"),
+            "EAPOL is layer 2 and must stay outside the `ip` scope: %r"
+            % (evidence_mod.BPF_FILTER,))
+
+    def test_an_ipv6_frame_is_no_evidence_either_way(self):
+        # The limit itself, pinned: a reader that starts collecting IPv6
+        # has to come back and change this test, the filter and the
+        # page's sentence together.
+        from scapy.all import IPv6
+
+        evidence = evidence_mod.Evidence()
+        evidence.observe(Ether(src="aa:bb:cc:dd:ee:ff",
+                               dst="11:22:33:44:55:66")
+                         / IPv6(src="fd00::9", dst="fd00::1")
+                         / UDP(sport=33333, dport=53))
+        self.assertEqual(evidence.resolvers, {})
+        self.assertEqual(evidence.as_document_fields()["host_ip"], None)
+
 
 if __name__ == "__main__":
     unittest.main()

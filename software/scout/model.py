@@ -203,7 +203,20 @@ def _probability(value) -> Optional[float]:
     """
     if not isinstance(value, (int, float)):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        # A JSON number has no bound, so `float(10 ** 400)` raises
+        # `OverflowError` -- which this did not catch, out of `validate`
+        # and `ask`, under a module docstring that says nothing here
+        # raises and a `validate` docstring that says an unusable
+        # `p_success` is *dropped*. `publish_once` caught it, so the
+        # loop lived and the publish did not: a local model answering
+        # deterministically published nothing for the whole outage, and
+        # the beacon's document went stale. The beacon's own reader of
+        # this same field caught it one round earlier; this is the other
+        # process's copy of the same species.
+        return None
     if number != number or not 0.0 < number < 1.0:
         return None
     return number

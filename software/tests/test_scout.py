@@ -464,11 +464,14 @@ class TestNothingItIsAskedToDoMayRaise(ScoutCase):
         self.assertEqual(scout.publish_once()["tap"]["flags"], [])
 
     def test_a_config_that_is_not_what_it_should_be_costs_one_warning(self):
-        # The unit is `Restart=on-failure` with a burst limit, so five
-        # crashes in five minutes and systemd stops trying -- on a device
-        # nobody can reach. A review found three raises reachable from a
-        # single config typo: `(x or {}).get(...)` guards None and [] and
-        # not a scalar.
+        # `raccoon-scout.service` is `Restart=on-failure` with
+        # `StartLimitIntervalSec=0`, which that unit chose deliberately,
+        # so a crash loop is not systemd giving up -- it is a scout that
+        # restarts every 60 s for the life of the deployment, collecting
+        # nothing in between and logging once a minute on a device whose
+        # detection signature its own page spends a paragraph on. A
+        # review found three raises reachable from a single config typo:
+        # `(x or {}).get(...)` guards None and [] and not a scalar.
         for config in ({"nac_bypass": "enabled"},
                        {"network": "br0"},
                        {"c2": "way_out"},
@@ -535,6 +538,156 @@ class TestNothingItIsAskedToDoMayRaise(ScoutCase):
         self.assertIsNone(scout.publish_once()["tap"]["host_mac"])
 
 
+class TestARungFourBridgeDoesNotBlindTheScout(ScoutCase):
+    """`nac_bypass` writes the host's MAC onto the bridge. That is rung 4.
+
+    And `Evidence` drops every frame whose source is this implant's own
+    address -- read, until a review measured it, from the bridge. So the
+    two collided and the scout went blind: no flags, no resolvers, no
+    proxies, no credentials, and a document telling the operator the host
+    has none of them. Two configurations reach it and neither is a
+    corner: `nac_bypass.enabled: true` with the way out on, which the
+    design names by itself, and any build after rung 4 has fired, which
+    round 9 ruled must leave rung 3 working -- rung 2 silently could not.
+    """
+
+    FDB = "aa:bb:cc:dd:ee:ff dev eth1 master br0\n"
+    HEAD = (b"CONNECT corp.example:443 HTTP/1.1\r\n"
+            b"Host: proxy.lan:3128\r\n"
+            b"Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=\r\n\r\n")
+
+    def sysfs(self, bridge_mac, upstream_mac="de:ad:be:ef:00:01",
+              downstream_mac="de:ad:be:ef:00:02"):
+        """The three addresses a bridged device has.
+
+        All three, because "the bridge is wearing an address that is
+        neither port's" is the question `_taken_identity` asks -- the
+        kernel will not learn the host's MAC on the port once the bridge
+        wears it, so the forwarding table cannot answer.
+        """
+        root = tempfile.mkdtemp(prefix="raccoon-sysfs-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for iface, mac in (("br0", bridge_mac), ("eth0", upstream_mac),
+                           ("eth1", downstream_mac)):
+            os.makedirs(os.path.join(root, iface))
+            with open(os.path.join(root, iface, "address"), "w") as handle:
+                handle.write(mac + "\n")
+        return root
+
+    def built(self, bridge_mac, sysfs=None):
+        """A scout whose sysfs and bridge table stay patched afterwards.
+
+        Afterwards matters: `_forget` re-reads both facts, and it runs on
+        the first poll of a healthy scout as well as at every window
+        turn.
+        """
+        from software.scout import scout as scout_mod
+        for patcher in (
+                mock.patch.object(scout_mod, "_SYSFS_NET",
+                                  sysfs or self.sysfs(bridge_mac)),
+                mock.patch.object(scout_mod.Scout, "_run",
+                                  lambda *a, **k: (0, self.FDB))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return self.scout()
+
+    def seen(self, scout):
+        """One `CONNECT` from the host, as the tap would see it."""
+        scout.observe(Ether(src="aa:bb:cc:dd:ee:ff",
+                            dst="11:22:33:44:55:66")
+                      / IP(src="10.0.0.9", dst="10.0.0.1")
+                      / TCP(sport=44444, dport=3128) / Raw(self.HEAD))
+        self.stuck()
+        return scout.publish_once()
+
+    def test_the_bridges_own_address_is_still_the_implants_own(self):
+        scout = self.built("de:ad:be:ef:00:01")
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(document["tap"]["proxies"], ["10.0.0.1:3128"])
+
+    def test_a_bridge_wearing_the_hosts_address_reads_the_upstream_nic(self):
+        scout = self.built("aa:bb:cc:dd:ee:ff")
+        self.assertEqual(
+            scout.evidence.own_mac, "de:ad:be:ef:00:01",
+            "the scout took the host's address for its own, so every frame "
+            "from the host is dropped as this implant's")
+
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff",
+                         "the host's own frames were read as this "
+                         "implant's, so the tap is empty")
+        self.assertEqual(document["tap"]["proxies"], ["10.0.0.1:3128"])
+
+    def test_the_same_holds_after_a_window_turns(self):
+        scout = self.built("aa:bb:cc:dd:ee:ff")
+        scout._forget()
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        self.assertEqual(set(scout.evidence.host_macs),
+                         {"aa:bb:cc:dd:ee:ff"})
+
+    def test_an_unreadable_port_leaves_the_bridges_own_address(self):
+        # "Neither port's" needs both ports, so an unreadable one answers
+        # "not taken" -- which is the reading this had before the
+        # question was asked at all, and the conservative one: it costs
+        # the scout the host's frames while rung 4 is active, where the
+        # other direction would publish the implant's own traffic as the
+        # host's on **every** build, which is what a review measured.
+        for missing in ("eth0", "eth1"):
+            with self.subTest(missing=missing):
+                root = self.sysfs("aa:bb:cc:dd:ee:ff")
+                shutil.rmtree(os.path.join(root, missing))
+                scout = self.built("aa:bb:cc:dd:ee:ff", sysfs=root)
+                self.assertEqual(scout.evidence.own_mac,
+                                 "aa:bb:cc:dd:ee:ff")
+
+    def test_a_bridge_wearing_a_ports_own_address_is_not_a_taken_identity(
+            self):
+        # The regression this shape replaced: the first form asked
+        # whether the bridge's address was among the MACs the bridge had
+        # *learned* on the downstream port -- and a port's own address is
+        # in that table as `permanent`, so on a device whose downstream
+        # NIC has the lower MAC (the bridge then inherits it, and the
+        # reference board's Realtek adapter sorts below every Pi OUI) the
+        # branch fired with no `nac_bypass` anywhere. The scout then read
+        # its own traffic as the host's: its own C2 proxy password
+        # published as a captured credential.
+        scout = self.built("de:ad:be:ef:00:02")      # the downstream NIC's
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:02")
+        self.assertIsNone(scout._taken_identity())
+
+    def test_the_hosts_own_mac_is_added_when_the_bridge_wears_it(self):
+        # The kernel will not learn it: it drops the frame with
+        # "received packet on <port> with own address as source address"
+        # and never adds it to the table. So the one MAC that *is* the
+        # host's is the one entry missing, and every frame from it was
+        # refused as not-from-the-host.
+        #
+        # The table is what a real bridge answered in that state --
+        # measured, and **without** the host's MAC in it. The rest of
+        # this class uses a one-line table that carries it, which is
+        # exactly why the add-back needs its own case: a fixture that
+        # already contains the answer cannot show it being supplied.
+        from software.scout import scout as scout_mod
+        after = ("de:ad:be:ef:00:01 master br0\n"
+                 "de:ad:be:ef:00:02 vlan 1 master br0 permanent\n")
+        for patcher in (
+                mock.patch.object(scout_mod, "_SYSFS_NET",
+                                  self.sysfs("aa:bb:cc:dd:ee:ff")),
+                mock.patch.object(scout_mod.Scout, "_run",
+                                  lambda *a, **k: (0, after))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        scout = self.scout()
+
+        self.assertIn("aa:bb:cc:dd:ee:ff", scout.evidence.host_macs)
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff",
+                         "the host's frames were still refused")
+
+
 class TestWhichSideOfTheBridgeTheHostIsOn(ScoutCase):
     """The anchor for every piece of evidence a rung acts on.
 
@@ -551,6 +704,209 @@ de:ad:be:ef:00:02 dev eth1 master br0
 11:22:33:44:55:66 dev eth0 master br0
 ff:ff:ff:ff:ff:ff dev eth1 self permanent
 """
+
+    def test_a_window_stamped_with_no_number_does_not_raise(self):
+        # `run()` calls `wanted()` under a docstring that says "Nothing
+        # here raises", and a JSON number has no bound: `float(10**400)`
+        # raises `OverflowError`, which this did not catch. `NaN` is
+        # worse -- every comparison against it is False, so the window
+        # read as live for ever and the scout never dropped its evidence
+        # or its captured credential.
+        import json
+
+        scout = self.scout()
+        # **All four fields of this file**, not three: `opened` was read
+        # by `_window_turned` with a bare `isinstance`, and the sweep
+        # that proved the other two had left it out; then `stuck_cycles`
+        # was read by `_cycle_seconds` with a bare `isinstance(..., int)`
+        # -- `float(10 ** 400)` raises, out of `wanted()`, out of
+        # `run()`, and the loop ends -- and the sweep that proved the
+        # other three had left *that* one out. A property is only as wide
+        # as the dimensions it sweeps.
+        for field in ("touched", "hours_dark", "opened", "stuck_cycles"):
+            for value in (10 ** 400, -10 ** 400, float("nan"),
+                          float("inf")):
+                with self.subTest(field=field, value=repr(value)):
+                    self.stuck()
+                    state = handoff.read_state(self.root)
+                    state[field] = value
+                    with open(handoff.state_path(self.root), "w") as handle:
+                        json.dump(state, handle)
+                    try:
+                        scout.wanted()
+                    except Exception as exc:
+                        self.fail("`wanted()` raised %s: %s -- out of "
+                                  "`run()`, which says nothing here does"
+                                  % (type(exc).__name__, exc))
+
+    def test_a_window_stamped_nan_does_not_look_new_on_every_publish(self):
+        # `NaN == NaN` is False, so `_window_turned` read a new window
+        # every publish, called `_forget`, and published an empty
+        # document and an empty borrow file for the life of the window --
+        # the same outcome as a blind scout, by a third route.
+        import json
+
+        scout = self.scout()
+        self.stuck()
+        state = handoff.read_state(self.root)
+        state["opened"] = float("nan")
+        with open(handoff.state_path(self.root), "w") as handle:
+            json.dump(state, handle)
+        head = (b"CONNECT corp.example:443 HTTP/1.1\r\n"
+                b"Host: proxy.lan:3128\r\n"
+                b"Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=\r\n"
+                b"\r\n")
+
+        scout.observe(Ether(src="aa:bb:cc:dd:ee:ff",
+                            dst="11:22:33:44:55:66")
+                      / IP(src="10.0.0.9", dst="10.0.0.1")
+                      / TCP(sport=44444, dport=3128) / Raw(head))
+        first = scout.publish_once()
+        second = scout.publish_once()
+
+        self.assertEqual(first["tap"]["proxies"], ["10.0.0.1:3128"])
+        self.assertEqual(second["tap"]["proxies"], ["10.0.0.1:3128"],
+                         "the second publish threw the evidence away")
+
+    def test_a_window_whose_touch_is_not_a_number_is_not_eternally_live(self):
+        # The `NaN` half: `abs(now - touched) <= ceiling` is False for a
+        # real stamp that is too old and False for `NaN` as well, so the
+        # two cannot be told apart by the comparison. The stamp is
+        # refused before it gets there, and a window with no usable
+        # stamp is treated as live -- which is the existing reading for
+        # a missing one, and the safe one: it is the *beacon* that ends a
+        # window.
+        import json
+
+        scout = self.scout()
+        self.stuck()
+        state = handoff.read_state(self.root)
+        state["touched"] = float("nan")
+        with open(handoff.state_path(self.root), "w") as handle:
+            json.dump(state, handle)
+        self.assertTrue(scout.wanted())
+
+    def test_the_capture_refuses_this_implants_own_frames(self):
+        # The capture and not the address check, because after rung 4 the
+        # two cannot be told apart by address: the bridge wears the
+        # host's MAC, so the implant's own frames carry it too. Round
+        # 20's fix made `_taken_identity` fire for the first time, which
+        # turned the scout from blind into a *leak* -- measured against a
+        # real bridge: its own proxy password into `way_out_borrow.json`
+        # and the team server's SNI into `way_out_scout.json`, on a
+        # device built to be recovered.
+        #
+        # `inbound` is the kernel's own `PACKET_OUTGOING`, which libpcap
+        # can filter on. Asserted as the filter the capture asks for,
+        # because the thing itself needs a bridge and two namespaces;
+        # the suite has no kernel to ask.
+        from software.scout import evidence as evidence_mod
+
+        scout = self.scout()
+        asked = {}
+
+        def sniff(**kwargs):
+            asked.update(kwargs)
+
+        import sys
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            scout.capture_slice(seconds=0)
+
+        self.assertTrue(asked, "the capture never ran")
+        self.assertTrue(
+            asked["filter"].startswith("inbound and ("),
+            "the capture keeps this implant's own frames: %r"
+            % (asked["filter"],))
+        self.assertIn(evidence_mod.BPF_FILTER, asked["filter"],
+                      "the five protocols the evidence table needs are no "
+                      "longer captured")
+        self.assertEqual(asked["iface"], scout.bridge)
+
+    def test_a_filter_this_libpcap_refuses_drops_back_to_the_bare_one(self):
+        # libpcap does not *ignore* the keyword -- it compiles it or it
+        # refuses the whole filter, and a refused filter costs the
+        # **entire** capture: one warning a slice and an empty document
+        # for the life of the deployment, which is the same false
+        # negative this feature has already shipped twice. So a refusal
+        # drops back, which is also the only arrangement in which
+        # `Evidence.own_mac` is really the second line.
+        import sys
+
+        from software.scout import evidence as evidence_mod
+
+        scout = self.scout()
+        asked = []
+
+        def sniff(**kwargs):
+            asked.append(kwargs["filter"])
+            if kwargs["filter"].startswith("inbound"):
+                raise Exception("Cannot set filter: Failed to compile")
+
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            scout.capture_slice(seconds=0)
+            scout.capture_slice(seconds=0)
+
+        self.assertEqual(asked, ["inbound and (%s)" % evidence_mod.BPF_FILTER,
+                                 evidence_mod.BPF_FILTER],
+                         "the second slice asked for the same filter the "
+                         "first one was refused, so it collected nothing "
+                         "again")
+
+    def test_the_drop_back_is_said_once_and_not_every_slice(self):
+        # Said once, because the sentence is "the next capture drops
+        # `inbound`" -- and on a bare filter there is nothing left to
+        # drop, so repeating it would send a reader after a filter that
+        # is not the problem on a channel the page calls the one an
+        # operator has.
+        import logging
+        import sys
+
+        scout = self.scout()
+
+        def sniff(**_kwargs):
+            raise Exception("the interface went away")
+
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        collected = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                collected.append(record.getMessage())
+
+        from software.scout import scout as scout_mod
+        handler = Collect()
+        scout_mod.logger.addHandler(handler)
+        self.addCleanup(scout_mod.logger.removeHandler, handler)
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            for _ in range(3):
+                scout.capture_slice(seconds=0)
+
+        dropped = [line for line in collected if "drops 'inbound'" in line]
+        self.assertEqual(len(dropped), 1, collected)
+
+    def test_a_ports_own_permanent_entry_is_not_a_device_on_it(self):
+        # Measured against a real bridge: `bridge fdb show br br0 dev
+        # <port>` lists the port's **own** unicast address as
+        # `permanent`, twice -- once per VLAN and once without. A bridge
+        # also takes the lowest of its ports' addresses, so on a device
+        # whose downstream NIC is the lower one the bridge's own address
+        # was read as a device behind the port. That turned on nothing
+        # but which NIC had the lower MAC, and the reference board's
+        # Realtek adapter sorts below every Raspberry Pi OUI.
+        real = ("aa:bb:cc:dd:ee:ff master br0\n"
+                "02:00:00:00:00:01 vlan 1 master br0 permanent\n"
+                "02:00:00:00:00:01 master br0 permanent\n"
+                "33:33:00:00:00:01 self permanent\n")
+        scout = self.scout()
+        with mock.patch.object(scout, "_run", lambda *a, **k: (0, real)):
+            with mock.patch.object(scout, "_taken_identity",
+                                   lambda: None):
+                self.assertEqual(scout._host_macs(), ["aa:bb:cc:dd:ee:ff"])
 
     def test_it_reads_the_downstream_ports_own_addresses(self):
         scout = self.scout()
@@ -725,9 +1081,53 @@ class TestADeadBeaconDoesNotLeaveItRunning(ScoutCase):
                        {"stuck_cycles": 12, "hours_dark": 0},
                        {"stuck_cycles": True, "hours_dark": 4.0},
                        {"stuck_cycles": 12, "hours_dark": "four"},
-                       {"stuck_cycles": -12, "hours_dark": 4.0}):
+                       {"stuck_cycles": -12, "hours_dark": 4.0},
+                       # And the two a JSON number can be that a Python
+                       # float cannot: `float(10 ** 400)` **raises**, and
+                       # this is called from `wanted()`, which is called
+                       # from `run()`, under a docstring that says nothing
+                       # here raises. `stuck_cycles` went in with a bare
+                       # `isinstance(..., int)` while the field beside it
+                       # went through `_stamp`.
+                       {"stuck_cycles": 10 ** 400, "hours_dark": 4.0},
+                       {"stuck_cycles": 12, "hours_dark": 10 ** 400},
+                       {"stuck_cycles": float("nan"), "hours_dark": 4.0},
+                       {"stuck_cycles": float("inf"), "hours_dark": 4.0}):
             with self.subTest(window=window):
                 self.assertEqual(scout._window_ceiling(window), 12 * 600)
+
+    def test_a_poisoned_interval_is_not_a_ceiling_of_for_ever(self):
+        # The config side of the same reading, which had the same two
+        # holes. `float()` raises `OverflowError` on a 400-digit yaml
+        # integer; and `inf` is worse than a raise, because
+        # `max(3600, 12 * inf)` is a ceiling no window is ever older
+        # than -- so a dead beacon's window reads as live for ever, and
+        # this process captures and scans the radio for the life of the
+        # device. That signature is the whole reason `wanted` asks.
+        for value in (10 ** 400, -10 ** 400, float("nan"), float("inf"),
+                      float("-inf"), -300):
+            with self.subTest(interval=repr(value)):
+                scout = self.scout(config=_config(c2={
+                    "beacon_interval_seconds": value,
+                    "way_out": {"enabled": True, "state_dir": self.root}}))
+                # Asserted on the cycle itself as well as on the ceiling:
+                # `max()` absorbs `NaN` by argument order, so the ceiling
+                # alone cannot tell a refused `NaN` from one carried
+                # through.
+                self.assertEqual(scout._cycle_seconds({}), 0.0)
+                self.assertEqual(scout._window_ceiling({}), 3600)
+                # And through `wanted()`, on a window that carries no
+                # numbers of its own -- so the config is what the ceiling
+                # is made of, which is the path `run()` walks.
+                handoff.write_private_json(
+                    handoff.state_path(self.root),
+                    {"version": handoff.STATE_VERSION,
+                     "opened": time.time() - 30 * 86400,
+                     "touched": time.time() - 30 * 86400, "evidence": {}})
+                self.assertFalse(
+                    scout.wanted(),
+                    "a month-old window read as live, so the capture and "
+                    "the radio scan never stop")
 
 
 class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):

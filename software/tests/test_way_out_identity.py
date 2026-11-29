@@ -160,9 +160,19 @@ class TestTheVerb(IdentityCase):
         os.mkdir(handoff.identity_path(self.state))
         beacon = self.beacon()
 
-        self.assertNotIn("[error]", beacon._exec_egress("identity"))
+        # **And reported as the failure it is.** This answered with the
+        # success sentence, so the attempt's log line and the trail --
+        # the one artefact meant to outlive the window -- both said the
+        # implant had asked its main process to take the host's identity,
+        # about the one irreversible rung, while nothing had been asked.
+        answer = beacon._exec_egress("identity")
+        self.assertIn("[error]", answer)
+        self.assertIn("could not be written", answer)
+        self.assertIn("Nothing was asked", answer)
         self.assertIsNone(self.request(), "the write was supposed to fail")
 
+        # Spent all the same, and the second refusal is the latch's and
+        # not the file's.
         answer = beacon._exec_egress("identity")
         self.assertIn("[error]", answer)
         self.assertIn("once", answer)
@@ -266,6 +276,25 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             "c2": {"way_out": {"enabled": enabled, "state_dir": self.state}},
         }
 
+    def main_log(self):
+        """Every line `main.py` logged, and nothing printed at the suite.
+
+        The idiom `test_egress_decider._Collected` sets out, for the one
+        line here that is a statement to whoever recovers the device: the
+        deadline's, which names the phase the sequence was in.
+        """
+        from software import main as main_mod       # noqa: F401 -- the
+        # module under test; the logger itself is the named one it uses.
+        import logging
+        collected = _decider._Collected()
+        logger = logging.getLogger("raccoon")
+        propagate = logger.propagate
+        logger.addHandler(collected)
+        logger.propagate = False
+        self.addCleanup(setattr, logger, "propagate", propagate)
+        self.addCleanup(logger.removeHandler, collected)
+        return collected
+
     def test_importing_main_does_not_import_the_bypass(self):
         # The cost this lazy import exists for, measured rather than
         # asserted about the source: `nac_bypass` pulls in scapy, every
@@ -329,6 +358,15 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._phase = "idle"
                 self._running = False
                 self.victim_mac = None
+                # The real class's two flags: `_rewrite_attempted` is
+                # the historical fact the deadline's record is keyed on,
+                # and `_installed` is the present tense the teardown is
+                # keyed on. Both are modelled because a fake that lacked
+                # them made every teardown unconditional in every test --
+                # which is how a bridge bounce on a bridge with nothing
+                # in its tables survived three rounds.
+                self._rewrite_attempted = False
+                self._installed = False
                 log.append(config)
                 case.last = self
 
@@ -342,6 +380,20 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self.victim_mac = "aa:bb:cc:dd:ee:ff"
                 self._phase = "discovered"
 
+            def refuse_the_address(self):
+                """What the real sequence does when the bridge refuses.
+
+                `apply_rewrite_rules` installs `_go_silent`'s four DROP
+                rules -- which is where `_rewrite_attempted` is set --
+                reads the bridge's MAC back, finds its own, and tears
+                everything down. So the phase is `idle` and the fact that
+                the rules were attempted survives.
+                """
+                self.discover()
+                self._rewrite_attempted = True
+                self._installed = True
+                self.stop()
+
             def become_active(self):
                 self.discover()
                 # As the real sequence does: a bypass that has been
@@ -350,16 +402,21 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 # test could assert -- a fact about this process where
                 # the fact needed is about the kernel.
                 if self._running:
+                    self._rewrite_attempted = True
+                    self._installed = True
                     self._phase = "active"
 
             def become_active_as(self, mac):
                 """A different host on the port: a swapped laptop."""
                 self.victim_mac = mac
+                self._rewrite_attempted = True
+                self._installed = True
                 self._phase = "active"
 
             def stop(self):
                 log.append("stop")
                 self._running = False
+                self._installed = False
                 self._phase = "idle"
 
         return FakeBypass
@@ -427,6 +484,113 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertEqual(IdentityTrigger(self.state).identity_taken(),
                          "aa:bb:cc:dd:ee:ff")
 
+    def test_a_refusal_says_what_the_teardown_actually_did(self):
+        # The line an operator reads about a host nobody priced. It said
+        # "nac_bypass has been stopped" whatever came back from the stop
+        # -- a sequence with nothing in the tables, and one whose
+        # `stop()` raised, read the same. The deadline path reads that
+        # answer into its own clauses; this one threw it away, which is
+        # the same species in one of two siblings. And the answer itself
+        # was a boolean, so two of the three states it has to tell apart
+        # were one.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        def refuse_again(bypass, **state):
+            for key, value in state.items():
+                setattr(bypass, key, value)
+            restarted = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(restarted())
+            self.last.become_active_as("de:ad:be:ef:00:01")
+            for key, value in state.items():
+                setattr(self.last, key, value)
+            with self.assertLogs("raccoon", level="ERROR") as logs:
+                self.assertIsNone(restarted())
+            return "\n".join(logs.output)
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            first = main_mod.way_out_identity_poller(self.config())
+            first()
+            self.last.become_active()
+            self.assertIsNotNone(first())
+
+            # Nothing installed: the restore's sequence reached the
+            # different host before the rewrite rules, which is where
+            # this refusal happens in the field.
+            said = refuse_again(self.last, _installed=False,
+                                _rewrite_attempted=False)
+            self.assertIn("had installed none of the rewrite rules", said)
+            self.assertNotIn("has been torn down", said,
+                             "the line claims a teardown that did not run: "
+                             "%r" % (said,))
+
+            # Nothing installed *now* because the sequence already put
+            # its own rules back: a different sentence, and the one the
+            # deadline path was given three rounds ago.
+            said = refuse_again(self.last, _installed=False,
+                                _rewrite_attempted=True)
+            self.assertIn("had already torn itself down", said)
+
+            # Installed, and the teardown ran.
+            said = refuse_again(self.last, _installed=True,
+                                _rewrite_attempted=True)
+            self.assertIn("has been torn down", said)
+
+            # Installed, and the teardown refused: not the same answer,
+            # and the one an operator has to act on.
+            def raise_on_stop():
+                raise OSError("ebtables is not here")
+
+            self.last.stop = raise_on_stop
+            said = refuse_again(self.last, _installed=True,
+                                _rewrite_attempted=True, stop=raise_on_stop)
+        self.assertIn("teardown failed", said)
+        self.assertIn("may still be on the bridge", said)
+
+    def test_a_restore_that_finds_a_different_host_mid_discovery_waits(self):
+        # The same refusal one step earlier, which is where it happens in
+        # the field: the mismatch is "checked as soon as the MAC is
+        # known, which is two steps before the rules go in", and
+        # `_discover_via_arp` then runs for up to a minute. So the
+        # ordinary timing of this branch is a sequence that has installed
+        # **nothing** -- and a teardown there takes the bridge down to
+        # re-address it, which is the downstream host's network, on the
+        # one path this implant still has, at every boot of a swapped
+        # desk.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            first = main_mod.way_out_identity_poller(self.config())
+            first()
+            self.last.become_active()
+            self.assertIsNotNone(first())
+            taken = self.request()
+
+            restarted = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(restarted())
+            # Discovered, and no further: `victim_mac` is set and the
+            # rewrite rules were never attempted.
+            self.last.victim_mac = "de:ad:be:ef:00:01"
+            self.last._phase = "discovered"
+            del log[:]
+            self.assertIsNone(restarted())
+
+        self.assertNotIn("stop", log,
+                         "the teardown ran on a bridge with nothing "
+                         "installed on it")
+        self.assertFalse(self.last._running,
+                         "the sequence was left to reach the rewrite rules "
+                         "on the wrong identity")
+        self.assertEqual(self.request()["detail"], taken["detail"])
+        self.assertEqual(IdentityTrigger(self.state).identity_taken(),
+                         "aa:bb:cc:dd:ee:ff")
+
     def test_a_restore_of_the_same_host_is_allowed(self):
         from software import main as main_mod
         from software import nac_bypass as nac_mod
@@ -475,11 +639,14 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         from software.scout.trigger import IdentityTrigger
         self.beacon()._exec_egress("identity")
         started = []
+        logged = self.main_log()
 
         with mock.patch.object(nac_mod, "NACBypass", self.fake(started)):
             poller = main_mod.way_out_identity_poller(self.config())
             self.assertIsNone(poller())
-            # The sequence sat in discovery until the deadline passed.
+            self.assertEqual(self.last._phase, "discovery",
+                             "the sequence has to be mid-discovery when the "
+                             "deadline passes for this to be that case")
             later = time.time() + 1e6
             with mock.patch.object(main_mod.time, "time", lambda: later):
                 self.assertIsNone(poller())
@@ -488,6 +655,34 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertIn("taken", record)
         self.assertFalse(record["started"])
         self.assertIn("never spoke", record["detail"])
+        # **And the sequence was stopped, not let go of.** It is a thread
+        # inside a bounded tcpdump at this point, and a device slow enough
+        # to miss the deadline reaches the rewrite rules afterwards -- so
+        # abandoning it took the identity with the record saying it had
+        # not been taken, the one-shot spent and the restore disarmed.
+        #
+        # Through `_running` and **not** through `stop()` on this path:
+        # with no `victim_mac` the sequence never reached
+        # `apply_rewrite_rules`, where everything it installs goes in, and
+        # `stop()` takes the bridge down and up -- which would interrupt
+        # the downstream host's network on a path whose own line calls the
+        # bridge still transparent. `_run_sequence`'s `_running` checks
+        # are what stop it, and they are the half that matters.
+        self.assertFalse(self.last._running)
+        self.assertNotIn("stop", started,
+                         "the teardown ran on a bridge that had nothing "
+                         "installed on it")
+        self.assertEqual(self.last._phase, "discovery",
+                         "something re-addressed the bridge")
+        # And the line still names the phase the sequence was **in**, not
+        # the one `stop()` leaves behind: the phase is read before the
+        # teardown, because "phase 'idle'" would tell whoever recovers
+        # this device nothing about where it got to.
+        self.assertTrue(
+            any("phase 'discovery'" in message
+                for message in logged.warnings),
+            "the deadline's line does not say where the sequence was: %r"
+            % (logged.warnings,))
         self.assertFalse(IdentityTrigger(self.state).was_started(),
                          "a failure armed the restore path")
 
@@ -546,6 +741,97 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self.config())())
         self.assertEqual(asked, [])
         self.assertIn("no ebtables", self.request()["detail"])
+
+    def test_a_bridge_that_refused_the_address_is_recorded_as_that(self):
+        # The other outcome of the same deadline, and it was recorded
+        # with the first one's sentence: a bridge that would not take the
+        # address gets here with the host already discovered, so "the
+        # downstream host never spoke" was false -- in the field
+        # `trigger.py` calls "read by whoever recovers the device".
+        #
+        # **And the fake is stopped, because the real sequence is.**
+        # `apply_rewrite_rules` calls `stop()` on the path that refuses,
+        # and `stop()` ends at `_phase = "idle"` -- the same phase as
+        # "never got that far". So the first fix tested the phase, the
+        # phase was `idle` in the field, and the sentence was still
+        # wrong; the test passed only because this fake stopped at
+        # `discovered`, which that list happened not to name. The MAC is
+        # the fact a teardown does not overwrite.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        self.beacon()._exec_egress("identity")
+        logged = self.main_log()
+
+        log = []
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.refuse_the_address()  # discovered, the rules went
+            del log[:]                      # in, the bridge kept its own
+            later = time.time() + 1e6
+            with mock.patch.object(main_mod.time, "time", lambda: later):
+                self.assertIsNone(poller())
+
+        # **And no second teardown.** The refused path tears itself down
+        # -- `apply_rewrite_rules` calls `stop()` -- so the deadline
+        # arrives at a sequence with nothing in the tables. A teardown
+        # keyed on `_rewrite_attempted`, which is still true there, took
+        # the bridge down, re-addressed it and brought it up: the
+        # downstream host's forwarding, for three commands, for nothing.
+        self.assertNotIn("stop", log,
+                         "the deadline tore down a second time: %r" % (log,))
+        # And the line says which of the three states this was: "had
+        # installed nothing to tear down" denied the record written
+        # beside it, because being asked for the address means
+        # `_go_silent` ran.
+        self.assertTrue(
+            any("already torn itself down" in message
+                for message in logged.warnings),
+            "the line does not say the sequence had torn itself down: %r"
+            % (logged.warnings,))
+        self.assertEqual(self.last._phase, "idle",
+                         "this case is only the one it is for while the "
+                         "refused path ends where `stop()` leaves it")
+        detail = self.request()["detail"]
+        self.assertIn("would not take its address", detail)
+        self.assertNotIn("never spoke", detail)
+
+    def test_a_host_found_with_the_sequence_unfinished_is_recorded_as_that(
+            self):
+        # The deadline landing *before* the rules were attempted at all:
+        # the host spoke, the phase is `discovered`, and nothing has been
+        # installed. Its own sentence, and not the refused bridge's: the
+        # bridge was never asked for its address here, and a record that
+        # said it refused would be a false statement about the switch in
+        # the field `trigger.py` calls "read by whoever recovers the
+        # device".
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.discover()
+            self.assertEqual(self.last._phase, "discovered")
+            later = time.time() + 1e6
+            with mock.patch.object(main_mod.time, "time", lambda: later):
+                self.assertIsNone(poller())
+
+        # And **no teardown**, because there is nothing to tear down:
+        # `_go_silent`'s rules go in inside `apply_rewrite_rules`, which
+        # this sequence never reached, and `stop()` takes the bridge down
+        # to re-address it. Keying that on `victim_mac` -- set two steps
+        # earlier, at discovery -- left the bounce happening through the
+        # whole of `_discover_via_arp`, which is up to a minute of the
+        # downstream host's network for nothing.
+        self.assertNotIn("stop", log)
+        self.assertFalse(self.last._running)
+        detail = self.request()["detail"]
+        self.assertIn("did not reach the rewrite rules", detail)
+        self.assertNotIn("never spoke", detail)
+        self.assertNotIn("would not take its address", detail)
 
     def test_a_restore_that_fails_does_not_erase_what_was_recorded(self):
         # The record says the identity *was* taken, which is a fact about

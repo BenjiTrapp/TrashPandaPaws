@@ -152,10 +152,24 @@ class TestWhatCountsAsAnAnswer(ValidationCase):
         # Dropped and not refused: the verb is still usable, and the
         # beacon's own clamp is what makes an estimate advisory. A number
         # outside (0, 1) is not an estimate at all.
-        for proposed in ("high", None, 2.0, -1, True, float("nan")):
+        # The poison set includes the two a JSON number can be and a
+        # float cannot hold: `float(10 ** 400)` **raises**
+        # `OverflowError`, out of `validate` and `ask`, under a module
+        # docstring that says nothing here raises. `publish_once` caught
+        # it, so the loop lived and the publish did not -- a local model
+        # answering deterministically published nothing for the whole
+        # outage and the beacon's document went stale. The beacon's own
+        # reader of this same field caught it one round earlier.
+        for proposed in ("high", None, 2.0, -1, True, float("nan"),
+                         float("inf"), 10 ** 400, -10 ** 400):
             with self.subTest(proposed=proposed):
-                got = self.validated({"verb": "gsocket",
-                                      "p_success": proposed})
+                try:
+                    got = self.validated({"verb": "gsocket",
+                                          "p_success": proposed})
+                except Exception as exc:
+                    self.fail("`validate` raised %s: %s -- and `ask`'s "
+                              "module says nothing here does"
+                              % (type(exc).__name__, exc))
                 self.assertIsNotNone(got)
                 self.assertIsNone(got["p_success"])
 

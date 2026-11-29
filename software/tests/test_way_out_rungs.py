@@ -120,6 +120,34 @@ class TestTheCredentialVerb(RungCase):
         self.assertIn("[error]", answer)
         self.assertIsNone(beacon._proxy_session)
 
+    def test_an_entry_with_no_kind_is_not_usable_either(self):
+        # Because the verb *reads* `kind`, in the sentence it answers with
+        # once the proxy and the `Proxy-Authorization` header are already
+        # installed. It was not required, so such an entry was borrowed in
+        # full and then the verb raised `KeyError` -- which the decider
+        # reports as an attempt that failed, while this implant is in fact
+        # posting through a stranger's proxy under a stranger's password.
+        # The owner of "usable" owns the whole shape the verb consumes.
+        beacon = self.beacon(borrow={"credentials": [
+            {"user": "corp\\alice", "secret": "s3cret",
+             "where": "10.0.0.1:3128"}]})
+        answer = beacon._exec_egress("credential")
+
+        self.assertIn("[error]", answer)
+        self.assertIsNone(beacon._proxy_session,
+                          "the credential was borrowed and then the verb "
+                          "failed on its own answer")
+        # And both sentences say what is actually missing. They named the
+        # password for every one of the owner's four fields, which is
+        # false about this entry -- it has one -- and sends whoever reads
+        # the log to the scout's capture instead of to the document.
+        self.assertIn("a kind", answer)
+        self.assertIn("all four", answer)
+        decline = beacon._egress_nothing_to_work_on("credential")
+        self.assertIn("a kind", decline,
+                      "the decline and the verb disagree about what is "
+                      "usable")
+
     def test_it_makes_the_credential_the_proxy_this_implant_posts_through(self):
         beacon = self.beacon(borrow={"credentials": [A_CREDENTIAL]})
         answer = beacon._exec_egress("credential")
@@ -375,19 +403,136 @@ class RadioCase(RungCase):
              "  option subnet-mask 255.255.255.0;\n"
              "  option routers 192.168.9.1;\n}\n")
 
+    def setUp(self):
+        super().setUp()
+        # The rung's pid file is `/run/raccoon-radio.pid` -- out of the
+        # state directory on purpose, because a release signals whatever
+        # pid that file names and the state directory survives a reboot.
+        # A test may not write there, so the constant is this case's own
+        # path and the real one is pinned by `test_docs`.
+        self.kernel_rules = []
+        self.kernel_addresses = {}
+        # What this host calls its routing tables, when it calls them
+        # anything: iproute2 prints `lookup guest` for table 100 if
+        # `rt_tables.d` names it, measured -- and a reader that matched
+        # that word against `100` found none of its own rules.
+        self.kernel_table_names = {}
+        self.pid_path = os.path.join(self.state, "radio.pid")
+        patcher = mock.patch.object(beacon_mod, "_WAY_OUT_RADIO_PID",
+                                    self.pid_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def radio(self, beacon, fail_at=None, lease=None):
-        """Record every argv, and optionally fail one of them."""
+        """Record every argv, and answer as the kernel would.
+
+        **Answer, and not `(0, "")` for everything.** The rollback asks
+        the kernel which addresses this rung has on the interface -- the
+        source rules at its own priority in its own table, and the
+        prefixes `ip addr show` reports -- because every file-based
+        answer to that question has been wrong: the newest lease block
+        misses a repeat that landed elsewhere, and `dhclient` keeps only
+        two blocks, so reading them all misses the third attempt of a
+        deployment. A stand-in that replied with nothing to those two
+        reads could not tell a rollback that removes two addresses from
+        one that removes none. So this keeps the two tables the rung
+        writes and reads them back.
+
+        **Including the kernel's filtering and its rendering**, which is
+        where the question was got wrong twice: `ip rule show table 100
+        pref 29999` is answered by matching both, and the `lookup` word
+        is a *name* when `kernel_table_names` says the host has one --
+        iproute2 resolves it through `rt_tables.d`, and a reader that
+        compared that word against `100` found none of its own rules.
+        """
         ran = []
+        # The kernel's two tables, which live on the **case** and not on
+        # this call: they survive one attempt into the next, as a kernel
+        # does, and a second `radio()` with empty ones would hide a
+        # rollback that cannot see the first attempt's address.
+        rules = self.kernel_rules
+        addresses = self.kernel_addresses
+
+        def entry_of(argv):
+            # `(address, table, pref)`. A rule added with no priority
+            # lands one below the lowest in use, which is what the
+            # kernel does -- measured -- and is how an operator's own
+            # rule in this rung's table stays out of its priority.
+            return (argv[argv.index("from") + 1],
+                    argv[argv.index("table") + 1] if "table" in argv
+                    else "main",
+                    argv[argv.index("pref") + 1] if "pref" in argv
+                    else "29998")
+
+        def rule_lines(table, pref):
+            lines = []
+            for address, rule_table, rule_pref in rules:
+                if table is not None and rule_table != table:
+                    continue
+                if pref is not None and rule_pref != pref:
+                    continue
+                # An address seeded as `not <x>` is a **negated** rule,
+                # printed `29999: not from <x> lookup 100` -- measured.
+                # The address is in the same place either way, which is
+                # the whole point: `index("from") + 1` reads it.
+                selector = ("not from %s" % address[4:]
+                            if address.startswith("not ")
+                            else "from %s" % address)
+                lines.append(
+                    "%s:\t%s lookup %s\n"
+                    % (rule_pref, selector,
+                       self.kernel_table_names.get(rule_table, rule_table)))
+            return "".join(lines)
 
         def run(argv, timeout=30):
             ran.append(list(argv))
+            # **The refusal first, and before the two reads as well.**
+            # It used to sit under them, so a test could not model a
+            # kernel that would not answer `ip -o addr show` -- which is
+            # the reading the rollback's own sentence now rests on.
             if fail_at is not None and fail_at in " ".join(argv):
                 return 1, "it refused"
+            if argv[:3] == ["ip", "rule", "show"]:
+                return 0, rule_lines(
+                    argv[argv.index("table") + 1] if "table" in argv else None,
+                    argv[argv.index("pref") + 1] if "pref" in argv else None)
+            if argv[:4] == ["ip", "-o", "addr", "show"]:
+                return 0, "".join(
+                    "2: wlan0    inet %s/%d scope global wlan0\n"
+                    % (address, prefix)
+                    for address, prefix in sorted(addresses.items()))
+            if argv[:3] == ["ip", "rule", "add"] and "from" in argv:
+                entry = entry_of(argv)
+                if entry not in rules:
+                    rules.append(entry)
+            elif argv[:3] == ["ip", "rule", "del"] and "from" in argv:
+                entry = entry_of(argv)
+                if entry in rules:
+                    rules.remove(entry)
+            elif argv[:3] == ["ip", "addr", "replace"] and len(argv) > 3:
+                address, _, bits = argv[3].partition("/")
+                addresses[address] = int(bits) if bits.isdecimal() else 24
+            elif argv[:3] == ["ip", "addr", "del"] and len(argv) > 3:
+                addresses.pop(argv[3].partition("/")[0], None)
             if argv[0] == "dhclient":
                 for index, token in enumerate(argv):
-                    if token == "-lf":
+                    # The **acquire** writes the lease, and only it: the
+                    # release has no lease to record when the file is
+                    # gone, and a fake that wrote one on every call made
+                    # the file reappear under the rollback -- which hid
+                    # whether the rollback uses the address it was given
+                    # or only the file.
+                    if token == "-lf" and "-1" in argv:
                         Path(argv[index + 1]).write_text(
                             self.LEASE if lease is None else lease)
+                        os.chmod(argv[index + 1], 0o644)
+                    # As the real client does: the pid file is written
+                    # fresh, so it comes back 0644 however it was left --
+                    # which is why the chmod is at the acquire as well as
+                    # at the release.
+                    if token == "-pf" and "-1" in argv:
+                        Path(argv[index + 1]).write_text("4242\n")
+                        os.chmod(argv[index + 1], 0o644)
             return 0, ""
 
         patcher = mock.patch.object(beacon, "_radio_run", run)
@@ -461,13 +606,14 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("ip addr replace 192.168.9.42/24 dev wlan0", joined)
         self.assertIn("ip route replace default via 192.168.9.1 dev wlan0 "
                       "table 100", joined)
-        self.assertIn("ip rule add from 192.168.9.42 table 100", joined)
+        self.assertIn("ip rule add from 192.168.9.42 table 100 pref 29999",
+                      joined)
         # And the rule is removed before it is added, because `ip rule
         # add` has no `replace` and stacks silently.
         self.assertLess(joined.index("ip rule del from 192.168.9.42 "
-                                     "table 100"),
+                                     "table 100 pref 29999"),
                         joined.index("ip rule add from 192.168.9.42 "
-                                     "table 100"))
+                                     "table 100 pref 29999"))
         # Nothing flushes the interface: an operator's management address
         # on the onboard radio is not this rung's to delete.
         self.assertNotIn("ip addr flush dev wlan0", joined)
@@ -496,14 +642,24 @@ class TestTheRadioVerb(RadioCase):
         # the nine characters that stop it, and nothing asserted them --
         # delete them and the implant strands itself the first time this
         # rung fires, with nothing red.
+        # Two of them: the release of whatever a previous attempt left --
+        # `dhclient` overwrites a pid file rather than refusing to start
+        # beside a live client, so without this each repeat of the rung
+        # orphaned a daemon -- and then the acquire.
         dhclient = [argv for argv in ran if argv and argv[0] == "dhclient"]
-        self.assertEqual(len(dhclient), 1, ran)
-        self.assertIn("-sf", dhclient[0])
-        self.assertEqual(dhclient[0][dhclient[0].index("-sf") + 1],
-                         "/bin/true",
+        self.assertEqual([argv[1] for argv in dhclient], ["-r", "-1"], ran)
+        for argv in dhclient:
+            with self.subTest(argv=argv):
+                self.assertIn("-sf", argv)
+                self.assertIn("/bin/true", argv)
+        acquire = dhclient[-1]
+        self.assertEqual(acquire[acquire.index("-sf") + 1], "/bin/true",
                          "dhclient's own script installs a default route, "
-                         "which is the one thing this rung may never do")
-        self.assertIn("-1", dhclient[0],
+                         "which is the one thing this rung may never do -- "
+                         "and answers a *release* with `ip -4 addr flush`, "
+                         "which would take an operator's own address off "
+                         "the interface")
+        self.assertIn("-1", acquire,
                       "one attempt and then give up: this runs on the "
                       "beacon's thread")
 
@@ -532,6 +688,204 @@ class TestTheRadioVerb(RadioCase):
             self.assertIsNotNone(timeout)
             self.assertLessEqual(timeout, 60)
 
+    def test_a_rollback_that_could_not_take_the_address_off_says_so(self):
+        # The sentence this method returns **is** the trail's `outcome`,
+        # and the `True` beside it is what makes rung 4 say the radio rung
+        # went first. It said "every step the rung could have taken has
+        # been rolled back" without reading one exit status -- while the
+        # case it agonises over in its own comments is an `ip addr del`
+        # the kernel refuses, which leaves the leased address configured
+        # with its lease already released: a duplicate address on an open
+        # network from a device impersonating an IP phone.
+        #
+        # The exit status is the wrong question -- a delete of something
+        # that is not there is a non-zero exit and nothing else -- so the
+        # answer is read back from the kernel, and this case is the one
+        # where the *rule* came off and the address did not, which the
+        # rule reader alone cannot see.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # A second attempt the kernel refuses every address operation of:
+        # `ip addr replace` fails, so the rung rolls back, and `ip addr
+        # del` fails too -- which is the shape this is about. One
+        # fragment covers both because that is one kernel saying no.
+        self.radio(beacon, fail_at="ip addr")
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            answer = beacon._exec_egress("radio")
+
+        self.assertIn("[error]", answer)
+        self.assertNotIn("has been rolled back", answer)
+        self.assertIn("still reports 192.168.9.42 on wlan0", answer)
+        self.assertIn("lease released", answer)
+        self.assertIn("192.168.9.42", "\n".join(logs.output))
+        self.assertEqual(self.kernel_addresses.get("192.168.9.42"), 24,
+                         "this test is not reproducing the case it is about")
+        # And the flag rung 4 reads: it must not say the radio rung went
+        # first when the radio still holds the address.
+        _answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+        self.assertFalse(rolled)
+
+    def test_a_leased_address_with_no_rule_is_still_this_rungs(self):
+        # The state the rule reader cannot see, and the one the rung's
+        # own failure mode produces: the `ip rule del` succeeded and the
+        # `ip addr del` did not -- the kernel refused it, or the prefix
+        # read failed so there was no length to delete at. The address
+        # is then on the radio with no rule into this rung's table, so a
+        # reader keyed on the rules reports the interface clean on the
+        # *next* pass, with the lease already released. The lease file is
+        # the record this rung keeps for exactly that question.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # The kernel as the first rollback left it: the address on, the
+        # rule off.
+        self.kernel_rules[:] = []
+        ran = self.radio(beacon)
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", None, "a later outage")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the address the lease names was never taken off: %r"
+                      % (joined,))
+        self.assertTrue(rolled, answer)
+        self.assertEqual(self.kernel_addresses, {})
+
+        # And when the kernel refuses that delete, the answer says so
+        # rather than calling the interface clean -- which is what the
+        # rule reader alone could not see, on the pass after the one
+        # that reported it.
+        self.kernel_addresses["192.168.9.42"] = 24
+        self.radio(beacon, fail_at="ip addr del")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", None, "a later outage")
+
+        self.assertFalse(rolled, "the rollback called an interface clean "
+                                 "while the leased address was still on it")
+        self.assertIn("192.168.9.42", answer)
+
+    def test_a_rule_read_that_fails_is_not_an_empty_interface(self):
+        # `None` is not `[]`: an `ip` that is missing, or a netlink call
+        # that fails, is not the answer "this rung has nothing here".
+        # The address half of this reader was written with that
+        # distinction and the rule half was not, so a rollback whose
+        # rule read failed -- and whose `ip rule del` failed with it --
+        # reported a clean interface with its own source rule still
+        # installed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip rule")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("could not then be asked", answer)
+        self.assertTrue(self.kernel_rules,
+                        "this test is not reproducing the case it is about")
+        self.assertIsNone(beacon._radio_installed("wlan0"))
+
+    def test_a_rollback_that_could_not_take_the_rule_off_says_so(self):
+        # The other order: the address came off and the **rule** did
+        # not, which the address read alone cannot see. A rule left
+        # selecting a flushed table is inert, and the sentence that says
+        # every step was rolled back is still wrong -- and the next
+        # attempt's rollback will read that rule as an address to delete.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip rule del")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("still reports 192.168.9.42 on wlan0", answer)
+        self.assertEqual(self.kernel_addresses, {},
+                         "this test is not reproducing the case it is about")
+        self.assertTrue(self.kernel_rules)
+
+    def test_a_rollback_reads_the_interfaces_state_rather_than_claiming_it(
+            self):
+        # The sentence said "is down" whenever the rung had *run* the
+        # down command. A refused `ip link set <iface> down` was then
+        # reported as a down interface -- and an operator reading the
+        # trail has no other source for it.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        self.radio(beacon, fail_at="ip link set wlan0 down")
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._radio_raised,
+                        "the rung did not raise the interface, so this test "
+                        "is not about the case it names")
+        # The kernel's answer after the refused down.
+        self.sysfs(state="up")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        # An interface this rung raised and could not put back down is a
+        # step that did not come off: the sentence says so and the flag
+        # rung 4 reads says so too.
+        self.assertFalse(rolled)
+        self.assertIn("it is up.", answer)
+        self.assertNotIn("as this rung found it", answer,
+                         "the rung raised this interface, so it did not "
+                         "find it up: %r" % (answer,))
+        # And the flag keeps the fact, so the *next* attempt's rollback
+        # still knows it has an interface to put down. Cleared
+        # unconditionally, it left the radio up for the rest of the
+        # deployment: the next attempt recomputes the flag from an
+        # interface that is now up and concludes it found it that way.
+        self.assertTrue(beacon._radio_raised)
+
+    def test_a_clean_rollback_says_the_kernel_agrees(self):
+        # The other direction, because a sentence that can only report
+        # failure is as useless as one that can only report success.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertTrue(rolled)
+        self.assertIn("nothing of this rung's left on wlan0", answer)
+        self.assertIn("is down", answer)
+        self.assertEqual(self.kernel_addresses, {})
+        self.assertEqual(self.kernel_rules, [])
+
+    def test_a_rollback_that_cannot_ask_the_kernel_does_not_claim_clean(self):
+        # A reading that failed is not the answer "none": an `ip` that is
+        # not there, or a timeout, must not be reported as an interface
+        # with nothing of this rung's on it. That is the species this
+        # whole method was rewritten for, one level further out.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip -o addr show")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("could not then be asked", answer)
+        self.assertNotIn("has been rolled back,", answer)
+
     def test_a_failure_rolls_back_every_command_it_ran(self):
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
@@ -545,6 +899,492 @@ class TestTheRadioVerb(RadioCase):
                      "iw dev wlan0 disconnect",
                      "ip link set wlan0 down"):
             self.assertIn(undo, joined, joined)
+        # **And the one whose effect is a process.** `-1` bounds the
+        # first acquisition and does not stop `dhclient` daemonising once
+        # it has a lease, and nothing ended it -- so every attempt left a
+        # client renewing on the guest SSID for the life of the device,
+        # from an unknown MAC, after a rollback whose own sentence says
+        # every step was undone. With its own `-pf`, because the default
+        # pid file is shared with rung 4's client and a release ends
+        # whatever that file names.
+        released = [command for command in joined
+                    if command.startswith("dhclient -r")]
+        # Two: one before the acquire, which ends whatever a previous
+        # attempt left -- `dhclient` overwrites a pid file rather than
+        # refusing to start beside a live client, so each repeat of this
+        # rung orphaned a daemon nothing on the device named any more --
+        # and one in the rollback.
+        self.assertEqual(len(released), 2, joined)
+        for command in released:
+            with self.subTest(command=command):
+                self.assertIn("-pf", command)
+                # In `/run` and not under the state directory, which
+                # survives a reboot: `dhclient -r` signals whatever pid
+                # the file names with no check of any kind, and an end of
+                # the beacon that skips the rollback -- SIGKILL, OOM, a
+                # power cut -- leaves the file naming a number that
+                # belongs to something else after the next boot.
+                self.assertIn("-pf " + self.pid_path, command)
+                self.assertIn("-sf /bin/true", command)
+        # **Not an `index()`**, because the two releases are argv-
+        # identical -- so `index` found the *acquire's*, which precedes
+        # the disconnect however the rollback behaves, and a mutation
+        # that released after disassociating survived 371 tests. The
+        # claim is that nothing releases at or after the disconnect, so
+        # the tail is what to look in.
+        tail = joined[joined.index("iw dev wlan0 disconnect"):]
+        self.assertNotIn(
+            released[0], tail,
+            "the lease was released after the interface was disconnected, "
+            "so the DHCPRELEASE left from nowhere and the guest network "
+            "holds the lease until it expires: %r" % (tail,))
+
+    def sysfs(self, iface="wlan0", state="down"):
+        """What the kernel says about the interface, as a file."""
+        root = os.path.join(self.root, "sysfs-%s" % state)
+        os.makedirs(os.path.join(root, iface), exist_ok=True)
+        with open(os.path.join(root, iface, "operstate"), "w") as handle:
+            handle.write(state + "\n")
+        patcher = mock.patch.object(beacon_mod, "_RADIO_SYSFS", root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    def test_an_interfaces_state_is_read_from_the_kernel(self):
+        beacon = self.beacon(tap=self.open_ssid())
+        for state, expected in (("up", True), ("down", False),
+                                ("unknown", False), ("dormant", False)):
+            with self.subTest(state=state):
+                self.sysfs(state=state)
+                self.assertEqual(beacon._radio_is_up("wlan0"), expected)
+        # And an interface the kernel says nothing about reads as down,
+        # which is the direction that keeps the rollback's promise: it
+        # then undoes the step it is about to take.
+        self.assertFalse(beacon._radio_is_up("nonesuch"))
+
+    def test_a_rollback_leaves_an_interface_it_found_up_alone(self):
+        # The rollback downs the interface, and it used to do that
+        # whatever it found. One failed attempt therefore left the radio
+        # down -- and a down radio answers `iw scan` with nothing, so the
+        # scout publishes no SSID, the gate declines this rung before the
+        # verb that raises the interface can run, and the rung is gone
+        # for the rest of the deployment. An interface that was already
+        # up can also be carrying an operator's own management address.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="up")
+        ran = self.radio(beacon, fail_at="ip rule add")
+
+        answer = beacon._exec_egress("radio")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("[error]", answer)
+        self.assertEqual([c for c in joined if c == "ip link set wlan0 down"],
+                         [], joined)
+        self.assertIn("is up, as this rung found it", answer,
+                      "the refusal claims the interface is down, or claims "
+                      "this rung raised it: %r" % answer)
+
+    def test_a_rollback_downs_an_interface_it_raised(self):
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        ran = self.radio(beacon, fail_at="ip rule add")
+
+        answer = beacon._exec_egress("radio")
+
+        self.assertIn("ip link set wlan0 down",
+                      [" ".join(argv) for argv in ran])
+        self.assertIn("is down", answer)
+
+    def test_the_lease_and_pid_files_are_not_dhclients_0644(self):
+        # The page's footprint table says 0600 in a 0700 directory, and
+        # `dhclient` writes both of its files 0644. The directory
+        # contains them either way, so the cost was the claim -- and a
+        # claim about the forensic footprint is the one this design says
+        # has to be right.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        paths = [os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.lease"), self.pid_path]
+        for path in paths:
+            with open(path, "w") as handle:
+                handle.write("x")
+            os.chmod(path, 0o644)
+
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        for path in paths:
+            with self.subTest(path=os.path.basename(path)):
+                self.assertEqual(
+                    oct(os.stat(path).st_mode & 0o777), oct(0o600),
+                    "%s is %s" % (path,
+                                  oct(os.stat(path).st_mode & 0o777)))
+
+    def test_a_repeat_on_a_different_address_takes_both_off(self):
+        # `ip addr replace B` does not remove `A`, and `ip rule add from
+        # B` does not remove `from A` -- so a repeat that landed on a
+        # different address left the first one configured, with its
+        # lease already released to the server: a duplicate address on an
+        # open network from a device impersonating an IP phone, under a
+        # rollback whose sentence says everything the rung could have
+        # installed was undone. `dhclient` appends, so the lease file is
+        # the record of every address this rung installed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        first = ("lease {\n  fixed-address 192.168.9.42;\n"
+                 "  option subnet-mask 255.255.255.0;\n"
+                 "  option routers 192.168.9.1;\n}\n")
+        second = first + ("lease {\n  fixed-address 192.168.9.99;\n"
+                          "  option subnet-mask 255.255.252.0;\n"
+                          "  option routers 192.168.9.1;\n}\n")
+
+        ran = self.radio(beacon, lease=first)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        ran = self.radio(beacon, lease=second)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        for address, prefix in (("192.168.9.42", 24), ("192.168.9.99", 22)):
+            with self.subTest(address=address):
+                self.assertIn("ip addr del %s/%d dev wlan0"
+                              % (address, prefix), joined,
+                              "%s was left on the radio: %r"
+                              % (address, joined))
+                self.assertIn(
+                    "ip rule del from %s table 100 pref 29999" % address,
+                              joined)
+
+    def test_a_repeat_attempt_takes_the_first_ones_address_off(self):
+        # The DHCP arm, which is the ordinary case of a second attempt: a
+        # guest network that stops answering. The rollback was called
+        # with `address=None` there, so its `ip addr del` was skipped and
+        # the *previous* attempt's address stayed on the radio after the
+        # sentence that says every step was rolled back -- with its rule
+        # and its scoped route removed, and its lease just released, so
+        # the server believes that address is free and will hand it to
+        # another client.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        # The second attempt, with DHCP failing: the lease file is still
+        # the first attempt's, which is the only record of what is
+        # configured.
+        failing = self.radio(beacon, fail_at="dhclient -1")
+        answer = beacon._exec_egress("radio")
+
+        joined = [" ".join(argv) for argv in failing]
+        self.assertIn("[error]", answer)
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the first attempt's address was left on the radio: "
+                      "%r" % (joined,))
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999",
+                      joined)
+
+    def test_a_rule_that_is_not_this_rungs_is_not_this_rungs_to_remove(self):
+        # The safety property of asking the kernel, in all three
+        # directions it can be got wrong -- and the first form of this
+        # test only swept the first of them.
+        #
+        #   * another table, which is not this rung's;
+        #   * **this rung's table at another priority**, which is an
+        #     operator's own `ip rule add from <their address> table
+        #     100` -- nothing reserves 100, it is the number every Linux
+        #     policy-routing document uses for its example, and a reader
+        #     that asked "which addresses have a rule into table 100"
+        #     deleted their management address on the radio under a
+        #     sentence saying it undid only its own steps. That is the
+        #     `addr flush` this rung refuses, by another route;
+        #   * a **negated** rule at this rung's own table and priority,
+        #     where `index("from") + 1` is an address this rung never
+        #     installed.
+        for seeded in (("10.9.9.9", "200", "29999"),
+                       ("10.9.9.9", "100", "29998"),
+                       ("10.9.9.9", "100", "1000")):
+            with self.subTest(rule=seeded):
+                # The kernel's tables back to empty, and not `setUp()`
+                # again: a second `setUp` leaves this case holding two
+                # scratch directories and two sets of cleanups.
+                self.kernel_rules[:] = []
+                self.kernel_addresses.clear()
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                self.kernel_rules.append(seeded)
+                self.kernel_addresses["10.9.9.9"] = 24
+                ran = self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
+                del ran[:]
+
+                beacon.stop()
+
+                joined = [" ".join(argv) for argv in ran]
+                self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
+                self.assertEqual(
+                    [c for c in joined if "10.9.9.9" in c], [],
+                    "the rollback took an address this rung never "
+                    "installed: %r" % (joined,))
+
+    def test_a_negated_rule_at_this_rungs_priority_is_not_read(self):
+        # `ip rule add not from 10.1.2.3 table 100 pref 29999` prints
+        # `29999: not from 10.1.2.3 lookup 100` -- measured -- and
+        # `parts.index("from") + 1` is the address either way. Nothing
+        # here adds a negated rule, so one at this priority is somebody
+        # else's and its address is not this rung's to delete.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.kernel_rules.append(("not 10.1.2.3", "100", "29999"))
+        self.kernel_addresses["10.1.2.3"] = 24
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the rung's own address was not removed: %r"
+                      % (joined,))
+        self.assertEqual([c for c in joined if "10.1.2.3" in c], [],
+                         "a negated rule's address was read as this rung's: "
+                         "%r" % (joined,))
+
+    def test_a_named_table_does_not_hide_this_rungs_own_rules(self):
+        # iproute2 resolves the table number through
+        # `/etc/iproute2/rt_tables` and `rt_tables.d`, so on a host where
+        # anything has named table 100 every rule prints `lookup guest`
+        # -- measured. A reader that compared that word against `100`
+        # answered "none of these are mine", and the rollback left the
+        # address configured with its lease already released, under a
+        # sentence saying every step had been undone. The kernel does the
+        # matching now.
+        self.kernel_table_names["100"] = "guest"
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the rung's own address was left on the radio because "
+                      "this host names its routing table: %r" % (joined,))
+
+    def test_an_address_the_kernel_reports_no_prefix_for_keeps_its_length(
+            self):
+        # `no prefix is ever guessed` is this reader's own claim, and the
+        # first form of it ended in `prefixes.get(address, 24)`. An
+        # address with a rule and nothing on the interface -- the address
+        # read failed, or the address is already gone -- was then deleted
+        # at /24, which is the wrong-prefix delete the rollback reads the
+        # lease to avoid: `ip addr del <x>/24` against a /22 answers
+        # "Address not found" and leaves it configured.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # A rule from an attempt whose address is not on the interface.
+        self.kernel_rules.append(("192.168.9.77", "100", "29999"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip rule del from 192.168.9.77 table 100 pref 29999",
+                      joined, "the rule was left behind: %r" % (joined,))
+        self.assertEqual(
+            [c for c in joined if "addr del 192.168.9.77" in c], [],
+            "an address was deleted at a prefix nobody reported: %r"
+            % (joined,))
+
+
+    def test_a_rollback_without_the_lease_still_removes_what_it_was_given(
+            self):
+        # The lease file carries the prefix, and it is a file: an
+        # operator can delete it, and the page tells them to delete its
+        # neighbour. So the address the caller passes is removed whether
+        # or not the file still names it -- `Beacon.stop()` passes
+        # `_way_out_source`, which outlives the file -- at the /24 the
+        # reader falls back to when there is nothing to read.
+        #
+        # **And with the kernel's rule gone too**, which is the only
+        # state in which the passed address is the *sole* source of it:
+        # with a rule still installed the kernel's own reader finds the
+        # address, so an argument dropped from the candidate set would
+        # change nothing.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        os.unlink(os.path.join(beacon._way_out_state_dir,
+                               "way_out_radio.lease"))
+        self.kernel_rules[:] = []
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the address the rung was holding was left on the "
+                      "radio once its lease file was gone: %r" % (joined,))
+
+    def test_a_rollback_with_no_radio_left_drops_the_bind_and_says_so(self):
+        # Rung 4 called this as `_radio_rollback(iface or "", ...)` while
+        # `Beacon.stop()` guarded the identical call -- so with the radio
+        # gone from sysfs between the association and rung 4, three
+        # commands went out with no device at all, the release returned
+        # early (no `dhclient -r`), and the answer still said every step
+        # had been rolled back. Refused in the method, which is the
+        # ruling it already made about the prefix: then no caller can get
+        # it wrong.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        answer = beacon._radio_rollback("", "192.168.9.42", "the radio went")
+
+        self.assertEqual([" ".join(argv) for argv in ran], [],
+                         "commands went out with no device")
+        self.assertIn("no wireless interface left", answer)
+        self.assertEqual(beacon._way_out_source, "",
+                         "the source bind outlived the rung, so every "
+                         "socket still leaves by an address that is gone")
+
+    def test_every_rollback_deletes_the_lease_at_its_own_prefix(self):
+        # The prefix was a parameter of `_radio_rollback` with a default
+        # of 24, and a caller added later forgot it -- so on a /22 guest
+        # network the rollback ran `ip addr del <address>/24`, which the
+        # kernel answers "Address not found" to, and left the address on
+        # the interface after the sentence that says every step was
+        # rolled back. The lease is the file this rung keeps for exactly
+        # this question, so the rollback reads it itself and no caller
+        # can get it wrong. **Every** path that rolls back, because the
+        # one that forgot was the newest of four.
+        slash22 = ("lease {\n  fixed-address 192.168.9.42;\n"
+                   "  option subnet-mask 255.255.252.0;\n"
+                   "  option routers 192.168.9.1;\n}\n")
+
+        def deletes(ran):
+            return [" ".join(argv) for argv in ran
+                    if argv[:3] == ["ip", "addr", "del"]]
+
+        with self.subTest(path="a step of the rung failing"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, fail_at="ip rule add", lease=slash22)
+            beacon._exec_egress("radio")
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+        with self.subTest(path="rung 4 rolling it back first"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, lease=slash22)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            del ran[:]
+            beacon._exec_egress("identity")
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+        with self.subTest(path="the beacon stopping"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, lease=slash22)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            del ran[:]
+            beacon.stop()
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+    def test_the_release_makes_them_private_too(self):
+        # The release is reached *before* the acquire when the interface
+        # cannot be brought up or the association fails, and it creates
+        # an empty lease file of its own -- 0644, measured. A chmod at
+        # the acquire covered one of four call sites.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        lease = os.path.join(beacon._way_out_state_dir, "way_out_radio.lease")
+        pid = self.pid_path
+        for path in (lease, pid):
+            with open(path, "w") as handle:
+                handle.write("x")
+            os.chmod(path, 0o644)
+
+        beacon._radio_release("wlan0")
+
+        for path in (lease, pid):
+            with self.subTest(path=os.path.basename(path)):
+                self.assertEqual(oct(os.stat(path).st_mode & 0o777),
+                                 oct(0o600))
+
+    def test_stopping_the_beacon_rolls_the_rung_back(self):
+        # What makes this rung useful is `_way_out_source` -- a socket
+        # bind held in memory, which dies with the process. What it
+        # leaves behind does not: an association, a lease, a DHCP client,
+        # an address and a scoped route. `raccoon-beacon.service` is
+        # `Restart=always`, so a restart left an implant associated to a
+        # guest network with nothing bound to it and a client renewing
+        # there for the life of the device -- and the page's "until the
+        # device is restarted or the rung is rolled back" calls a unit
+        # restart neither.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._way_out_source, "the rung did not take")
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertTrue(
+            [c for c in joined if c.startswith("dhclient -r")],
+            "the client was left renewing: %r" % (joined,))
+        self.assertIn("ip route flush table 100", joined)
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
+        self.assertIn("iw dev wlan0 disconnect", joined)
+        self.assertEqual(beacon._way_out_source, "")
+
+    def test_a_beacon_that_never_took_the_rung_rolls_nothing_back(self):
+        # The other direction, so the teardown cannot become "always run
+        # the rollback": a beacon that never associated has nothing to
+        # undo, and `iw`/`dhclient` on an interface it never touched is
+        # noise on the one channel an operator reads.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+
+        beacon.stop()
+
+        self.assertEqual([" ".join(argv) for argv in ran], [])
+
+    def test_the_rungs_own_dhclient_does_not_share_a_pid_file(self):
+        # The two clients used dhclient's default `/var/run/dhclient.pid`
+        # between them, and `dhclient -r` ends whatever that names: so
+        # rung 4's teardown released *this* rung's client and left its
+        # own, which leased the host's address back twenty seconds after
+        # the teardown whose line says the bridge is transparent again.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        beacon._exec_egress("radio")
+
+        asked = [" ".join(argv) for argv in ran
+                 if argv and argv[0] == "dhclient"]
+        self.assertTrue(asked, "the rung never ran a client")
+        for command in asked:
+            with self.subTest(command=command):
+                self.assertIn("-pf " + self.pid_path, command)
 
     def test_a_failure_to_associate_rolls_back_and_says_which_ssid(self):
         beacon = self.beacon(tap=self.open_ssid())
@@ -727,7 +1567,12 @@ class TestTheRadioVerb(RadioCase):
         beacon = self.beacon(tap=self.open_ssid(),
                              borrow={"credentials": [A_CREDENTIAL]})
         self.onboard(beacon)
-        ran = self.radio(beacon)
+        # A /22, so the rollback's prefix is observable: every other
+        # guess here would be /24.
+        ran = self.radio(beacon, lease=(
+            "lease {\n  fixed-address 192.168.9.42;\n"
+            "  option subnet-mask 255.255.252.0;\n"
+            "  option routers 192.168.9.1;\n}\n"))
         beacon._exec_egress("credential")
         proxies = dict(beacon._proxy_session.proxies)
         beacon._exec_egress("radio")
@@ -737,7 +1582,10 @@ class TestTheRadioVerb(RadioCase):
         answer = beacon._exec_egress("identity")
 
         self.assertNotIn("[error]", answer)
-        self.assertIn("rolled back", answer)
+        self.assertIn("was rolled back first", answer,
+                      "the answer -- and so the trail's own record of the "
+                      "one irreversible rung -- does not say the radio rung "
+                      "went first: %r" % (answer,))
         self.assertEqual(beacon._way_out_source, "",
                          "the identity was taken with every socket still "
                          "pinned to the radio's lease")
@@ -746,13 +1594,51 @@ class TestTheRadioVerb(RadioCase):
         self.assertEqual(beacon._proxy_session.proxies, proxies)
         joined = [" ".join(command) for command in ran]
         self.assertIn("ip route flush table 100", joined)
-        self.assertIn("ip rule del from 192.168.9.42 table 100", joined)
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined)
+        # The lease's own prefix, not the /24 every other guess makes:
+        # `ip addr del <address>/24` fails on a /22 guest network and
+        # leaves the address on the interface.
+        self.assertIn("ip addr del 192.168.9.42/22 dev wlan0", joined)
 
     def test_rung_four_with_no_radio_says_nothing_about_a_rollback(self):
         beacon = self.beacon(tap=self.open_ssid())
         answer = beacon._exec_egress("identity")
         self.assertNotIn("[error]", answer)
         self.assertNotIn("rolled back", answer)
+
+    def test_rung_four_does_not_claim_a_rollback_the_radio_refused(self):
+        # The radio can go between rung 3 and rung 4 -- `_radio_iface`
+        # reads sysfs, and an adapter that reset or a driver that
+        # crashed leaves nothing to roll back. The rollback refuses, with
+        # the bind dropped and a warning that says what may be left
+        # behind; rung 4 appended "The radio rung was rolled back first"
+        # on the strength of having *called* it. That sentence is the
+        # verb's answer, and the verb's answer is the trail's `outcome`
+        # verbatim -- so the one durable record of the one irreversible
+        # rung carried a step nobody took.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        beacon._exec_egress("radio")
+        self.assertEqual(beacon._way_out_source, "192.168.9.42")
+        del ran[:]
+
+        with mock.patch.object(beacon, "_radio_iface",
+                               lambda: (None, "no wireless interface")):
+            answer = beacon._exec_egress("identity")
+
+        self.assertNotIn("[error]", answer,
+                         "the radio being gone does not refuse rung 4: the "
+                         "tapped port is where this rung acts")
+        self.assertNotIn("was rolled back first", answer)
+        self.assertIn("could not be rolled back", answer)
+        self.assertIn("may be left on the radio", answer)
+        # The half that does happen, and is why the rung may go on: the
+        # bind is this process's own and needs no device.
+        self.assertEqual(beacon._way_out_source, "")
+        self.assertIsNone(beacon._proxy_session.source_address)
+        # And no command went out at a device that is not there.
+        self.assertEqual([" ".join(argv) for argv in ran], [])
 
     def test_a_delivering_leg_drops_the_stashed_credential(self):
         # The bind survives a delivering leg on purpose, so the stash did
@@ -984,8 +1870,12 @@ class TestTheRadioVerb(RadioCase):
     def test_a_rollback_clears_a_rule_this_attempt_did_not_install(self):
         # A rollback that only undid its own steps left the *previous*
         # attempt's source rule and table-100 route behind -- a change the
-        # operator cannot see and cannot undo from the far side. The lease
-        # is how a later rollback knows which address to remove.
+        # operator cannot see and cannot undo from the far side. The
+        # **kernel's own rule table** is how a later rollback knows which
+        # addresses to remove: this rung's table is nobody else's, so a
+        # rule into it names an address this rung installed. The lease
+        # file was tried for that question twice and is wrong both ways
+        # -- it holds the newest block, and `dhclient` keeps only two.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
         ran = self.radio(beacon)
@@ -997,7 +1887,7 @@ class TestTheRadioVerb(RadioCase):
         beacon._exec_egress("radio")
         joined = [" ".join(argv) for argv in ran2]
         self.assertIn("ip route flush table 100", joined, joined)
-        self.assertIn("ip rule del from 192.168.9.42 table 100", joined,
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined,
                       joined)
 
     def test_the_lease_stays_in_the_private_directory(self):
@@ -1555,6 +2445,40 @@ class TestTheBindIsASocketFactAndNotAField(unittest.TestCase):
                           "https": "http://127.0.0.1:65291"})
         self.assertEqual(beacon._proxy_session.source_address,
                          ("192.168.9.42", 0))
+
+    def test_a_loopback_relay_proxy_survives_the_second_bind(self):
+        # `_egress_radio` ends in a bind on *every* success and its own
+        # docstring says a second attempt is the ordinary case -- so a
+        # loopback proxy kept by the first bind and dropped by the second
+        # meant the relay was reconnected for exactly one cycle, and the
+        # upstream hop two rounds of work went into binding carried
+        # nothing from the second cycle on.
+        import base64
+
+        from software.c2.beacon import Beacon, read_way_out_policy
+        beacon = Beacon({"c2": {
+            "beacon_interval_seconds": 300, "jitter_percent": 0,
+            "encryption_key": base64.b64encode(b"\x24" * 32).decode(),
+            "proxy": {"mode": "auto"}, "https": {"enabled": False},
+            "dns": {"enabled": False}, "smb": {"enabled": False},
+            "quic": {"enabled": False},
+            "way_out": read_way_out_policy(None),
+        }})
+        beacon._running = False
+        self.addCleanup(setattr, beacon, "_running", False)
+        relay = {"http": "http://127.0.0.1:65291",
+                 "https": "http://127.0.0.1:65291"}
+        beacon._proxy_session = beacon._bound_session()
+        beacon._proxy_session.proxies = dict(relay)
+
+        beacon._way_out_bind("192.168.9.42")
+        self.assertEqual(beacon._proxy_session.proxies, relay)
+        beacon._way_out_bind("192.168.9.42")
+
+        self.assertEqual(beacon._proxy_session.proxies, relay,
+                         "the second bind dropped the relay's own "
+                         "listener, so nothing goes through the relay")
+        self.assertFalse(beacon._proxy_session.trust_env)
 
     def test_a_proxy_on_the_hosts_network_is_still_stashed(self):
         import base64

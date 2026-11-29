@@ -105,6 +105,15 @@ class WayOutCase(unittest.TestCase):
         # own: half of this file is about what the reader refuses.
         if way_out is None:
             _scratch.assert_live(self, beacon)
+        # A host with a radio, for the reason `DeciderCase.a_beacon`
+        # gives: `radio` is the verb these tests reach for when they need
+        # a loud one, and `_egress_task` declines it on a host with no
+        # wireless -- so without this they would be measuring this
+        # machine's hardware.
+        patcher = mock.patch.object(beacon, "_radio_iface",
+                                    lambda: ("wlan0", ""))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return beacon
 
     def publish(self, state_dir=None, published=None, tap=None,
@@ -119,7 +128,13 @@ class WayOutCase(unittest.TestCase):
                          for name in beacon_mod._RESCUE_TRANSPORTS},
                 "flags": [],
             },
-            "tap": tap if tap is not None else {"flags": []},
+            # An open network in range by default, as a host with a
+            # radio has: `radio` is the verb these suites reach for when
+            # they need a loud one, and `_egress_task` declines it when
+            # the scout has seen nothing open -- so without this they
+            # would be measuring an empty SSID list.
+            "tap": tap if tap is not None else {
+                "flags": [], "ssids": [{"ssid": "GuestWifi", "open": True}]},
             "identity_pre_spent": identity_pre_spent,
             "recommendation": recommendation,
         }
@@ -503,17 +518,207 @@ class TestWhoDecides(WayOutCase):
                              recommendation=bad)
                 self.assertEqual(beacon._egress_decide(), "rediscover")
 
+    def test_an_argument_that_is_not_a_string_sets_the_advice_aside(self):
+        # The field is the other process's JSON and `_egress_task` calls
+        # `.strip()` on it, outside the `try` that `_egress_act` wraps
+        # `_exec_egress` in -- so a truthy non-string raised
+        # `AttributeError` out of `_beacon_loop`, a bare thread target
+        # with no guard of its own, and cost the implant its loop on the
+        # one cycle this feature exists for. Checked beside `verb`, which
+        # is where this document's fields are checked.
+        #
+        # **Set aside whole, for a verb that selects with its argument.**
+        # Dropping only the argument threw away the one fact that let the
+        # decline refuse for nothing, and turned a cycle that would have
+        # cost no budget into an attempt on a target nothing named -- here
+        # the first open SSID, because an object arrived instead of a
+        # name. A malformed `verb` falls back to the policy and so does
+        # this.
+        for bad in (5, True, ["GuestWifi"], {"ssid": "GuestWifi"}, 1.5):
+            with self.subTest(argument=bad):
+                beacon = self.beacon(policy=self.POLICY)
+                asked = []
+                beacon._exec_egress = \
+                    lambda task: asked.append(task) or "recorded"
+                beacon._stuck_cycles = 24 * 12
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": "radio",
+                                             "chose": "model",
+                                             "argument": bad})
+
+                self.assertTrue(beacon._egress_act())
+                self.assertEqual(asked, ["rediscover"],
+                                 "the loud rung ran on an argument nothing "
+                                 "could read")
+                self.assertTrue(
+                    any("not a string" in message and "set aside" in message
+                        for message in self.logged.warnings),
+                    "nothing said the recommendation was set aside: %r"
+                    % (self.logged.warnings,))
+
+    def test_a_verb_that_ignores_its_argument_still_runs(self):
+        # The other half of the same check, and why it is two halves:
+        # `_exec_egress` does not pass an argument to `rediscover` at all,
+        # so there is nothing for a malformed one to select wrongly and
+        # setting the advice aside would throw away a usable decision.
+        beacon = self.beacon(policy=self.POLICY)
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "rediscover", "chose": "model",
+                                     "argument": 5})
+
+        advice = beacon._way_out_recommendation(state)
+        self.assertEqual(advice["verb"], "rediscover")
+        self.assertIsNone(advice.get("argument"),
+                          "the unreadable argument was kept")
+        self.assertEqual(beacon._egress_task("rediscover",
+                                             advice.get("argument") or ""),
+                         "rediscover")
+        # And it is still the *model's* decision that runs, which is the
+        # thing a whole set-aside would have thrown away.
+        beacon._exec_egress = lambda task: "recorded"
+        beacon._stuck_cycles = 24 * 12
+        beacon._way_out_publish_state()
+        self.assertTrue(beacon._egress_act())
+        self.assertEqual(self.trail()[-1]["chose"], "model")
+
+    def test_a_loop_cycle_survives_an_argument_of_the_wrong_type(self):
+        # The stake, measured where it falls: `_beacon_loop` is the thread
+        # target and nothing above it catches anything, so this is about
+        # the access and not about one attempt. Both verb classes, because
+        # they take different branches now.
+        for verb in ("radio", "rediscover"):
+            with self.subTest(verb=verb):
+                beacon = self.beacon(policy=self.POLICY)
+                beacon._stuck_cycles = 24 * 12
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": verb, "chose": "model",
+                                             "argument": 5})
+                beacon._exec_egress = lambda task: "recorded"
+
+                try:
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("`_egress_act` raised %s: %s -- the beacon "
+                              "thread would have ended here"
+                              % (type(exc).__name__, exc))
+
+    def test_an_estimate_is_dropped_when_this_builds_model_is_off(self):
+        # The hole a review found in round seven's own fix.
+        # `_way_out_keeps_a_ladder` refuses a configuration where a loud
+        # rung is available at base points, and it widens its bar by the
+        # clamp span **only when this build's model is on** -- so with the
+        # model off it accepts coefficients and thresholds that an
+        # estimate would open the radio rung with at ten minutes dark.
+        # The two units read the same file at their own start times and
+        # nothing makes them agree (`Restart=always` against
+        # `Restart=on-failure`, and the page's management commands restart
+        # neither), so an operator who turns the model off and restarts
+        # the beacon leaves a live scout publishing estimates into a
+        # beacon whose configuration was accepted on the promise that
+        # none could arrive.
+        #
+        # The recommendation itself still stands -- a verb is advice the
+        # arithmetic prices -- and only the number is dropped.
+        beacon = self.beacon(policy=self.POLICY)
+        self.assertFalse(
+            (beacon._way_out.get("model") or {}).get("enabled"),
+            "this case needs a build whose model is off")
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+
+        advice = beacon._way_out_recommendation(state)
+        self.assertEqual(advice["verb"], "radio")
+        self.assertIsNone(advice.get("p_success"),
+                          "the estimate was honoured on a build whose model "
+                          "is off")
+        self.assertTrue(
+            any("estimate" in message and "model is off" in message
+                for message in self.logged.warnings),
+            "nothing said the estimate was dropped: %r"
+            % (self.logged.warnings,))
+
+    def test_an_estimate_no_float_can_hold_is_dropped(self):
+        # A JSON integer has no bound, and `float(10**400)` raises
+        # `OverflowError` -- which `_way_out_clamp` did not catch, on the
+        # path outside the `try` that `_egress_act` wraps `_exec_egress`
+        # in. `_beacon_loop` is a bare thread target, so the implant went
+        # dark with `_running` still true and every component reporting
+        # healthy: the same species as the argument that raised there two
+        # rounds ago, through the sibling field of the same document.
+        beacon = self.beacon(
+            way_out={"enabled": True, "state_dir": self.root,
+                     "model": {"enabled": True, "name": "qwen2.5:0.5b"}},
+            policy=self.POLICY)
+        beacon._stuck_cycles = 24 * 12
+        beacon._exec_egress = lambda task: "recorded"
+        for enormous in (10 ** 400, -10 ** 400):
+            with self.subTest(p_success=enormous):
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": "radio",
+                                             "chose": "model",
+                                             "p_success": enormous})
+                self.assertEqual(
+                    beacon._way_out_clamp(0.4, enormous), 0.4,
+                    "the estimate was not discarded in favour of the prior")
+                try:
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("`_egress_act` raised %s: %s -- the beacon "
+                              "thread would have ended here"
+                              % (type(exc).__name__, exc))
+
+    def test_an_estimate_is_honoured_when_the_model_is_on(self):
+        beacon = self.beacon(
+            way_out={"enabled": True, "state_dir": self.root,
+                     "model": {"enabled": True, "name": "qwen2.5:0.5b"}},
+            policy=self.POLICY)
+        self.assertTrue((beacon._way_out.get("model") or {}).get("enabled"),
+                        "the block was refused, so this measures nothing")
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+
+        self.assertEqual(
+            beacon._way_out_recommendation(state).get("p_success"), 0.99)
+
+    def test_the_document_the_scout_wrote_is_not_rewritten(self):
+        # The estimate is dropped from this beacon's *copy*: the document
+        # is the scout's file and the trail's record of what was proposed
+        # has to keep saying what was proposed.
+        beacon = self.beacon(policy=self.POLICY)
+        state = beacon._egress_state()
+        self.publish(evidence=state,
+                     recommendation={"verb": "radio", "chose": "model",
+                                     "p_success": 0.99})
+        beacon._way_out_recommendation(state)
+
+        document = handoff.read_document(self.root)
+        self.assertEqual(document["recommendation"]["p_success"], 0.99)
+
     def test_a_recommendations_argument_reaches_the_verb(self):
         # The design's central justification for a model on the device is
         # that "once the moves take arguments -- which proxy, which
         # credential, which identity, which SSID -- the policy becomes a
         # table nobody maintains". A review found the argument collected,
         # carried and then dropped: every verb ran bare.
+        #
+        # The SSID is one the published tap carries as **open**, because
+        # the decline reads the argument now: a recommendation naming an
+        # SSID the scout saw closed is a refusal this beacon can read off
+        # the document it is holding, and it declines rather than spending
+        # an attempt. These two tests named one the tap did not carry and
+        # passed only because nothing looked.
         beacon = self.beacon(policy=self.POLICY)
         asked = []
         beacon._exec_egress = lambda task: asked.append(task) or "recorded"
         beacon._stuck_cycles = 24 * 12
         self.publish(evidence=beacon._egress_state(),
+                     tap={"flags": [],
+                          "ssids": [{"ssid": "Visitors", "open": True}]},
                      recommendation={"verb": "radio", "chose": "model",
                                      "argument": "Visitors"})
 
@@ -526,6 +731,8 @@ class TestWhoDecides(WayOutCase):
         beacon._stuck_cycles = 24 * 12
         beacon._way_out_publish_state()
         self.publish(evidence=beacon._egress_state(),
+                     tap={"flags": [],
+                          "ssids": [{"ssid": "Visitors", "open": True}]},
                      recommendation={"verb": "radio", "chose": "model",
                                      "argument": "Visitors"})
         beacon._egress_act()
@@ -613,11 +820,18 @@ class TestTheTwoDeadFlagsAreAliveNow(WayOutCase):
              "dns_answered": dns_rescue.FLAG_DNS_ANSWERED})
 
     def test_a_rule_naming_a_tap_flag_on_a_build_with_no_scout_is_named(self):
-        # Not refused: it is the same situation as a `gsocket` rule on a
-        # build with no carrier binary, and the reader cannot see
-        # `c2.way_out` anyway. Said out loud by the beacon that *can* see
-        # both, while the operator still has a connection to read it over.
+        # Not refused: a rule that can never *match* costs nothing,
+        # because it never matches -- which is the difference from a rule
+        # whose verb the build guarantees will refuse, and that one *is*
+        # dropped. The reader cannot see `c2.way_out` anyway, so the
+        # beacon that can see both says it out loud while the operator
+        # still has a connection to read it over. The carrier is on here
+        # so the rule survives for its own sake rather than being
+        # dropped for its verb.
         beacon = self.beacon(
+            gsocket={"enabled": True,
+                     "secret_file": os.path.join(self.root, "secret"),
+                     "binary_path": os.path.join(self.root, "gs-netcat")},
             way_out={"enabled": False, "state_dir": self.root},
             policy={"enabled": True, "budget": 1,
                     "rules": [{"when": {"flags": ["dot1x_seen"]},
@@ -629,6 +843,317 @@ class TestTheTwoDeadFlagsAreAliveNow(WayOutCase):
         # And the rule is still there, with its number, because a dropped
         # rule would renumber the ones below it.
         self.assertEqual([number for number, _ in beacon._egress_rules], [1])
+
+
+# ── a document of the wrong shape ──
+
+
+class TestATapOfTheWrongShapeDoesNotCostTheLoop(WayOutCase):
+    """The scout's `tap` is a different process's JSON, so it is checked.
+
+    Both owners of that field guard its shape, and the stake is not a
+    wrong answer: `_beacon_loop` is a bare thread target with no guard of
+    its own, and `_egress_task` -- which asks `_radio_seen_ssids` through
+    `_egress_nothing_to_work_on` -- is reached from outside the `try`
+    that `_egress_act` wraps `_exec_egress` in. A `TypeError` there would
+    cost the implant its beacon loop, which is the access this whole
+    design exists to recover.
+    """
+
+    SHAPES = {
+        "a tap that is a list": [],
+        "a tap that is a string": "ssids",
+        "ssids that is a number": {"ssids": 5},
+        "ssids that is a mapping": {"ssids": {"CorpGuest": True}},
+        "an ssid entry that is a string": {"ssids": ["CorpGuest"]},
+        "flags that is a number": {"flags": 7, "ssids": []},
+    }
+
+    def test_no_shape_raises_out_of_the_radio_rungs_reader(self):
+        beacon = self.beacon()
+        for label, tap in self.SHAPES.items():
+            with self.subTest(shape=label):
+                self.publish(tap=tap)
+                document = beacon._way_out_document()
+                self.assertEqual(beacon._radio_seen_ssids(document), [])
+                self.assertEqual(beacon._radio_open_ssids(document), [])
+
+    def test_no_shape_raises_out_of_the_path_outside_the_guard(self):
+        # `_egress_task` and not `_exec_egress`: the first is called
+        # before the `try`, so this is the one that would have taken the
+        # loop down with it.
+        beacon = self.beacon()
+        for label, tap in self.SHAPES.items():
+            with self.subTest(shape=label):
+                self.publish(tap=tap)
+                self.assertIsNone(beacon._egress_task("radio"),
+                                  "the rung ran on a document it could not "
+                                  "read")
+
+    def test_no_shape_raises_out_of_the_other_owner_of_the_field(self):
+        for label, tap in self.SHAPES.items():
+            with self.subTest(shape=label):
+                beacon = self.beacon()
+                self.publish(tap=tap)
+                beacon._way_out_absorb_flags()
+                self.assertEqual(beacon._rescue_flags, 0)
+
+    # The borrow file is the same argument, and a review found the one
+    # unshaped read left on this path: `_borrowable_credentials` trusted
+    # `credentials` to be a list where `_replayable_portal` beside it
+    # checks its own field.
+    BORROWS = (
+        {"credentials": 17, "portal": None},
+        {"credentials": "corp\\alice", "portal": None},
+        {"credentials": {"user": "corp\\alice"}, "portal": None},
+        {"credentials": [17, None, "x"], "portal": None},
+        {"credentials": None, "portal": 17},
+        {"credentials": [], "portal": "http://portal.lan/"},
+    )
+
+    def test_no_borrow_shape_raises_out_of_the_path_outside_the_guard(self):
+        beacon = self.beacon()
+        self.publish()
+        for borrow in self.BORROWS:
+            with self.subTest(borrow=borrow):
+                handoff.write_borrow(self.root, borrow)
+                for verb in ("credential", "portal"):
+                    self.assertIsNone(beacon._egress_task(verb),
+                                      "a rung ran on a borrow file it could "
+                                      "not read")
+                self.assertEqual(beacon._borrowable_credentials(borrow), [])
+                self.assertIsNone(beacon._replayable_portal(borrow))
+
+
+class TestATimestampNoFloatCanHold(WayOutCase):
+    """Three fields of three files are compared against the clock.
+
+    Each was checked by *type* and then converted by *value*, and a JSON
+    number has no bound: `float(10 ** 400)` raises `OverflowError` on a
+    path outside the `try` `_egress_act` wraps `_exec_egress` in, and
+    `_beacon_loop` calls `_way_out_absorb_flags` bare under a comment
+    saying neither can raise. `NaN` is worse than a raise -- every
+    comparison against it is False, so a stale document is fresh for
+    ever and a previous outage's captured password stays borrowable,
+    which are the two rules this handoff's freshness checks exist to
+    keep.
+    """
+
+    POISON = (10 ** 400, -10 ** 400, float("nan"), float("inf"),
+              float("-inf"))
+
+    def test_the_reader_refuses_every_one_of_them(self):
+        beacon = self.beacon()
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(beacon._way_out_stamp(value))
+        for value in (0, 1, 1.5, -1, time.time()):
+            with self.subTest(value=value):
+                self.assertEqual(beacon._way_out_stamp(value), float(value))
+        for value in (True, False, None, "1", [], {}):
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(beacon._way_out_stamp(value))
+
+    def test_a_document_stamped_with_one_is_not_fresh(self):
+        beacon = self.beacon(policy={"enabled": True, "budget": 3,
+                                     "rules": [{"when": {"https":
+                                                         ["not_attempted"]},
+                                                "try": "rediscover"}]})
+        beacon._stuck_cycles = 24 * 12
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                self.publish(published=value)
+                self.assertIsNone(beacon._way_out_document(),
+                                  "a document stamped %r was read" % (value,))
+                # And nothing raises on the two paths the loop calls bare.
+                try:
+                    beacon._way_out_absorb_flags()
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("%r out of the loop's own calls: %s"
+                              % (type(exc).__name__, exc))
+
+    def test_a_borrow_file_stamped_with_one_is_not_borrowable(self):
+        beacon = self.beacon()
+        self.publish()
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                handoff.write_borrow(self.root, {
+                    "credentials": [{"kind": "proxy-basic",
+                                     "user": "corp\\alice",
+                                     "secret": "s3cret",
+                                     "where": "10.0.0.1:3128"}],
+                    "portal": None})
+                borrow = handoff.read_borrow(self.root)
+                borrow["written"] = value
+                import json
+                with open(handoff.borrow_path(self.root), "w") as handle:
+                    json.dump(borrow, handle)
+                beacon._way_out_write(beacon_mod._WAY_OUT_STATE_NAME, {
+                    "version": beacon_mod._WAY_OUT_STATE_VERSION,
+                    "opened": time.time(), "touched": time.time(),
+                    "stuck_cycles": 288, "spent": 0, "budget": 3,
+                    "evidence": beacon._egress_state()})
+                try:
+                    borrowed, refusal = beacon._egress_borrow("anything")
+                except Exception as exc:
+                    self.fail("%r out of `_egress_borrow`: %s"
+                              % (type(exc).__name__, exc))
+                # A stamp that is not a time is not evidence that the
+                # capture is this window's, so the file is read -- and
+                # the thing that must not happen is a *raise*, or a
+                # comparison that silently says "fresh".
+                self.assertNotIn("%.0f" % 0, refusal or "x",
+                                 "the refusal was built from a stamp that "
+                                 "is not a number")
+
+    def test_the_scouts_copy_answers_the_same(self):
+        from software.scout import scout as scout_mod
+
+        for value in self.POISON + (0, 1, 1.5, -1, True, None, "1", [], {}):
+            with self.subTest(value=repr(value)):
+                self.assertEqual(scout_mod._stamp(value),
+                                 self.beacon()._way_out_stamp(value))
+
+
+class TestTheLeaseReaderIsOneReading(WayOutCase):
+    """`nac_bypass._lease_fields` is a copy of `beacon._radio_lease`.
+
+    A copy because neither file may import the other: `beacon.py` is
+    served as source to drop-box builds and imports nothing from the
+    repository at module level -- its two repository imports are lazy
+    ones inside drop-box capability probes, which is the exception that
+    predates this feature -- and pulling the whole beacon into
+    `nac_bypass` for fifteen lines is worse. So the two are held
+    together here, the way this project holds its other copies -- the
+    risk table against `safety.py`, the flag names against
+    `dns_rescue.py`.
+    """
+
+    # A renewal the server answered with no option 1, one it answered
+    # with no router, and a file whose last block is a torn write. The
+    # three shapes that tell a reader of **one** lease from a reader of
+    # the newest of each field: named, because the test below pins each
+    # answer as well as the agreement between the two readers.
+    MASKLESS_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.5.77;\n"
+        "  option routers 10.0.5.1;\n}\n")
+    ROUTERLESS_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.5.77;\n"
+        "  option subnet-mask 255.255.255.0;\n}\n")
+    TORN_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease {\n  interface \"wlan0\";\n")
+    # And a block whose brace is on the next line, which is a `lease`
+    # line too. dhclient does not write this shape; the reader tolerates
+    # it because the file lives in the state directory this project
+    # hardens against a local attacker who got there first, and the
+    # conservative direction for *that* reader is to treat more lines as
+    # block boundaries, not fewer -- a boundary it misses is how two
+    # leases become one reading.
+    BARE_BLOCK_RENEWAL = (
+        "lease {\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.1;\n}\n"
+        "lease\n{\n  fixed-address 10.0.5.77;\n"
+        "  option routers 10.0.5.1;\n}\n")
+
+    LEASES = (
+        "lease {\n  interface \"br0\";\n  fixed-address 10.0.0.9;\n"
+        "  option subnet-mask 255.255.255.0;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        # A second lease appended, which is what dhclient does: the last
+        # one wins.
+        "lease {\n  fixed-address 10.0.0.9;\n  option routers 10.0.0.1;\n}\n"
+        "lease {\n  fixed-address 10.0.0.77;\n"
+        "  option subnet-mask 255.255.0.0;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        # The shapes each reader refuses.
+        "lease {\n  fixed-address not-an-address;\n"
+        "  option routers 10.0.0.254;\n}\n",
+        "lease {\n  fixed-address 10.0.0.9;\n}\n",
+        "lease {\n  option routers 10.0.0.254;\n}\n",
+        "",
+        "{ not a lease at all",
+        MASKLESS_RENEWAL,
+        ROUTERLESS_RENEWAL,
+        TORN_RENEWAL,
+        BARE_BLOCK_RENEWAL,
+    )
+
+    def test_both_readers_answer_the_same_for_every_shape(self):
+        from software import nac_bypass
+
+        for text in self.LEASES:
+            with self.subTest(lease=text[:40]):
+                path = os.path.join(self.root, "lease")
+                with open(path, "w") as handle:
+                    handle.write(text)
+                self.assertEqual(nac_bypass._lease_fields(path),
+                                 beacon_mod._radio_lease(path))
+
+    def test_the_fields_come_from_one_lease_block(self):
+        # dhclient **appends**, so a renewed file holds several blocks --
+        # and the newest `fixed-address` paired with the newest
+        # `option subnet-mask` found *anywhere* in the file is an address
+        # with the mask of a network it was never on. One server that
+        # offers no option 1 is enough: `ip addr replace 10.0.5.77/16` on
+        # a /24 network claims 65534 addresses that are not there. The
+        # same pairing hands the rung a **gateway** out of the previous
+        # network, and a torn last block hands it an address this attempt
+        # does not hold -- with the lease of the one it does already
+        # released. The agreement test above cannot see any of it: both
+        # readers are the same copy, so both are wrong together.
+        from software import nac_bypass
+
+        for text, expected, why in (
+                (self.MASKLESS_RENEWAL, ("10.0.5.77", 24, "10.0.5.1"),
+                 "the mask of the lease before it"),
+                (self.ROUTERLESS_RENEWAL, ("10.0.5.77", 24, ""),
+                 "the gateway of the lease before it"),
+                (self.TORN_RENEWAL, ("", 24, ""),
+                 "the address of the lease before it"),
+                (self.BARE_BLOCK_RENEWAL, ("10.0.5.77", 24, "10.0.5.1"),
+                 "the mask of the lease before it, because a `lease` line "
+                 "with its brace on the next line was not read as a block")):
+            for reader in (beacon_mod._radio_lease,
+                           nac_bypass._lease_fields):
+                with self.subTest(reader=reader.__name__, lease=text[:40]):
+                    path = os.path.join(self.root, "lease")
+                    with open(path, "w") as handle:
+                        handle.write(text)
+                    self.assertEqual(reader(path), expected,
+                                     "this lease was read with %s" % why)
+
+    def test_both_address_checks_answer_the_same(self):
+        # The half of the reading that is not the file: `str.isdigit`
+        # answers True for Unicode digits, so a fullwidth "１２７" would
+        # otherwise reach `ip addr replace` as something nobody typed.
+        from software import nac_bypass
+
+        for value in ("10.0.0.1", "0.0.0.0", "255.255.255.255",
+                      "256.1.1.1", "1.2.3", "1.2.3.4.5", "", "   ",
+                      "a.b.c.d", "１２７.0.0.1", "01.1.1.1",
+                      "1.1.1.1 ", "-1.1.1.1", "1.1.1.1/24"):
+            with self.subTest(value=value):
+                self.assertEqual(nac_bypass._is_ipv4(value),
+                                 beacon_mod._is_ipv4(value))
+
+    def test_a_missing_file_answers_the_same(self):
+        from software import nac_bypass
+
+        path = os.path.join(self.root, "nothing-here")
+        self.assertEqual(nac_bypass._lease_fields(path),
+                         beacon_mod._radio_lease(path))
+        self.assertEqual(nac_bypass._lease_fields(path), ("", 24, ""))
 
 
 # ── one vocabulary, two files ──
@@ -918,6 +1443,98 @@ class TestTheWayOutBlock(WayOutCase):
                         "rung %d is one model estimate from being "
                         "available with no time dark under %r"
                         % (rung, extra))
+
+    def test_a_threshold_that_is_not_a_number_the_gate_can_compare_is_refused(
+            self):
+        # `yaml` resolves `.nan` and `.inf`, and this is the one
+        # operator-written float that reaches the arithmetic. `NaN`
+        # makes every comparison False, so the decider declines every
+        # cycle for ever -- which is what the reachability rule exists
+        # to refuse, and invisible to it, because its own test is a
+        # comparison. `inf` reached `_way_out_least_points`, where
+        # `int(math.floor(inf))` raises `OverflowError`: out of a reader
+        # that three processes call under docstrings saying it never
+        # raises, one of them `main.py`'s one-second poller. The three
+        # siblings of this value -- `_clamp_interval`, `_way_out_clamp`,
+        # `_way_out_stamp` -- each guard non-finite numbers; this one did
+        # not.
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(threshold=repr(value)):
+                self.logged.records = []
+                message = self.refused(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state",
+                     "ev_threshold": value})
+                self.assertIn("ev_threshold", message)
+                self.assertIn("decline every cycle", message)
+
+    def test_a_reading_that_raises_anything_at_all_still_reads_as_off(self):
+        # The promise that is the whole reason this function exists: a
+        # refusal must not cost the access it is protecting. It caught
+        # `ValueError` only, and `ev_threshold: .inf` found an
+        # `OverflowError` in a rule's own suggestion arithmetic.
+        import software.c2.beacon as module
+
+        for error in (OverflowError("a rule's own sum"),
+                      RuntimeError("something nobody predicted"),
+                      KeyError("a row that is not there")):
+            with self.subTest(error=type(error).__name__):
+                self.logged.records = []
+                with mock.patch.object(module, "_way_out_policy",
+                                       side_effect=error):
+                    policy = beacon_mod.read_way_out_policy(
+                        {"enabled": True, "state_dir": "/opt/raccoon/state"})
+                self.assertFalse(policy["enabled"])
+                self.assertIn(type(error).__name__, self.logged.warnings[-1])
+
+    def test_a_configuration_no_rung_can_ever_cross_is_refused(self):
+        # The mirror of the rule above, which was missing: that one asks
+        # whether a loud rung starts available and nothing asked whether
+        # anything can be reached at all. `points_max` caps the curve,
+        # and its floor -- 21, the lowest this reader takes -- was
+        # computed against the rows' own `points` (20) instead of against
+        # the quietest rung's crossing, which is 23.1 with the shipped
+        # coefficient and threshold. With `c2.way_out` on, every verb of
+        # the decider is priced, so `points_max: 21` silently switched
+        # the whole decider off for the life of the deployment --
+        # including the verbs that worked before this feature existed.
+        for extra in ({"points_max": 21}, {"points_max": 23},
+                      {"risk_coefficient": 100000},
+                      {"ev_threshold": 1000000}):
+            with self.subTest(**extra):
+                self.logged.records = []
+                message = self.refused(dict(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state"},
+                    **extra))
+                self.assertIn("never let rung 2", message)
+                self.assertIn("would decline every cycle", message)
+        # And the number it suggests is one the reader takes, with the
+        # quietest rung then crossing somewhere.
+        self.assertEqual(beacon_mod._way_out_least_points(33.0, 0.0), 24)
+        taken = beacon_mod.read_way_out_policy(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "points_max": 24})
+        self.assertTrue(taken["enabled"],
+                        "the reader refuses the number its own refusal told "
+                        "the operator to write")
+        quiet = beacon_mod._WAY_OUT_ROWS["way_out_borrow"]
+        self.assertGreater(24 * quiet[1] - 33 * quiet[2],
+                           taken["ev_threshold"])
+
+    def test_a_ladder_whose_loud_rungs_stay_shut_is_an_operators_choice(self):
+        # The other side of the same rule, and the reason it checks the
+        # *quietest* rung and not all three: a configuration under which
+        # the radio and the identity are never reachable is one an
+        # operator may mean, and refusing it would turn a cautious choice
+        # into a feature switched on and silently off.
+        policy = beacon_mod.read_way_out_policy(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "points_max": 42})
+        self.assertTrue(policy["enabled"])
+        loud = beacon_mod._WAY_OUT_ROWS["way_out_identity"]
+        self.assertLessEqual(42 * loud[1] - 33 * loud[2],
+                             policy["ev_threshold"],
+                             "this test no longer exercises a configuration "
+                             "where a loud rung is out of reach")
 
     def test_the_refusal_is_built_without_counting_to_it(self):
         # `_way_out_least_coefficient` counted up by one over a quantity

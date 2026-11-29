@@ -1572,6 +1572,40 @@ class TestTheEgressDeciderIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "may never do has to be read before a policy is written"
                     % phrase)
 
+    # ── a rule this build can never run ──
+
+    def test_the_page_says_such_a_rule_is_dropped_when_the_policy_is_read(
+            self):
+        flat = " ".join(self.guide.split()).lower()
+        for phrase, what in (
+                ("can never run is dropped the same way",
+                 "that a rule naming a verb this build cannot run is "
+                 "dropped when the policy is read"),
+                ("`gsocket` on one whose `c2.fallback.gsocket` is off",
+                 "the setting that drops a gsocket rule"),
+                ("spent all three attempts of every stuck window",
+                 "what carrying such a rule cost before it was dropped"),
+                ("suppressed the carrier latch",
+                 "the second half of the cost")):
+            with self.subTest(phrase=phrase):
+                self.present(flat, phrase, what, "docs/EGRESS_DECIDER.md")
+
+    def test_the_shipped_policy_names_a_verb_the_shipped_build_has_not(self):
+        # The paragraph above is about *this* build and not a
+        # hypothetical one: the third shipped rule names `gsocket` and the
+        # shipped carrier is off. If a later change switches the carrier
+        # on or drops that rule, this fails and the page is corrected
+        # with it instead of going quietly stale.
+        verbs = [rule.get("try") for rule
+                 in self.config["c2"]["egress_decider"]["rules"]]
+        self.assertIn("gsocket", verbs,
+                      "the shipped policy no longer names `gsocket`: %r"
+                      % (verbs,))
+        self.assertFalse(
+            self.config["c2"]["fallback"]["gsocket"].get("enabled"),
+            "the shipped build now carries a carrier, so the page's "
+            "sentence about the shipped pair is no longer true")
+
     # ── the one-cycle cost ──
 
     def test_the_guide_states_the_one_cycle_cost(self):
@@ -3363,6 +3397,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         # from its side either.
         import base64
 
+        from software import nac_bypass
+        from software.c2 import beacon as beacon_mod
         from software.c2.beacon import Beacon, read_way_out_policy
         from software.scout import handoff
         from software.tests import way_out_scratch as _scratch
@@ -3421,6 +3457,21 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.assertIn("scout", rows[handoff.DOCUMENT_NAME])
         self.assertIn("scout", rows[handoff.BORROW_NAME])
         self.assertIn("dhclient", rows["way_out_radio.lease"])
+        # And the pid file is **not** in that table, because it is not in
+        # that directory: `dhclient -r` signals whatever pid its file
+        # names, and the state directory survives a reboot. The page says
+        # so among the things this leaves outside the directory, and the
+        # constant is held against what the page says -- a path in a
+        # comment is a path nobody checks.
+        self.assertNotIn("way_out_radio.pid", rows)
+        self.assertEqual(beacon_mod._WAY_OUT_RADIO_PID,
+                         "/run/raccoon-radio.pid")
+        self.assertIn("/run/raccoon-radio.pid", self.guide)
+        self.assertEqual(nac_bypass._NAC_DHCP_PID, "/run/raccoon-nac.pid")
+        self.assertIn("/run/raccoon-nac.pid", self.guide)
+        self.assertEqual(nac_bypass._NAC_DHCP_LEASE,
+                         "/run/raccoon-nac.leases")
+        self.assertIn("/run/raccoon-nac.leases", self.guide)
 
     def test_the_measurement_summary_matches_the_design_it_summarises(self):
         # Every number in the summary is a rounding of one in the design's
@@ -3506,6 +3557,99 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("a louder rung is refused until",
                    "every quieter rung has crossed",
                    "the mechanism that enforces the order")
+        self.claim("on a floor with no open ssid",
+                   "rung 4 still crosses at hour 7",
+                   "that a quieter rung with nothing to work on does not "
+                   "hold the ladder shut")
+        self.claim("`beacon.log` and not `raccoon.log`",
+                   "skips its embedded beacon",
+                   "why the attempts are in the standalone beacon's own log")
+        self.claim("and neither does a move this host has nothing for",
+                   "declined before the attempt",
+                   "that a guaranteed refusal is declined and not made")
+        self.claim("the argument is part of what is checked",
+                   "declines instead of spending an attempt",
+                   "that a decision's argument is checked before the budget "
+                   "is spent")
+        self.claim("an estimate in a document is dropped and the "
+                   "recommendation is kept",
+                   "only when this build's model is on",
+                   "which build decides whether an estimate may be honoured")
+        self.claim("is stopped, not left running",
+                   "reaches the rewrite rules afterwards",
+                   "why the deadline tears the sequence down")
+        self.claim("tears down only",
+                   "a sequence that refused already put itself back",
+                   "that the deadline undoes only what is installed now")
+        self.claim("a refusal is read everywhere it can still be free",
+                   "before the bridge takes the host's address",
+                   "where the sequence reads a refusal")
+        self.claim("the teardown gives back the address as well as the mac",
+                   "taking the identity is two moves",
+                   "that the teardown undoes both halves")
+        self.claim("one direction is answered", "libpcap for `inbound`",
+                   "how this implant's own traffic is kept out of the "
+                   "host's evidence")
+        self.claim("the `permanent` entries are not devices",
+                   "a port's own address is in that table",
+                   "why a port's own entries are not read as the host's")
+        self.claim("it detects that state the only way a kernel can "
+                   "answer it",
+                   "an address neither of its ports owns",
+                   "how the scout detects a taken identity")
+        self.claim("the previous attempt's dhcp client is released before "
+                   "a new one starts",
+                   "overwrites a pid file",
+                   "why a repeat of rung 3 does not orphan a client")
+        self.claim("the interface is left down only if this rung brought "
+                   "it up",
+                   "answers a scan with nothing",
+                   "why a rollback does not down an interface it found up")
+        self.claim("and the beacon rolls this rung back when it stops",
+                   "does not outlive the process",
+                   "why stopping the beacon rolls the radio rung back")
+        self.claim("and it puts back what the bridge going down took",
+                   "every route whose device is the bridge",
+                   "that the teardown restores what the bounce destroyed")
+        self.claim("raises `keep_addr_on_down` for its own length",
+                   "drops its global ipv6 addresses",
+                   "why the bridge's IPv6 addresses survive")
+        self.claim("a route the teardown cannot put back is named in the "
+                   "log",
+                   "does not survive the bounce either",
+                   "which route the teardown cannot restore, and why")
+        self.claim("every table and both families, unfiltered by device",
+                   "a policy table through the bridge is deleted",
+                   "how wide the route reading is")
+        self.claim("every row the capture feeds is an ipv4 reading",
+                   "a true statement about what was read",
+                   "that the tap's evidence is IPv4 only")
+        self.claim("what `dot1x_seen` can see, and when",
+                   "group_fwd_mask",
+                   "which EAPOL frames reach the scout on a default build")
+        self.claim("which addresses are this rung's is asked of the kernel",
+                   "pref 29999",
+                   "how a radio rollback knows which addresses to remove")
+        self.claim("table 100 alone was not enough",
+                   "nothing reserves 100",
+                   "why the table number alone does not prove ownership")
+        self.claim("`/etc/resolv.conf` is not on that list",
+                   "-sf /bin/true",
+                   "why the DHCP client's script never runs")
+        self.claim("they shared dhclient's defaults",
+                   "a release ends whatever the pid file names",
+                   "why each client has its own pid file")
+        self.claim("and what it leaves outside that directory",
+                   "a reader pulling a device needs",
+                   "that the page lists the residue outside the state "
+                   "directory")
+        self.denies("so the teardown deletes exactly what it added",
+                    "flush the bridge, which",
+                    "that the teardown does not flush")
+        self.claim("a request that could not be written is reported as the "
+                   "failure it is",
+                   "will never see the request",
+                   "what an unwritable rung-4 request answers with")
         self.claim("does **not** narrow", "who may send that mac",
                    "the limit of the sender anchor")
         self.claim("every http session the beacon builds",
@@ -3595,8 +3739,15 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 ("three things are **not** bound", "gsocket carrier",
                  "that the carrier does not take the radio's bind"),
                 ("not** a time box on the association",
-                 "rollback is the one thing that disassociates",
-                 "what ends the radio association")):
+                 "rolled back",
+                 "what ends the radio association"),
+                ("there are two of them", "rung 4 taking the host's identity",
+                 "the second thing that disassociates"),
+                ("every http session the beacon builds",
+                 "smb and quic legs' own sockets",
+                 "that the raw-socket legs take the bind too"),
+                ("a leg that cannot bind the lease", "fails as that leg",
+                 "what a lost lease looks like")):
             with self.subTest(anchor=anchor):
                 self.claim(anchor, says, what)
 

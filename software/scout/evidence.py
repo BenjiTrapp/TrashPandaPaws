@@ -55,11 +55,31 @@ logger = logging.getLogger("raccoon.scout.evidence")
 #
 # Ports and not a payload match, because a BPF filter runs in the kernel
 # and anything narrower would have to run here.
-BPF_FILTER = ("ether proto 0x888e or udp port 53 or tcp port 80 "
-              "or tcp port 8080 or tcp port 3128 or tcp port 443")
+#
+# **IPv4 only, and said here because the reader is.** `Evidence.observe`
+# returns on the first line of a frame with no `IP` layer -- scapy's
+# IPv4 one -- so every row above except `dot1x_seen` is an IPv4 reading.
+# A bare `udp port 53` admits IPv6 as well (`0x86dd` is in the compiled
+# program -- measured with `tcpdump -d`), so the device paid for frames
+# this file then dropped: a second promiscuous reader's whole budget,
+# spent on evidence that could not be collected. The limit is on the
+# page beside the evidence table; `ip and` is what stops the cost.
+BPF_FILTER = ("ether proto 0x888e or (ip and (udp port 53 or tcp port 80 "
+              "or tcp port 8080 or tcp port 3128 or tcp port 443))")
 
 # EAPOL. The same ether type `nac_bypass.enable_eapol_forwarding` lets
 # across the bridge so the downstream device stays authenticated.
+#
+# **What reaches this reader is not every EAPOL frame on the port.** A
+# Linux bridge consumes the PAE group address `01:80:c2:00:00:03` and
+# does not pass it to the `br0` netdev unless the bridge's
+# `group_fwd_mask` has bit 3 set -- measured, with this exact filter:
+# none at `0x0`, all of them at `0x8`. `nac_bypass` sets it and ships
+# disabled, and `sniffer/bridge_tap.py` does not set it at all, so on a
+# default build `dot1x_seen` comes from the **unicast** EAPOL an
+# authenticator sends the host -- which is most of a re-authentication --
+# and not from the supplicant's own EAPOL-Start. The page says so beside
+# the evidence table; the flag unset is a statement about what was read.
 _EAPOL_TYPE = 0x888E
 
 # The flag names, in the rescue record's own bit order -- FLAG_DOT1X_SEEN
@@ -458,9 +478,16 @@ class Evidence(object):
         the comment on `host_macs` for the limit, which is stated in
         `docs/WAY_OUT.md` too.
 
-        The implant's own frames are never the host's, whichever way the
-        question is answered: the scout sniffs `br0`, which carries the
-        beacon's own traffic.
+        **The implant's own frames are kept out by the capture, not by
+        this.** `Scout.capture_slice` filters on `inbound`, because after
+        rung 4 the bridge wears the host's address and this implant's own
+        frames carry it too -- so no reading of a source address can tell
+        them apart, and an earlier version of this comment claimed the
+        opposite of what a real bridge does. The `own_mac` check below is
+        the second line against a frame that filter *admits*: a forger
+        copying the host's address, and a libpcap that refused the
+        keyword -- which costs the whole capture, so the scout notices
+        and drops back to the bare filter.
 
         **Asked of requests only.** A response comes from the other side
         of the conversation by definition, and it can only settle

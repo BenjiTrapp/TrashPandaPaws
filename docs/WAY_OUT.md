@@ -50,6 +50,19 @@ while the beacon is stuck. Five protocols, one BPF filter, and nothing else:
 | Visible SSIDs, and which are open | the radio rung |
 | The host's MAC and IP | the identity rung |
 
+**Every row the capture feeds is an IPv4 reading**, and the filter says so:
+the parser returns on the first line of a frame with no IPv4 layer, so on a
+host whose DNS, HTTP and TLS go over IPv6 the document is empty of resolvers,
+proxies, credentials, TLS destinations and the host's address — and says so
+as "none found", which is a true statement about what was read and not about
+the host. The two rows that do not come from the capture are unaffected:
+`dot1x_seen` is layer 2, and the SSID list comes from `iw dev <iface> scan`. The filter is scoped to
+`ip` for that reason rather than admitting frames this reader then drops:
+a bare `udp port 53` admits IPv6 as well, which is cost paid on a 13 W
+device for evidence that cannot be collected. Rung 4 is IPv4-only in the
+same way — `nac_bypass` takes an IPv4 identity — so a dual-stack port is a
+limit of this feature and not of the capture alone.
+
 It is quiet on a healthy implant: it captures nothing, scans nothing and
 publishes nothing until the beacon says a stuck window is open. That matters
 because this is a *second* promiscuous reader on a device whose whole power
@@ -70,7 +83,18 @@ narrowed:
   kernel's record of what it has actually seen on the port the host is on,
   re-read on every publish because a bridge learns and ages entries while
   the implant is dark. Only when that cannot be read at all does the scout
-  fall back to the first request it sees;
+  fall back to the first request it sees. **The `permanent` entries are
+  not devices**: a port's own address is in that table, and a bridge
+  takes the lowest of its two ports' addresses, so counting them made
+  the implant's own traffic the host's evidence on a board whose
+  downstream NIC has the lower MAC — which the reference board's does;
+- and once **rung 4 is active** the bridge wears the host's address, so
+  the kernel refuses to learn that address on the port and the scout
+  cannot find it there. It detects that state the only way a kernel can
+  answer it — a bridge wearing an address neither of its ports owns —
+  reads its own address from the switch-facing NIC instead, and adds the
+  host's back. Without that, taking the identity left the scout blind
+  for the rest of the deployment and rung 2 with nothing to borrow;
 - a credential is borrowed only from a `CONNECT` to a proxy on this
   network that **answered `407`** on an earlier `CONNECT` of its own — the
   rung answers a refusal, so the refusal has to have happened;
@@ -83,11 +107,17 @@ it is larger than an earlier version of this page admitted. Asking the
 bridge narrows **which MAC counts** — a stranger's address is refused
 however many frames it sends, so the implant can no longer be made to
 anchor on the first thing that speaks. It does **not** narrow **who may
-send that MAC**: the scout is handed frames captured on the bridge,
-nothing in that pipeline knows which interface a frame arrived on, so
-anybody who copies the host's source address off the wire still passes,
-from either side of the tap. Answering that would need a direction-aware
-capture on the downstream interface, which this does not do. And a portal
+send that MAC**: the scout is handed frames captured on the bridge, and
+nothing in a frame says which interface it arrived on, so anybody who
+copies the host's source address off the wire still passes, from either
+side of the tap. Answering that would need a capture on the downstream
+interface, which this does not do. **One direction is answered**, and it
+has to be: the capture asks libpcap for `inbound` frames only, so this
+implant's own traffic on the bridge is not collected — which matters
+because once rung 4 is active the bridge wears the host's address and
+nothing about a frame's *address* can tell the two apart. Without it,
+taking the identity made the implant's own proxy password and the team
+server's own name the host's evidence. And a portal
 **named rather than addressed** cannot be checked by an implant that
 cannot resolve names, so a forger who names their canary `portal.example`
 and plants all three frames on one flow gets one replayed POST — and sets
@@ -102,6 +132,22 @@ the design's own worst case for an outage is a week.
 `dot1x_seen` and `portal_answered` used to be dead — in the rescue record's
 format, rendered by the team server, and set by nothing. This is what makes
 them live, so a policy rule may finally name one.
+
+**What `dot1x_seen` can see, and when.** A Linux bridge consumes the 802.1X
+PAE group address `01:80:c2:00:00:03` and does not pass it up to the `br0`
+tap unless the bridge's `group_fwd_mask` has bit 3 set — measured: with the
+mask at `0x0` the scout's own filter captures none of those frames, and with
+it at `0x8` it captures all of them. The only things that set it are
+`nac_bypass`, which ships disabled, and `software/setup/nac_bypass.sh`. So
+on a default build this flag comes from **unicast** EAPOL — the
+authenticator's frames to the host once the switch has learned its MAC,
+which is most of what a re-authentication is — and not from the supplicant's
+own group-addressed EAPOL-Start. On a port with 802.1X the flag therefore
+appears at the next re-authentication rather than at the host's first frame,
+and on a quiet authenticated port it may not appear during a short outage at
+all. `dot1x_seen` unset is a statement about what was read, and the rung-4
+crossing it moves (hour 7 to hour 9) is the *more* cautious direction when it
+is set, not the other way round.
 
 ### 2. Borrow — what the host proves works
 
@@ -147,9 +193,11 @@ routes this implant's own traffic through it. Three bounds, all in code:
   and a `dhclient` that never returned would cost the implant its loop.
   It is **not** a time box on the association: nothing *times out* of the
   network, so once this rung succeeds the implant stays on it until the
-  device is restarted or the rung is rolled back — a rollback is the one
-  thing that disassociates, and it runs only when a step of the rung
-  fails. The design said "a time-boxed association"; that was not built,
+  device is restarted or the rung is rolled back. A rollback is the one
+  thing that disassociates, and there are two of them — a step of this
+  rung failing, and **rung 4 taking the host's identity**, which is on
+  the tapped port and cannot share the path with a source bind to this
+  one. The design said "a time-boxed association"; that was not built,
   and this is the limit instead.
 - **A scoped route, never the default one.** The route goes into table `100`
   with a source rule for the address DHCP gave, so the host's own default
@@ -163,10 +211,15 @@ routes this implant's own traffic through it. Three bounds, all in code:
   has no source until something binds it. Without the bind the rung
   installed a route nothing could ever select and reported that it had
   changed how the implant gets out. Every HTTP session the beacon builds,
-  the hop an NTLM relay makes to its upstream proxy, and every DNS query
-  the beacon composes itself leave by the leased address — and they keep
-  doing so after a leg delivers, because a leg delivering while the bind
-  holds is the moment this rung is *working*. A rollback is what unbinds.
+  the hop an NTLM relay makes to its upstream proxy, **the SMB and QUIC
+  legs' own sockets**, and every DNS query the beacon composes itself
+  leave by the leased address — and they keep doing so after a leg
+  delivers, because a leg delivering while the bind holds is the moment
+  this rung is *working*. A rollback is what unbinds. A leg that cannot
+  bind the lease **fails as that leg** rather than leaving by the tapped
+  port quietly, so a lost lease reads as "SMB unreachable" and not as a
+  rung that stopped meaning anything.
+
   Three things are **not** bound, and they are named rather than implied: a
   forward to `127.0.0.1`, because its peer is on this host and no source
   rule can match it; `wpad` name lookups during proxy discovery, which go
@@ -177,12 +230,41 @@ routes this implant's own traffic through it. Three bounds, all in code:
   verb says so in its answer.
 
 Repeating the rung is the ordinary case — no verb tests its own result — so
-`ip addr replace` and `ip route replace` are used rather than `add`, and the
-source rule is deleted before it is added. Nothing flushes the interface: a
-management address an operator keeps on the onboard radio is not this rung's
-to delete.
+`ip addr replace` and `ip route replace` are used rather than `add`, the
+source rule is deleted before it is added, and **the previous attempt's DHCP
+client is released before a new one starts**: `dhclient` overwrites a pid
+file rather than refusing to run beside a live client, so without that each
+repeat left a daemon renewing on the guest SSID with nothing on the device
+naming it. Nothing flushes the interface: a management address an operator
+keeps on the onboard radio is not this rung's to delete. **Which addresses
+are this rung's is asked of the kernel**, not of the lease file: it adds each
+source rule at its own priority — `ip rule add from <address> table 100 pref
+29999` — and asks for them back by both, so a rule this rung did not add is
+not in the answer. Table 100 alone was not enough and the first form of this
+got it wrong twice: nothing reserves 100, it is the number every Linux
+policy-routing document uses for its example, so an operator's own rule in it
+was read as this rung's and deleted; and iproute2 prints the table's *name*
+when the host has given it one, so on such a host the rung found none of its
+own rules and left an address configured with its lease already released.
+The lease file was tried for that question twice as well and is wrong both
+ways: it holds the newest block, so a repeat that landed on a different
+address left the first one behind, and reading every block misses the third
+attempt of a deployment because `dhclient` keeps two.
 
-A failure at any step rolls back every step it took, and says so.
+A failure at any step rolls back every step it took, and says so — including
+the client, whose effect is a process and not a table entry. **The interface
+is left down only if this rung brought it up.** One that was already up is
+one the rung found, and a radio that is down answers a scan with nothing: the
+scout would publish no SSID, the gate would decline this rung before the verb
+that raises the interface could run, and the rung would be gone for the rest
+of the deployment — including after rung 4 has burned the port, which is
+exactly when it is the only thing left.
+
+**And the beacon rolls this rung back when it stops.** What makes the rung
+useful is a socket bind held in memory, which does not outlive the process;
+the association, the lease, the client, the address and the scoped route do.
+`raccoon-beacon.service` restarts always, so a restart used to leave an
+implant associated to a guest network with nothing bound to it.
 
 ### 4. Take an identity — once per deployment
 
@@ -213,6 +295,52 @@ the state directory and `software/main.py` polls it.
 - **Not offered at all without a fresh scout document**, because that is where
   the pre-spent fact lives. The safe answer to an unknown is not to make the
   one irreversible move.
+- **A sequence that misses its three-minute deadline is stopped, not left
+  running.** It is a thread inside a bounded capture at that point, and a
+  device slow enough to miss the deadline reaches the rewrite rules
+  afterwards — which would take the identity while the one durable record
+  of that irreversible move says it was not taken, with the one-shot spent
+  and the restore disarmed. **And a refusal is read everywhere it can
+  still be free**: at three points of the sequence, the last of them
+  immediately before the bridge takes the host's address and one more
+  before the bridge is given that host's address and route. So the
+  deadline stops it, and tears down only what is in the tables *now*:
+  a sequence that refused already put itself back, and the bridge is
+  left alone rather than taken down and re-addressed under a host that
+  is still using it.
+- **A request that could not be written is reported as the failure it
+  is.** A read-only `/opt` or a full disk means `software/main.py` will
+  never see the request, so the verb answers with that and the trail
+  records it — the rung is still spent for this beacon's life, because
+  this process is then the only thing that knows it tried.
+- **The teardown gives back the address as well as the MAC.** Taking the
+  identity is two moves: the bridge wears the host's MAC, and then the
+  host's own IP and default route go on it — or a DHCP lease is taken as
+  that host when discovery learned no addresses. A teardown that undid
+  only the first left this implant answering ARP for an authenticated
+  workstation's address under a second MAC, which is this page's own
+  definition of a NAC violation; `ip link set <bridge> down` does not
+  drop an IPv4 address. So the teardown deletes exactly what it added,
+  releases the lease it took, and does **not** flush the bridge — a
+  flush takes an operator's own address with it, which is why neither
+  client here runs `dhclient`'s own script. **And it puts back what the
+  bridge going down took**: `ip link set <bridge> down` deletes every
+  route whose device is the bridge, of either family, and drops its
+  global IPv6 addresses — so the sequence reads those routes before the
+  first bounce, raises `keep_addr_on_down` for its own length, and
+  restores both. Without that, a device managed over `br0` lost a static
+  IPv6 address or a static route at the first rung-4 attempt, including
+  the attempts that were *refused*, and again at every boot. The reading
+  is **every table and both families, unfiltered by device** — a
+  `dev`-filtered query does not print `dev`, which is a spec `ip route
+  replace` refuses, and a policy table through the bridge is deleted by
+  the bounce as surely as the main one. The status words `ip` prints and
+  `replace` will not take — `linkdown` on a carrier-down bridge, and
+  `expires NNNsec` on every route with a lifetime — are taken out, and
+  an expiring route keeps the seconds it had left. **A route the teardown
+  cannot put back is named in the log, with what the kernel answered**:
+  a route through an `ip nexthop` object is one of those, because the
+  object does not survive the bounce either.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 
@@ -263,8 +391,12 @@ two hours ahead of rung 3.
 **And the order is enforced, not merely arranged.** A louder rung is
 refused until every quieter rung has crossed on the table's own priors —
 so neither a configured number nor a model's estimate can offer you rung 4
-before rung 3 was available. That rule is here because the arithmetic alone
-did not keep the promise: see the clamp below.
+before rung 3's *crossing*. It is about the arithmetic and not about the
+hardware: on a floor with no open SSID the radio rung declines every cycle
+while rung 4 still crosses at hour 7, because a rung that has crossed and
+has nothing to work on costs no attempt and blocks nothing. That rule is
+here because the arithmetic alone did not keep the promise: see the clamp
+below.
 
 `points` is floored by the **cycle count** as well as by the clock: a cycle
 is worth at most one step of the curve, whatever `beacon_interval_seconds`
@@ -288,10 +420,24 @@ arithmetic decides whether each may be taken, and when it refuses one the
 your rules in your own order. So a policy whose first matching rule is loud
 does not silence the quiet rules below it, and a model that keeps naming
 `identity` falls back to your policy rather than taking the cycle with it. A
-refused rung costs no budget, and every refusal is logged with its numbers. A recommendation may also carry an **argument** — which SSID,
-which account — and it is passed to the verb; one with whitespace in it is
-dropped, because the task string is split on whitespace and a model wrote
-that string.
+refused rung costs no budget, and every refusal is logged with its numbers.
+
+**And neither does a move this host has nothing for.** A refusal the build
+or the situation *guarantees* is declined before the attempt rather than
+discovered by making it: no carrier in the build or one whose binary
+latched the leg off, a borrow file with nothing borrowable in it, no open
+SSID in range, a rung 4 already asked. Each would otherwise have cost an
+attempt — three of them end a `budget: 3` window — and the carrier latch
+behind the decider does not fire on a cycle the decider says it acted on.
+
+A recommendation may also carry an **argument** — which SSID, which
+account, which discovered proxy — and it is passed to the verb; one with
+whitespace in it is dropped, because the task string is split on whitespace
+and a model wrote that string. **The argument is part of what is checked**:
+an SSID the scout saw closed, an account it never captured or a proxy that
+is not on the discovered list is a refusal this beacon can read off the
+files it is already holding, so it declines instead of spending an attempt
+to find out.
 
 A model may propose its own `P(success)`. It is clamped to ±0.2 of the
 built-in prior, and it can move a crossing earlier within that latitude —
@@ -304,6 +450,15 @@ at hour 5 — the irreversible move offered before the implant had ever been
 allowed to try its own radio. A decision that passed *only* because of the
 override is marked as such in the trail, and a refusal names the quieter
 rung that is still holding it back.
+
+**With `model.enabled` off, an estimate in a document is dropped and the
+recommendation is kept.** The reader checks your coefficient and threshold
+against the ladder, and it widens that check by the clamp's own latitude
+only when this build's model is on — so a configuration accepted with the
+model off was accepted on the promise that no estimate could arrive. The
+scout is a second process reading the same file at its own start time, and
+restarting the beacon does not restart it, so the beacon decides what it
+may honour from its own block rather than from the other unit's.
 
 ## The block you write
 
@@ -382,9 +537,16 @@ copying lines on its own clock — which lost every attempt made in a window's
 last interval, and on a recovered implant that is the attempt that worked.)
 
 ```
-cat /opt/raccoon/logs/raccoon.log
+cat /opt/raccoon/logs/beacon.log            # the attempts, and every refusal
+cat /opt/raccoon/logs/raccoon.log           # rung 4's side, from main.py
 cat /opt/raccoon/state/way_out_trail.jsonl
 ```
+
+**`beacon.log` and not `raccoon.log`** for the attempts: `install.sh`
+enables `raccoon-beacon.service` as well, `main.py` skips its embedded
+beacon when that unit is running, and the standalone beacon logs to a
+file of its own. `raccoon.log` carries rung 4's poller — the request
+being taken, and what came of it — and nothing else of this.
 
 The trail holds no password: a line names the verb, its argument, the rung
 and the gate's numbers. The one file that *does* hold one — a proxy
@@ -409,7 +571,36 @@ phone is the one number that has to be right:
 | `way_out_borrow.json` | the scout | the credentials and the portal request — the only one that can carry a secret, and removed when the window closes |
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
-| `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads to undo a rule it did not install |
+| `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads for the prefix of an address the kernel has no rule for |
+
+**And what it leaves outside that directory**, which the list above does
+not cover and a reader pulling a device needs:
+
+- `/run/raccoon-nac.pid` and `/run/raccoon-nac.leases`, rung 4's own DHCP
+  client files, and `/run/raccoon-radio.pid`, rung 3's. `/run` is tmpfs
+  on the images this ships on, so none of them survives a boot — which
+  is the point: `dhclient -r` signals whatever pid its file names, with
+  no check of any kind, and a beacon that is SIGKILLed or loses power
+  leaves that file behind. After the next boot the number belongs to
+  something else. The default lease file would also have been mode 0644
+  under `/var/lib/dhcp`, naming the address this implant took as the
+  host, its gateway and its resolver.
+- The bridge's `group_fwd_mask` (`0x0` to `0x8`) and one `ebtables`
+  FORWARD ACCEPT rule for the EAPOL group address, both of which rung 4
+  needs and **keeps**: the teardown re-applies the rule deliberately, so
+  that a host whose 802.1X exchange is in flight is not cut off by the
+  teardown. A build that never enabled `nac_bypass` has them after one
+  rung-4 attempt, refused or not.
+
+**`/etc/resolv.conf` is not on that list**, and it was: both of this
+feature's DHCP clients run with `-sf /bin/true`, so `dhclient`'s own
+script never runs — which is also what stops it answering a *release*
+with `ip -4 addr flush`, the one command that would take an operator's
+own management address off the bridge with nothing able to put it back.
+Each client has its own pid and lease file for the same family of
+reason: they shared dhclient's defaults, and a release ends whatever the
+pid file names, so rung 4's teardown used to end rung 3's client and
+leave its own.
 
 The directory's mode is enforced on every write, not only when it is
 created, and a symlink in place of any of these is refused rather than
