@@ -581,10 +581,21 @@ def _status(start: str):
 
 
 def _netloc(location: str) -> str:
+    """The authority of a `Location:` header, or "".
+
+    **It ends at `?` and `#` as well as at `/`**: a redirect to
+    `http://8.8.8.8?x=/y` left `8.8.8.8?x=` here, which `_is_local` read
+    as a name and allowed, while `urlsplit` and urllib both resolve
+    8.8.8.8 -- measured. One reader, so the portal host this records and
+    the host the beacon would POST to are the same string.
+    """
     text = location.strip()
     for scheme in ("http://", "https://"):
         if text.lower().startswith(scheme):
-            return text[len(scheme):].split("/", 1)[0]
+            rest = text[len(scheme):]
+            for stop in ("/", "?", "#"):
+                rest = rest.split(stop, 1)[0]
+            return rest
     return ""
 
 
@@ -720,7 +731,27 @@ def _is_local(host: str) -> bool:
     not been applied, and a reader comparing the two should not have to
     work out which way each one fails.
     """
+    # **An authority with userinfo in it is refused**, not parsed:
+    # `10.0.0.1@8.8.8.8` has a host of `8.8.8.8` and this read it as
+    # `10.0.0.1` -- measured, the resolver and this disagreed about which
+    # half of the string was the host, and the half this one read was
+    # the half an attacker chose to make it say yes.
+    # `_way_out_is_loopback` has stripped userinfo since it was written;
+    # the newer guard on the same question did not. Refused rather than
+    # stripped because no captive portal redirect carries a userinfo and
+    # no proxy is named with one: the form exists here only to disguise
+    # a host, so its presence is the answer.
+    if "@" in host:
+        return False
     name = host.split(":", 1)[0].strip().lower().rstrip(".")
+    # And then **only the characters a host can be made of**, which is a
+    # whitelist because every round of blacklisting here has missed one:
+    # an authority ends at `?` and `#` as well as at `/`, so
+    # `http://8.8.8.8?x=/y` left `8.8.8.8?x=` for this to read -- not a
+    # dotted quad, so "a name", so allowed -- while `urlsplit` and
+    # urllib both resolve 8.8.8.8. Measured. The `@` test above stays
+    # because it reads the whole string: userinfo hides behind the port
+    # split, where `10.0.0.1:8080@evil.example` leaves `10.0.0.1`.
     if not name:
         return False
     # **A bracketed IPv6 literal is not a name.** `[2001:db8::1]` split
@@ -731,6 +762,19 @@ def _is_local(host: str) -> bool:
     # reader in this file at all (`observe` returns on a frame with no
     # IPv4 layer), so the honest answer for a literal is no.
     if name.startswith("["):
+        return False
+    if set(name) - set("abcdefghijklmnopqrstuvwxyz0123456789-._"):
+        return False
+    # Loopback **by name** as well as by number, and before the "a name,
+    # not an address" answer below -- which is where this guard was
+    # first put, so it could never be reached. `_way_out_is_loopback` in
+    # `beacon.py` has counted `localhost` as loopback since it was
+    # written; this file refused `127.0.0.1` and took `localhost`, and
+    # the one listener this design restricts to loopback is the model's,
+    # so a planted portal POSTed an attacker's body to it -- measured
+    # end to end.
+    if name in ("localhost", "localhost.localdomain", "ip6-localhost",
+                "ip6-loopback", "loopback"):
         return False
     parts = name.split(".")
     numeric = all(part and not (set(part) - set("0123456789"))

@@ -955,6 +955,30 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
                          frozenset(["aa:bb:cc:dd:ee:ff",
                                     "de:ad:be:ef:00:02"]))
 
+    def test_a_refresh_that_cannot_read_the_bridge_keeps_the_last_one(self):
+        # The ruling `_scan_ssids` and `_host_macs` both carry, on the
+        # one reader that wrote a `None` straight through: the anchor
+        # that makes the tap's evidence *the host's* was erased by a
+        # single failed `bridge fdb show` in the middle of a window, and
+        # the whole document silently moved to "whoever speaks first"
+        # until the window closed. Nothing said so, because the failure
+        # is logged where the reading is -- once -- and the erasure
+        # happens here.
+        scout = self.scout()
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (0, self.FDB)):
+            scout.refresh_identity()
+        anchored = scout.evidence.host_macs
+        self.assertTrue(anchored)
+
+        for answer in ((1, "Cannot find device"), (0, ""), (0, "rubbish\n")):
+            with self.subTest(answer=answer):
+                with mock.patch.object(scout, "_run",
+                                       lambda *a, **k: answer):
+                    scout.refresh_identity()
+                self.assertEqual(scout.evidence.host_macs, anchored,
+                                 "a failed read erased the host anchor")
+
     def test_the_reading_is_refreshed_per_publish(self):
         # The bridge learns and ages entries while the implant is dark, so
         # a reading taken once at construction would go stale over a
@@ -1173,8 +1197,14 @@ class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
                                   lambda argv, timeout=None: (0, scan)):
             self.assertEqual(scout._scan_ssids(), seen)
             self.assertEqual(scout._ssids_now(), seen)
-        # And now the radio cannot be asked at all.
-        scout._scanned_at = 0.0
+        # And now the radio cannot be asked at all. The rate limiter's
+        # clock is reset, not the list's: they are two clocks now,
+        # because one of them stamped a failed scan with the current
+        # time -- so `ssids_at`, the field added so an operator could
+        # tell a fresh list from a stale one, said "now" about a list
+        # from an hour ago.
+        scout._tried_at = 0.0
+        seen_at = scout._scanned_at
         with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
                 mock.patch.object(scout, "_run",
                                   lambda argv, timeout=None: (1, "no iw")):
@@ -1184,13 +1214,35 @@ class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
             self.assertEqual(scout._ssids_now(), seen,
                              "the last scan's SSIDs were erased by a scan "
                              "that never ran")
+            self.assertEqual(scout._scanned_at, seen_at,
+                             "a scan that never ran restamped the age of "
+                             "the list it could not refresh")
+            self.assertEqual(scout._tap_fields()["ssids_at"], seen_at)
         # An empty answer from a scan that *did* run is still an answer.
-        scout._scanned_at = 0.0
+        scout._tried_at = 0.0
         with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
                 mock.patch.object(scout, "_run",
                                   lambda argv, timeout=None: (0, "")):
             self.assertEqual(scout._scan_ssids(), [])
             self.assertEqual(scout._ssids_now(), [])
+            self.assertGreater(scout._scanned_at, seen_at,
+                               "a scan that did run did not restamp the "
+                               "list's age")
+        # And the promise the page makes -- one scan per publishing
+        # interval -- is kept by the *other* clock, so a radio that
+        # cannot be asked does not buy an extra scan every cycle.
+        asked = []
+        with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
+                mock.patch.object(scout, "_run",
+                                  lambda argv, timeout=None: (
+                                      asked.append(argv), (1, "no iw"))[1]):
+            scout._tried_at = 0.0
+            scout._ssids_now()
+            scout._ssids_now()
+            scout._ssids_now()
+        self.assertEqual(len([argv for argv in asked if "scan" in argv]), 1,
+                         "a failing scan was retried on every publish: %r"
+                         % (asked,))
 
     def test_a_failed_scan_is_said_above_the_units_log_level(self):
         # `main()` configures INFO, so a `logger.debug` was no trace at

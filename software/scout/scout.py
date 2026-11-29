@@ -197,6 +197,10 @@ class Scout(object):
         # phone scanning for wireless networks four times a minute for
         # ever is its own signature. One scan per publishing interval.
         self._scanned_at = 0.0
+        # And when one was last *attempted*, which is the clock that
+        # keeps the promise above: a failure must not stamp the list's
+        # age, and must not buy an extra scan every cycle either.
+        self._tried_at = 0.0
         self._ssids = []            # type: List[dict]
         self._scan_interval = float(_SCAN_EVERY)
         self.evidence = self._fresh_evidence()
@@ -474,13 +478,13 @@ class Scout(object):
     def _tap_fields(self) -> dict:
         fields = self.evidence.as_document_fields()
         fields["ssids"] = self._ssids_now()
-        # **When that list was seen**, because it is the one field here
-        # that can be older than the document: a scan that cannot be
-        # made keeps the last one rather than erasing it, which is right
-        # for a transient failure and leaves an arbitrarily old list on
-        # a radio that has died. The beacon prices the radio rung from
-        # this field, so an operator reading the document needs the two
-        # numbers side by side.
+        # **When that list was last actually seen.** It is the one field
+        # here that can be older than the document: a scan that cannot
+        # be made keeps the last one rather than erasing it, which is
+        # right for a transient failure and leaves an arbitrarily old
+        # list on a radio that has died. For a person reading the file,
+        # and for the `ssids` line of the status -- nothing in the
+        # beacon prices from it, and a comment here said it did.
         fields["ssids_at"] = self._scanned_at
         return fields
 
@@ -490,14 +494,23 @@ class Scout(object):
         A scan that **could not be made** does not erase what the last
         one saw: `_scan_ssids` answers None for that, and the reading it
         replaced read it as an empty floor.
+
+        Two clocks, because they answer different questions: `_tried_at`
+        keeps the page's promise to scan at most once per interval, and
+        `_scanned_at` is when the list in hand was seen. One clock
+        stamped a failed scan with the current time -- so `ssids_at`,
+        the field added so an operator could tell a fresh list from a
+        stale one, said "now" about a list from an hour ago, which is
+        the only thing it exists not to say.
         """
         now = time.time()
-        if self._scanned_at and now - self._scanned_at < self._scan_interval:
+        if self._tried_at and now - self._tried_at < self._scan_interval:
             return list(self._ssids)
-        self._scanned_at = now
+        self._tried_at = now
         found = self._scan_ssids()
         if found is not None:
             self._ssids = found
+            self._scanned_at = now
         return list(self._ssids)
 
     def _identity_spent(self) -> bool:
@@ -577,9 +590,20 @@ class Scout(object):
         Per publish, because the bridge learns and ages entries while the
         implant is dark and a reading taken once at construction would go
         stale over a window the design's worst case puts at a week.
+
+        **A read that fails keeps the last one**, which is the ruling
+        `_scan_ssids` and `_host_macs` both carry already: `None` means
+        "the bridge could not be asked", and writing it through erased
+        the anchor that makes the tap's evidence the *host's* -- so one
+        failed `bridge fdb show`, in the middle of a window, silently
+        moved the whole document to "whoever speaks first" until the
+        window closed.
         """
+        found = self._host_macs()
+        if found is None:
+            return
         self.evidence.host_macs = self.evidence.__class__(
-            host_macs=self._host_macs()).host_macs
+            host_macs=found).host_macs
 
     def _fresh_evidence(self) -> Evidence:
         """An empty table, anchored to this port and this implant.

@@ -3720,6 +3720,22 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("where rung 2 may send what it borrowed",
                    "both sides of the handoff",
                    "that the borrow targets are checked where they are sent")
+        self.claim("a host carrying a character a host cannot carry",
+                   "this is a whitelist",
+                   "how a borrow target's host is read")
+        self.claim("and when it starts, for the process that never got to "
+                   "stop",
+                   "reaches no teardown at all",
+                   "that a killed process's radio residue is swept")
+        self.claim("so the beacon asks the kernel at startup",
+                   "rolled back before the first cycle",
+                   "when the startup sweep acts")
+        self.claim("nor does it flush a table",
+                   "nothing reserves those tables",
+                   "that the rung-4 teardown flushes no NAT table")
+        self.claim("it names its own six rules",
+                   "deletes those",
+                   "what the rung-4 teardown removes instead")
         self.claim("they shared dhclient's defaults",
                    "a release ends whatever the pid file names",
                    "why each client has its own pid file")

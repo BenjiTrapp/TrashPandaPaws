@@ -570,6 +570,51 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
                 self.assertFalse(fresh.portal_answered)
                 self.assertIsNone(fresh.portal)
 
+    def test_a_portal_whose_authority_is_built_to_fool_a_reader(self):
+        # The authority ends at `?` and `#` as well as at `/`, and this
+        # file read it to the first `/` only: `Location: http://8.8.8.8?
+        # x=/y` left `8.8.8.8?x=` -- not a dotted quad, so "a name", so
+        # recorded -- while urllib resolves 8.8.8.8, which is where the
+        # beacon's replay would have gone. Userinfo is the same mistake
+        # with another separator: `10.0.0.1@8.8.8.8` has a host of
+        # 8.8.8.8 and was read as 10.0.0.1. Both measured end to end.
+        # And loopback **by name**, which the numeric refusal missed:
+        # the one listener this design allows is the model's.
+        for host in ("8.8.8.8?x=", "8.8.8.8#", "10.0.0.1@8.8.8.8",
+                     "10.0.0.1:8080@evil.example", "localhost",
+                     "localhost:11434", "localhost.localdomain",
+                     "ip6-localhost", "0.0.0.0"):
+            with self.subTest(host=host):
+                fresh = evidence_mod.Evidence()
+                fresh.observe(self.http_response(
+                    302, ["Location: http://%s/burn" % host]))
+                fresh.observe(self.http_request(
+                    "POST", host, "/burn", body=b"a=1"))
+                fresh.observe(self.http_response(200))
+                self.assertFalse(fresh.portal_answered,
+                                 "a portal was recorded at %r" % host)
+                self.assertIsNone(fresh.portal)
+
+    def test_a_portal_redirect_with_a_query_and_no_path_is_still_recorded(
+            self):
+        # The other side of reading the authority properly, and the one
+        # that costs the rung rather than spending it: a real portal
+        # redirects to `http://portal.lan?sid=...` often enough, and an
+        # authority that ran to the first `/` read the whole of that as
+        # the host -- which then matched no POST's `Host:` header, so
+        # the portal was never recorded and rung 2 had nothing to
+        # replay.
+        fresh = evidence_mod.Evidence()
+        fresh.observe(self.http_response(
+            302, ["Location: http://portal.lan?sid=9"]))
+        fresh.observe(self.http_request("POST", "portal.lan", "/?sid=9",
+                                        body=b"user=a"))
+        fresh.observe(self.http_response(200))
+        self.assertTrue(fresh.portal_answered,
+                        "a portal whose redirect carries a query and no "
+                        "path was not recorded")
+        self.assertEqual(fresh.portal["url"], "http://portal.lan/?sid=9")
+
     def test_a_portal_named_rather_than_addressed_is_still_recorded(self):
         # And this is a **residual risk**, written down here and in the
         # design's risk table rather than papered over. A real portal

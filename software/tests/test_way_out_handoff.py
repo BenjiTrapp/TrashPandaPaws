@@ -1161,6 +1161,22 @@ class TestAFileSomebodyElseCanWriteIsNotRead(WayOutCase):
                                    trigger._ours(path))
                 self.assertEqual(set(answers), {owned},
                                  "the three readings disagree: %r" % (answers,))
+        # And a file that is **not there** is not a refusal: five of
+        # these six are absent for most of a deployment, and a reader
+        # that logged "somebody else can write this" about each of them
+        # said something false 2,880 times a day at the shipped poll --
+        # and buried the one line that would have meant it. The two
+        # readers that log say so with `None`; the trigger answers False
+        # and logs nothing, which is the same answer at its one caller
+        # ("no request has been made").
+        missing = os.path.join(self.root, "way_out_nothing.json")
+        self.assertIsNone(beacon._way_out_ours(missing))
+        self.assertIsNone(handoff.ours(missing))
+        self.assertFalse(trigger._ours(missing))
+        with mock.patch.object(beacon_mod.logger, "warning") as said:
+            self.assertIsNone(beacon._way_out_read("way_out_nothing.json", 1))
+        self.assertEqual(said.call_count, 0,
+                         "an absent file was reported as a foreign one")
 
 
 class TestTheLeaseReaderIsOneReading(WayOutCase):
@@ -1296,7 +1312,13 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                      "010.000.000.001", "8.8.8.8.8", "portal.example",
                      "portal.de", "portal.cafe", "cafe.feed", "0x",
                      "[2001:db8::1]", "wpad.corp.lan", "", "   ",
-                     "portal.example:8080"):
+                     "portal.example:8080", "localhost", "localhost:11434",
+                     "LocalHost", "localhost.localdomain", "ip6-localhost",
+                     "loopback", "0.0.0.0", "0.0.0.0:8080",
+                     "10.0.0.1@8.8.8.8", "10.0.0.1@evil.example",
+                     "10.0.0.1:8080@evil.example", "8.8.8.8?x=", "8.8.8.8#",
+                     "8.8.8.8 ", "10.0.0.1/x", "p\uff41ypal.lan",
+                     "xn--80ak6aa92e"):
             with self.subTest(host=host):
                 self.assertEqual(
                     beacon_mod._way_out_on_this_network(host),
@@ -1304,9 +1326,17 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                     "the two sides of the handoff disagree about %r" % host)
         # And the half of the rule that matters most, stated once here so
         # a reader does not have to run both: every spelling of a public
-        # address is refused, and loopback is not a portal.
+        # address is refused, loopback is not a portal by name either,
+        # userinfo is refused rather than parsed, and a string holding a
+        # character a host cannot hold is refused -- an authority ends at
+        # `?` and `#` as well as at `/`, so `8.8.8.8?x=` reached this as
+        # "a name" until a review measured the POST landing on 8.8.8.8.
         for host in ("8.8.8.8", "134744072", "0x08080808", "8.8",
-                     "127.0.0.1", "[2001:db8::1]"):
+                     "127.0.0.1", "[2001:db8::1]", "localhost",
+                     "localhost:11434", "localhost.localdomain",
+                     "ip6-localhost", "0.0.0.0", "10.0.0.1@8.8.8.8",
+                     "10.0.0.1:8080@evil.example", "8.8.8.8?x=",
+                     "8.8.8.8#", "10.0.0.1/x", "p\uff41ypal.lan"):
             with self.subTest(refused=host):
                 self.assertFalse(beacon_mod._way_out_on_this_network(host))
         # A value that is not a string at all is refused rather than
@@ -2164,25 +2194,61 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
         text scrape counts a tool named in a comment: the self-check
         below ("this unit runs none of them") would then be satisfied by
         prose, which is the shape of mistake this whole class is about.
+
+        And only from a **call's arguments**, which is the one place an
+        argv can be: a bare string constant anywhere counted a
+        docstring's first word, so a paragraph opening with "ip" or
+        "sysctl" -- and several of these do -- satisfied the check
+        exactly as a comment did. The same mistake one layer in.
         """
+        return self.argv_heads((REPO_ROOT / source).read_text())
+
+    def argv_heads(self, text: str):
+        """The `argv[0]`s in `text`, so this reader can be tested itself."""
         import ast
 
-        tree = ast.parse((REPO_ROOT / source).read_text())
+        tree = ast.parse(text)
         found = set()
         for node in ast.walk(tree):
-            first = None
-            if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
-                first = node.elts[0]
-            elif isinstance(node, ast.JoinedStr) and node.values:
-                first = node.values[0]
-            elif isinstance(node, ast.Constant):
-                first = node
-            if isinstance(first, ast.Constant) and isinstance(first.value,
-                                                              str):
-                name = first.value.split()[0] if first.value.strip() else ""
-                if name in self.SBIN:
-                    found.add(name)
+            if not isinstance(node, ast.Call):
+                continue
+            for argument in list(node.args) + [
+                    keyword.value for keyword in node.keywords]:
+                first = argument
+                if isinstance(argument, (ast.List, ast.Tuple)):
+                    first = argument.elts[0] if argument.elts else None
+                elif isinstance(argument, ast.JoinedStr):
+                    first = argument.values[0] if argument.values else None
+                if (isinstance(first, ast.Constant)
+                        and isinstance(first.value, str)
+                        and first.value.strip()):
+                    name = first.value.split()[0]
+                    if name in self.SBIN:
+                        found.add(name)
         return found
+
+    def test_the_reader_counts_a_command_and_not_a_mention_of_one(self):
+        # The check it feeds says "this unit runs none of them" for a
+        # unit with an empty set, so anything that puts a tool's name in
+        # that set by accident makes the check pass by accident. A text
+        # scrape counted a comment; the first parsed version counted a
+        # bare string constant, which is what a docstring is -- and
+        # several docstrings in these files open with "ip" or "sysctl".
+        self.assertEqual(
+            self.argv_heads('x = subprocess.run(["ip", "addr"])'), {"ip"})
+        self.assertEqual(
+            self.argv_heads('self._run(f"sysctl -w {name}={value}")'),
+            {"sysctl"})
+        self.assertEqual(
+            self.argv_heads('_run_quiet("ebtables -t nat -F")'),
+            {"ebtables"})
+        for ignored in ('def f():\n    """ip route is read here."""\n',
+                        '# bridge fdb show is run below\nx = 1\n',
+                        'NOTE = "iw dev wlan0 scan"\n',
+                        'x = ["not-a-tool", "ip"]\n'):
+            with self.subTest(ignored=ignored):
+                self.assertEqual(self.argv_heads(ignored), set(),
+                                 "prose counted as a command: %r" % ignored)
 
     def test_each_unit_declares_a_path_that_finds_them(self):
         for unit, sources in self.UNITS.items():
