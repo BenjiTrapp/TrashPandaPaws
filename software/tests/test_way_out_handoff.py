@@ -925,6 +925,97 @@ class TestATapOfTheWrongShapeDoesNotCostTheLoop(WayOutCase):
                 self.assertIsNone(beacon._replayable_portal(borrow))
 
 
+class TestATimestampNoFloatCanHold(WayOutCase):
+    """Three fields of three files are compared against the clock.
+
+    Each was checked by *type* and then converted by *value*, and a JSON
+    number has no bound: `float(10 ** 400)` raises `OverflowError` on a
+    path outside the `try` `_egress_act` wraps `_exec_egress` in, and
+    `_beacon_loop` calls `_way_out_absorb_flags` bare under a comment
+    saying neither can raise. `NaN` is worse than a raise -- every
+    comparison against it is False, so a stale document is fresh for
+    ever and a previous outage's captured password stays borrowable,
+    which are the two rules this handoff's freshness checks exist to
+    keep.
+    """
+
+    POISON = (10 ** 400, -10 ** 400, float("nan"), float("inf"),
+              float("-inf"))
+
+    def test_the_reader_refuses_every_one_of_them(self):
+        beacon = self.beacon()
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(beacon._way_out_stamp(value))
+        for value in (0, 1, 1.5, -1, time.time()):
+            with self.subTest(value=value):
+                self.assertEqual(beacon._way_out_stamp(value), float(value))
+        for value in (True, False, None, "1", [], {}):
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(beacon._way_out_stamp(value))
+
+    def test_a_document_stamped_with_one_is_not_fresh(self):
+        beacon = self.beacon(policy={"enabled": True, "budget": 3,
+                                     "rules": [{"when": {"https":
+                                                         ["not_attempted"]},
+                                                "try": "rediscover"}]})
+        beacon._stuck_cycles = 24 * 12
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                self.publish(published=value)
+                self.assertIsNone(beacon._way_out_document(),
+                                  "a document stamped %r was read" % (value,))
+                # And nothing raises on the two paths the loop calls bare.
+                try:
+                    beacon._way_out_absorb_flags()
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("%r out of the loop's own calls: %s"
+                              % (type(exc).__name__, exc))
+
+    def test_a_borrow_file_stamped_with_one_is_not_borrowable(self):
+        beacon = self.beacon()
+        self.publish()
+        for value in self.POISON:
+            with self.subTest(value=repr(value)):
+                handoff.write_borrow(self.root, {
+                    "credentials": [{"kind": "proxy-basic",
+                                     "user": "corp\\alice",
+                                     "secret": "s3cret",
+                                     "where": "10.0.0.1:3128"}],
+                    "portal": None})
+                borrow = handoff.read_borrow(self.root)
+                borrow["written"] = value
+                import json
+                with open(handoff.borrow_path(self.root), "w") as handle:
+                    json.dump(borrow, handle)
+                beacon._way_out_write(beacon_mod._WAY_OUT_STATE_NAME, {
+                    "version": beacon_mod._WAY_OUT_STATE_VERSION,
+                    "opened": time.time(), "touched": time.time(),
+                    "stuck_cycles": 288, "spent": 0, "budget": 3,
+                    "evidence": beacon._egress_state()})
+                try:
+                    borrowed, refusal = beacon._egress_borrow("anything")
+                except Exception as exc:
+                    self.fail("%r out of `_egress_borrow`: %s"
+                              % (type(exc).__name__, exc))
+                # A stamp that is not a time is not evidence that the
+                # capture is this window's, so the file is read -- and
+                # the thing that must not happen is a *raise*, or a
+                # comparison that silently says "fresh".
+                self.assertNotIn("%.0f" % 0, refusal or "x",
+                                 "the refusal was built from a stamp that "
+                                 "is not a number")
+
+    def test_the_scouts_copy_answers_the_same(self):
+        from software.scout import scout as scout_mod
+
+        for value in self.POISON + (0, 1, 1.5, -1, True, None, "1", [], {}):
+            with self.subTest(value=repr(value)):
+                self.assertEqual(scout_mod._stamp(value),
+                                 self.beacon()._way_out_stamp(value))
+
+
 class TestTheLeaseReaderIsOneReading(WayOutCase):
     """`nac_bypass._lease_fields` is a copy of `beacon._radio_lease`.
 

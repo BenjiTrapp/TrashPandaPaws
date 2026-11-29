@@ -10482,18 +10482,15 @@ class Beacon:
         written = loaded.get("written")
         state = self._way_out_read(_WAY_OUT_STATE_NAME,
                                    _WAY_OUT_STATE_VERSION) or {}
-        opened = state.get("opened")
-        if (isinstance(written, (int, float))
-                and not isinstance(written, bool)
-                and isinstance(opened, (int, float))
-                and not isinstance(opened, bool)
-                and written < opened):
+        opened = self._way_out_stamp(state.get("opened"))
+        stamped = self._way_out_stamp(written)
+        if stamped is not None and opened is not None and stamped < opened:
             return None, ("[error] Not borrowing %s: the scout's %s was "
                           "written %.0f s before this stuck window opened, "
                           "so it is a previous outage's capture and the "
                           "scout that took it is no longer publishing. "
                           "Nothing was changed."
-                          % (what, _WAY_OUT_BORROW_NAME, opened - written))
+                          % (what, _WAY_OUT_BORROW_NAME, opened - stamped))
         return loaded, ""
 
     @staticmethod
@@ -11663,14 +11660,51 @@ class Beacon:
                                       _WAY_OUT_DOCUMENT_VERSION)
         if document is None:
             return None
-        published = document.get("published")
-        if not isinstance(published, (int, float)) or isinstance(published,
-                                                                 bool):
+        published = self._way_out_stamp(document.get("published"))
+        if published is None:
             return None
-        age = time.time() - float(published)
+        age = time.time() - published
         if age < 0 or age > self._way_out["document_max_age_seconds"]:
             return None
         return document
+
+    @staticmethod
+    def _way_out_stamp(value) -> Optional[float]:
+        """A usable epoch seconds out of a handoff file, or None.
+
+        One reader, because three fields of three files are compared
+        against the clock -- the document's `published`, the window's
+        `opened`, the borrow file's `written` -- and each was checked by
+        *type* and then converted by *value*. A JSON number has no
+        bound, so `float(10 ** 400)` raises `OverflowError` on a path
+        outside the `try` `_egress_act` wraps `_exec_egress` in, and
+        `_beacon_loop` calls `_way_out_absorb_flags` bare under a comment
+        that says neither can raise. The implant went dark with
+        `_running` still true: round 13's Critical, through the field
+        that is read first on every document read.
+
+        **And `NaN`, which is worse than a raise.** Every comparison
+        against it is False, so a document from three weeks ago passed
+        both the stale and the future test and was fresh for ever --
+        which is exactly what `_way_out_document` says would "turn the
+        one rule that makes a dead scout harmless into the one that
+        makes a stale decision permanent" -- and a previous outage's
+        captured password passed `written < opened` and became
+        borrowable, which is the case round 3 built that guard for.
+        Infinities go the same way: they are not a time.
+
+        `scout.py` carries a copy of this, for the reason `_radio_lease`
+        gives about every copy here: neither file may import the other.
+        """
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if number != number or number in (float("inf"), float("-inf")):
+            return None
+        return number
 
     def _way_out_absorb_flags(self) -> None:
         """OR the tap's two flags into this cycle's rescue record.

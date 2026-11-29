@@ -464,11 +464,14 @@ class TestNothingItIsAskedToDoMayRaise(ScoutCase):
         self.assertEqual(scout.publish_once()["tap"]["flags"], [])
 
     def test_a_config_that_is_not_what_it_should_be_costs_one_warning(self):
-        # The unit is `Restart=on-failure` with a burst limit, so five
-        # crashes in five minutes and systemd stops trying -- on a device
-        # nobody can reach. A review found three raises reachable from a
-        # single config typo: `(x or {}).get(...)` guards None and [] and
-        # not a scalar.
+        # `raccoon-scout.service` is `Restart=on-failure` with
+        # `StartLimitIntervalSec=0`, which that unit chose deliberately,
+        # so a crash loop is not systemd giving up -- it is a scout that
+        # restarts every 60 s for the life of the deployment, collecting
+        # nothing in between and logging once a minute on a device whose
+        # detection signature its own page spends a paragraph on. A
+        # review found three raises reachable from a single config typo:
+        # `(x or {}).get(...)` guards None and [] and not a scalar.
         for config in ({"nac_bypass": "enabled"},
                        {"network": "br0"},
                        {"c2": "way_out"},
@@ -702,6 +705,50 @@ de:ad:be:ef:00:02 dev eth1 master br0
 ff:ff:ff:ff:ff:ff dev eth1 self permanent
 """
 
+    def test_a_window_stamped_with_no_number_does_not_raise(self):
+        # `run()` calls `wanted()` under a docstring that says "Nothing
+        # here raises", and a JSON number has no bound: `float(10**400)`
+        # raises `OverflowError`, which this did not catch. `NaN` is
+        # worse -- every comparison against it is False, so the window
+        # read as live for ever and the scout never dropped its evidence
+        # or its captured credential.
+        import json
+
+        scout = self.scout()
+        for field in ("touched", "hours_dark"):
+            for value in (10 ** 400, -10 ** 400, float("nan"),
+                          float("inf")):
+                with self.subTest(field=field, value=repr(value)):
+                    self.stuck()
+                    state = handoff.read_state(self.root)
+                    state[field] = value
+                    with open(handoff.state_path(self.root), "w") as handle:
+                        json.dump(state, handle)
+                    try:
+                        scout.wanted()
+                    except Exception as exc:
+                        self.fail("`wanted()` raised %s: %s -- out of "
+                                  "`run()`, which says nothing here does"
+                                  % (type(exc).__name__, exc))
+
+    def test_a_window_whose_touch_is_not_a_number_is_not_eternally_live(self):
+        # The `NaN` half: `abs(now - touched) <= ceiling` is False for a
+        # real stamp that is too old and False for `NaN` as well, so the
+        # two cannot be told apart by the comparison. The stamp is
+        # refused before it gets there, and a window with no usable
+        # stamp is treated as live -- which is the existing reading for
+        # a missing one, and the safe one: it is the *beacon* that ends a
+        # window.
+        import json
+
+        scout = self.scout()
+        self.stuck()
+        state = handoff.read_state(self.root)
+        state["touched"] = float("nan")
+        with open(handoff.state_path(self.root), "w") as handle:
+            json.dump(state, handle)
+        self.assertTrue(scout.wanted())
+
     def test_the_capture_refuses_this_implants_own_frames(self):
         # The capture and not the address check, because after rung 4 the
         # two cannot be told apart by address: the bridge wears the
@@ -739,6 +786,71 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
                       "the five protocols the evidence table needs are no "
                       "longer captured")
         self.assertEqual(asked["iface"], scout.bridge)
+
+    def test_a_filter_this_libpcap_refuses_drops_back_to_the_bare_one(self):
+        # libpcap does not *ignore* the keyword -- it compiles it or it
+        # refuses the whole filter, and a refused filter costs the
+        # **entire** capture: one warning a slice and an empty document
+        # for the life of the deployment, which is the same false
+        # negative this feature has already shipped twice. So a refusal
+        # drops back, which is also the only arrangement in which
+        # `Evidence.own_mac` is really the second line.
+        import sys
+
+        from software.scout import evidence as evidence_mod
+
+        scout = self.scout()
+        asked = []
+
+        def sniff(**kwargs):
+            asked.append(kwargs["filter"])
+            if kwargs["filter"].startswith("inbound"):
+                raise Exception("Cannot set filter: Failed to compile")
+
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            scout.capture_slice(seconds=0)
+            scout.capture_slice(seconds=0)
+
+        self.assertEqual(asked, ["inbound and (%s)" % evidence_mod.BPF_FILTER,
+                                 evidence_mod.BPF_FILTER],
+                         "the second slice asked for the same filter the "
+                         "first one was refused, so it collected nothing "
+                         "again")
+
+    def test_the_drop_back_is_said_once_and_not_every_slice(self):
+        # Said once, because the sentence is "the next capture drops
+        # `inbound`" -- and on a bare filter there is nothing left to
+        # drop, so repeating it would send a reader after a filter that
+        # is not the problem on a channel the page calls the one an
+        # operator has.
+        import logging
+        import sys
+
+        scout = self.scout()
+
+        def sniff(**_kwargs):
+            raise Exception("the interface went away")
+
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        collected = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                collected.append(record.getMessage())
+
+        from software.scout import scout as scout_mod
+        handler = Collect()
+        scout_mod.logger.addHandler(handler)
+        self.addCleanup(scout_mod.logger.removeHandler, handler)
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            for _ in range(3):
+                scout.capture_slice(seconds=0)
+
+        dropped = [line for line in collected if "drops 'inbound'" in line]
+        self.assertEqual(len(dropped), 1, collected)
 
     def test_a_ports_own_permanent_entry_is_not_a_device_on_it(self):
         # Measured against a real bridge: `bridge fdb show br br0 dev

@@ -631,10 +631,18 @@ class TestTheRadioVerb(RadioCase):
                 # belongs to something else after the next boot.
                 self.assertIn("-pf " + self.pid_path, command)
                 self.assertIn("-sf /bin/true", command)
-        self.assertLess(joined.index(released[-1]),
-                        joined.index("iw dev wlan0 disconnect"),
-                        "the lease was released after the interface was "
-                        "disconnected, so it left from nowhere")
+        # **Not an `index()`**, because the two releases are argv-
+        # identical -- so `index` found the *acquire's*, which precedes
+        # the disconnect however the rollback behaves, and a mutation
+        # that released after disassociating survived 371 tests. The
+        # claim is that nothing releases at or after the disconnect, so
+        # the tail is what to look in.
+        tail = joined[joined.index("iw dev wlan0 disconnect"):]
+        self.assertNotIn(
+            released[0], tail,
+            "the lease was released after the interface was disconnected, "
+            "so the DHCPRELEASE left from nowhere and the guest network "
+            "holds the lease until it expires: %r" % (tail,))
 
     def sysfs(self, iface="wlan0", state="down"):
         """What the kernel says about the interface, as a file."""

@@ -464,8 +464,10 @@ class Evidence(object):
         frames carry it too -- so no reading of a source address can tell
         them apart, and an earlier version of this comment claimed the
         opposite of what a real bridge does. The `own_mac` check below is
-        the second line, for a platform whose libpcap ignores the
-        keyword.
+        the second line against a frame that filter *admits*: a forger
+        copying the host's address, and a libpcap that refused the
+        keyword -- which costs the whole capture, so the scout notices
+        and drops back to the bare filter.
 
         **Asked of requests only.** A response comes from the other side
         of the conversation by definition, and it can only settle

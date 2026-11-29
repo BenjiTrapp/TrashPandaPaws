@@ -128,14 +128,43 @@ def _parse_scan(output: str) -> List[dict]:
     return found
 
 
+def _stamp(value) -> Optional[float]:
+    """A usable number out of the beacon's window file, or None.
+
+    A copy of `Beacon._way_out_stamp`, for the reason `handoff.py`'s
+    vocabulary is copied: neither file may import the other, and a test
+    holds the two against each other.
+
+    A JSON number has no bound, so `float(10 ** 400)` raises
+    `OverflowError` -- which `wanted()` and `_cycle_seconds` did not
+    catch, on the two calls `run()` makes under a docstring that says
+    "Nothing here raises". `NaN` is worse: every comparison against it
+    is False, so a window stamped with one read as live for ever and the
+    scout never dropped its evidence or its captured credential.
+    """
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return number
+
+
 def _block(config, *keys) -> dict:
     """A nested mapping out of the config, or an empty one.
 
     `(x or {}).get(...)` guards `None` and `[]` and **not a scalar**, and
     a review found three raises reachable from one config typo --
-    `nac_bypass: enabled` instead of `nac_bypass: {enabled: true}`. The
-    unit is `Restart=on-failure` with a burst limit, so five of those in
-    five minutes and systemd stops trying, on a device nobody can reach.
+    `nac_bypass: enabled` instead of `nac_bypass: {enabled: true}`.
+    `raccoon-scout.service` is `Restart=on-failure` with
+    `StartLimitIntervalSec=0`, which that unit chose deliberately -- so
+    the cost is not systemd giving up but a scout that restarts every
+    60 s for the life of the deployment, collecting nothing in between
+    and logging once a minute on a device whose own detection signature
+    this package spends a paragraph on.
     """
     found = config
     for key in keys:
@@ -184,6 +213,10 @@ class Scout(object):
         # a window can end reach the same place exactly once.
         self._swept = False
         self._running = True
+        # The capture's filter: narrowed to `inbound` so that this
+        # implant's own frames are not collected as the host's, and
+        # dropped back by `capture_slice` if libpcap refuses it.
+        self._capture_filter = "inbound and (%s)" % BPF_FILTER
 
     # ── the question the loop asks ──
 
@@ -206,10 +239,10 @@ class Scout(object):
         state = handoff.read_state(self.state_dir)
         if state is None:
             return False
-        touched = state.get("touched")
-        if not isinstance(touched, (int, float)) or isinstance(touched, bool):
+        touched = _stamp(state.get("touched"))
+        if touched is None:
             return True
-        return abs(time.time() - float(touched)) <= self._window_ceiling(state)
+        return abs(time.time() - touched) <= self._window_ceiling(state)
 
     def _window_ceiling(self, state: dict) -> float:
         """How long a window may go unwritten before this process drops it.
@@ -237,13 +270,11 @@ class Scout(object):
     def _cycle_seconds(self, state: dict) -> float:
         """How long one of the beacon's cycles currently takes."""
         cycles = state.get("stuck_cycles")
-        hours = state.get("hours_dark")
+        hours = _stamp(state.get("hours_dark"))
         if (isinstance(cycles, int) and not isinstance(cycles, bool)
-                and cycles > 0
-                and isinstance(hours, (int, float))
-                and not isinstance(hours, bool) and hours > 0):
+                and cycles > 0 and hours is not None and hours > 0):
             return min(float(_MAX_CYCLE_SECONDS),
-                       (float(hours) * 3600.0) / float(cycles))
+                       (hours * 3600.0) / float(cycles))
         raw = _block(self.config, "c2").get("beacon_interval_seconds")
         try:
             return max(0.0, float(raw))
@@ -610,8 +641,10 @@ class Scout(object):
         version of this docstring called that an unclosable limit. It is
         closed, one layer down: `capture_slice` filters on `inbound`, so
         a locally-originated frame never reaches `Evidence` at all. This
-        is the second line, for a platform whose libpcap ignores the
-        keyword.
+        is the second line against a frame that filter *admits* -- a
+        forger who copies the host's address off the wire, which the page
+        states -- and against a libpcap that refused the keyword, which
+        `capture_slice` notices and says out loud.
 
         Read from sysfs, and None when it cannot be: a scout that refused
         to collect because it could not find its own MAC would be worse
@@ -688,18 +721,35 @@ class Scout(object):
         server's SNI into `way_out_scout.json`, on a device built to be
         recovered.
 
-        `Evidence.own_mac` stays as the second line, for a platform or a
-        libpcap that ignores the keyword.
+        **libpcap does not ignore the keyword**, which an earlier draft
+        of this comment claimed: it compiles it or it refuses the whole
+        filter, and a refused filter costs the *entire* capture -- one
+        warning a slice and an empty document for the life of the
+        deployment, which is the same false negative this feature has
+        already shipped twice. So a refusal drops this process back to
+        the bare filter for every later slice, which is also the only
+        arrangement in which `Evidence.own_mac` is really the second
+        line. On Linux, where this runs, `inbound` compiles on every
+        interface type -- measured.
         """
         from scapy.all import sniff
+        wanted = self._capture_filter
         try:
-            sniff(iface=self.bridge, filter="inbound and (%s)" % BPF_FILTER,
-                  store=False,
+            sniff(iface=self.bridge, filter=wanted, store=False,
                   prn=self.observe, timeout=seconds,
                   stop_filter=lambda _packet: not self._running)
         except Exception as exc:
             logger.warning("scout: the capture on %s stopped: %s",
                            self.bridge, exc)
+            if wanted != BPF_FILTER:
+                logger.warning(
+                    "scout: the next capture drops 'inbound' from the "
+                    "filter. If this libpcap refused it, every slice until "
+                    "now collected nothing -- and without it a frame this "
+                    "implant sent on %s is kept, which only "
+                    "Evidence.own_mac then drops, and it cannot once rung 4 "
+                    "is active", self.bridge)
+                self._capture_filter = BPF_FILTER
 
     def run(self, interval: float) -> None:
         """Collect and publish for as long as the beacon is stuck.
