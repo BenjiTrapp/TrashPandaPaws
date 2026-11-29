@@ -70,11 +70,16 @@ class _SelfSignedServer:
     def __init__(self):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
         import datetime
 
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # An EC key, not RSA-2048. These tests build roughly thirty
+        # certificates between them and the keygen was the module's
+        # runtime: measured on Linux, 41 s with RSA and 3 s with this.
+        # Nothing here depends on the algorithm -- the pin is over the
+        # certificate's DER whatever signed it.
+        key = ec.generate_private_key(ec.SECP256R1())
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,
                                              "raccoon-test")])
         now = datetime.datetime.utcnow()
@@ -100,7 +105,7 @@ class _SelfSignedServer:
             cert.public_bytes(serialization.Encoding.PEM))
         self.key_path.write_bytes(key.private_bytes(
             encoding=serialization.Encoding.PEM,
-            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            format=serialization.PrivateFormat.PKCS8,
             encryption_algorithm=serialization.NoEncryption()))
 
         self._ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -109,6 +114,12 @@ class _SelfSignedServer:
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self._sock.bind(("127.0.0.1", 0))
         self._sock.listen(4)
+        # A timeout on the accept, so the serving thread notices `_stop`
+        # rather than sitting in `accept()` until the kernel notices the
+        # socket was closed under it. Measured on Linux: without it,
+        # `stop()`'s five-second join was most of this module's runtime --
+        # 45 s for 18 tests, against 3 s with it.
+        self._sock.settimeout(0.3)
         self.port = self._sock.getsockname()[1]
         self.handshakes = []
         # What arrived after the handshake. A pin that is judged too late
@@ -136,18 +147,22 @@ class _SelfSignedServer:
         while not self._stop.is_set():
             try:
                 raw, _addr = self._sock.accept()
+            except socket.timeout:
+                continue
             except OSError:
                 return
             try:
                 with self._ctx.wrap_socket(raw, server_side=True) as tls:
                     self.handshakes.append(True)
-                    tls.settimeout(2)
-                    try:
-                        self.received.append(tls.recv(65536))
-                    except Exception:
-                        self.received.append(b"")
+                    # One second, not two: a client that is going to
+                    # send has sent by now, and a mismatch case pays
+                    # this wait once per test. Measured on Linux, the
+                    # module went from 41 s to 23 s.
+                    tls.settimeout(1)
+                    self.received.append(self._read_request(tls))
                     tls.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
                                 b"Content-Type: application/json\r\n\r\n{}")
+                    self._drain(tls)
             except Exception:
                 self.handshakes.append(False)
             finally:
@@ -155,6 +170,51 @@ class _SelfSignedServer:
                     raw.close()
                 except OSError:
                     pass
+
+    @staticmethod
+    def _read_request(tls):
+        """Headers, then exactly the declared body. Both, deliberately.
+
+        A single `recv` returns whatever has arrived, which is not
+        necessarily the whole request -- and closing a socket with unread
+        bytes still in its receive queue makes Linux answer RST rather
+        than FIN, which reaches the client as
+        `ConnectionResetError: [Errno 104]` *instead of* the response it
+        had already been sent. Measured: seven of this file's tests passed
+        on macOS and failed that way on every Linux runner. macOS is the
+        forgiving one here, so the harness has to be correct rather than
+        lucky.
+        """
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = tls.recv(65536)
+            if not chunk:
+                return data
+            data += chunk
+        head, body = data.split(b"\r\n\r\n", 1)
+        length = 0
+        for line in head.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                try:
+                    length = int(line.split(b":", 1)[1].strip())
+                except ValueError:
+                    length = 0
+        while len(body) < length:
+            chunk = tls.recv(65536)
+            if not chunk:
+                break
+            body += chunk
+        return head + b"\r\n\r\n" + body
+
+    @staticmethod
+    def _drain(tls):
+        """Let the client read the response before the socket goes away."""
+        try:
+            tls.settimeout(0.2)
+            while tls.recv(65536):
+                pass
+        except Exception:
+            pass
 
     @property
     def url(self):
@@ -270,6 +330,15 @@ class TestThePinDecidesTheConnection(PinCase):
         session = _HttpSession()
         session.pin_sha256 = other.fingerprint
         self.post(session, srv.url)
+        # Waited for, not read straight away: the server appends from its
+        # own thread, and the client is finished the moment the pin fails.
+        # Reading it immediately was a race that a shorter server timeout
+        # exposed -- green here, red on Linux.
+        import time
+
+        deadline = time.monotonic() + 10
+        while not srv.handshakes and time.monotonic() < deadline:
+            time.sleep(0.02)
         self.assertTrue(srv.handshakes,
                         "the pin was judged before any handshake, so this "
                         "proves nothing about the certificate")
