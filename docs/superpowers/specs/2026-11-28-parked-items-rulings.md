@@ -10,11 +10,39 @@ them are prose rather than checkboxes:
   git-ignored and therefore the one register a clone cannot read;
 - the branches that are finished and not landed.
 
-This document closes the third and second of those. Every item parked in a
-ledger, and every entry in a spec's limitations list, is named below with
-one of two outcomes: **fixed**, with where; or **ruled**, with the reason
-and what it costs if the ruling is wrong. Nothing is left as "deferred"
-without one of the two.
+This document closes the third and second of those. Every entry in a
+spec's limitations list, and every item parked in a ledger, reaches one of
+two outcomes here: **fixed**, with where; or **ruled**, with the reason and
+what it costs if the ruling is wrong. Nothing is left as "deferred" without
+one of the two.
+
+**How the ledger items are named, and a correction to this sentence.** The
+first version of this document said every item is "named below", and that
+was not true of it: it covered the ledgers this sweep had read and claimed
+all of them. There are **twelve** ledgers, not eight, and the four it had
+not read held 40 more parked items. Sections 14 to 20 close that gap. The
+rule from here on is explicit rather than implied: an item is named
+individually where it touches code this work may change, and by group with
+a count where a group of items shares one reason — a board that has never
+been fabricated, a note about a ledger's own prose. The inventory in
+section 14 is what makes the groups checkable, because a group ruling with
+no count is a place for an item to hide.
+
+| Ledger | Parked | Where it is closed |
+|---|---|---|
+| `2026-10-30-agent-layer` | 2 rulings + 19 minors | §1, §20 |
+| `2026-10-31-raccoon-tap-fab-release` | 32 minors | §14 |
+| `2026-11-06-security-audit-remediation` | 22 minors | §11, §13 |
+| `2026-11-07-c2-listeners` | 1 minor | §15 |
+| `2026-11-08-agent-llm-providers` | 11 minors | §2, §20 |
+| `2026-11-10-deps` | none | §10 |
+| `2026-11-12-dns-rescue-channel` | 4 minors | §16 |
+| `2026-11-16-e2e-docker-lab` | 5 parked lines | §4 |
+| `2026-11-20-operator-shell-login-shell` | 13 minors | §5, §20 |
+| `2026-11-23-operator-shell-window-look` | 3 minors | §7, §17 |
+| `2026-11-26-operator-shell-device-designation` | 9 minors | §18 |
+| `2026-11-26-recorded-leftovers` | 6 minors | §19 |
+| `2026-11-27-implant-way-out` | carried by its branch | §12 |
 
 Plan checkboxes are deliberately not a register here. 884 of them are
 unticked across `docs/superpowers/plans/`, while every plan's declared
@@ -300,8 +328,226 @@ on `tools/e2e_lab.py`, and a mutation check on each round's new rules.
 These are not parked items: they are *Known limits* entries with their own
 section in `docs/AGENT.md`, each written as a property of an arrangement
 rather than as something left undone. They are untouched here, and the
-twelve remaining deferred minors keep the reviewer's judgement that each
-was not worth holding a change for.
+**eighteen** deferred minors in that register keep the reviewer's
+judgement that each was not worth holding a change for. (This said
+"twelve", counted with a pattern that missed the six whose bold title
+wraps to a second line. The register and `_OPEN_FINDINGS` both hold
+eighteen, and `test_docs.py` compares the two counts, which is how the
+mistake was in this document and not in them.)
+
+## 14. The fab-and-release ledger (`2026-10-31-raccoon-tap-fab-release`)
+
+Thirty-two deferred minors, the largest parked set in any ledger, and
+**every one of them is out of bounds for this work.** Measured rather than
+assumed — each item names a file, and the files are these:
+
+| Named in the items | Tree |
+|---|---|
+| `gen_pcb.py`, `route_pcb.py`, `check_kicad.py`, `netlist.yaml`, `scratch_drc_check.py`, `scratch_route_check.py` | `hardware/` |
+| `sexp_parser.py`, `analyze_schematic.py` | `vendor/kicad-happy/` |
+
+`hardware/` may not change in this sweep, and the reason is the stronger
+form of the ruling rather than a boundary someone drew: **nothing in it has
+ever been built or measured.** Twenty-two of the thirty-two are statements
+about a board — an impedance over a plate gap that was never computed, a
+taper disclosure that is 24 % outside the USB3 window, a junction
+temperature printed without "placeholder", a claim that only entries 1–3 of
+112 were excerpted, a quotation that is not in the document it cites. Not
+one of them can be *checked* without the board, and editing the prose
+around an unmeasured number would make the register look answered while
+the number stayed unmeasured. `vendor/` may not change either, and for the
+plainer reason: it is somebody else's code.
+
+Six are about the ledger's and README's own prose — process noise in a
+project document, a brittle `~line 8743` reference, a selftest path under
+`.superpowers/` that does not persist, absolute `/Users/derbenji` paths in
+committed JSON. The last of those is the only one with a consequence
+outside `hardware/`: a committed file naming a developer's home directory.
+It is in `hardware/`, so it stays, and it is written down here so that
+whoever may touch that tree knows it is there.
+
+**Ruled: all thirty-two stay, as out of bounds.** Cost if wrong: a board
+nobody has fabricated carries documentation that overstates what was
+measured, and the one privacy-shaped item — home-directory paths in
+committed JSON — waits for whoever is allowed into that tree. Both are
+visible here rather than only in a git-ignored ledger, which is the part
+this document can actually change.
+
+## 15. The listener ledger (`2026-11-07-c2-listeners`)
+
+One parked item: "the surviving 'correction to the audit's severity'".
+That is not an undone thing — it is an entry in *Known limits* under its
+own heading, **Found while hardening, not by the audit**, where it records
+that one finding's severity was read wrongly by the audit and says which
+way. **Ruled: it belongs in that register and not in this one.** Cost if
+wrong: nil; the two registers would say the same thing twice.
+
+## 16. The DNS rescue channel (`2026-11-12-dns-rescue-channel`)
+
+Four parked items, one of which turned out to be an ask rather than a
+ruling.
+
+- **Fixed: the latch's reason now sits at the assignment.** The item said
+  the latch is set before the single UDP query, "deliberate — retrying is
+  a rate — but it deserves a comment at the assignment rather than only
+  this line." `software/c2/beacon.py` carries it now, with the cost named
+  beside it: one dropped packet means no rescue until an upstream leg
+  recovers and clears the latch.
+- **Ruled: `_rescue_sent` is instance state, so a beacon in a restart loop
+  sends one rescue per restart.** Bounded by the restart rate, and an
+  implant crash-looping has larger problems than its rescue rate. Cost if
+  wrong: a crash-looping implant is noisier than a healthy one, on a
+  channel whose whole premise is scarcity.
+- **Ruled: several beacons behind one resolver each send their own
+  rescue.** Correct per beacon, and a fleet-wide outage is exactly when an
+  operator wants to hear from all of them. Cost if wrong: N queries arrive
+  together, which is the signature of the outage rather than of the
+  implants.
+- **Ruled: the diagnosis says "SMB: not tried; QUIC: not tried" whenever
+  DNS answers.** Pre-existing ladder behaviour — the ladder
+  short-circuits at the first leg that returns — and honest as written.
+  Cost if wrong: an operator reading a rescue learns that DNS worked and
+  nothing about whether SMB and QUIC would have. Changing it means trying
+  legs whose only purpose was to be skipped, which is traffic, which is
+  what the ladder exists to avoid.
+
+## 17. The window's look, the ledger rather than the spec
+(`2026-11-23-operator-shell-window-look`)
+
+Section 7 ruled that spec's limitations list. Its ledger holds three more,
+and one of them was live.
+
+- **Fixed: the behavioural-test floor.** The item recorded "the floor is
+  137 against a real 138, one test of slack, where its own comment argues
+  against slack". Measured when it was read: floor 138, real count **155**
+  — seventeen of slack, in a test written because a named safety test was
+  once deleted while the total *rose* from 231 to 246. Raised to 153, two
+  under the real count, which is the distance every earlier step in that
+  comment kept, and held by a mutation: three tests disabled fails at 153
+  and passes at 138.
+- **Already answered: the unlinked screenshot.**
+  `docs/screenshots/37_operator_shell_window.png` was counted by the
+  README badge and linked from no document. It is linked from
+  [`docs/TUNNEL.md`](../../TUNNEL.md) now.
+- **Ruled: the spec's `server.py` line references.** The item asked that
+  the next reader know they were taken at `500b9cf`. They are in a dated
+  design document whose own note says line references rot; naming the
+  commit in this document is the cheaper half of that ask and is done by
+  this sentence. Cost if wrong: a reader follows a line number into
+  unrelated code, in a document that already warns them.
+
+## 18. The device designation (`2026-11-26-...-device-designation`), ledger
+
+Section 8 ruled the parked ownership question. Its ledger holds nine
+deferred minors, and reading them against the code showed most had been
+answered by later work rather than left:
+
+- **Fixed in this sweep: the kept `404`.** "The kept `404` for a dead
+  designation is pinned by no test" was true. It is pinned now — the
+  refusal names the dead designation, leaves it on disk, and repeats —
+  with the mutation that holds it: a refusal that `os.unlink`s the file
+  fails that test.
+- **Fixed in this sweep: the designation file's hostile shapes.** The
+  non-string guard on the file side (item 5) is covered by
+  `test_a_designation_file_that_names_no_string_names_nothing` and
+  `..._reaches_no_route_as_a_name`; `null` and unparseable bytes were not,
+  and now are.
+- **Already answered: the 82-column line** (`test_operator_shell.py:554`
+  is 30 characters today) and **the spec's "pending approval" header**,
+  which no longer appears in any document.
+- **Ruled: the spec's drifted line references** (`:9423`, `:9547`,
+  `:1849`, `:1850`, `:2160`). Same ruling as §17's third item, same cost.
+- **Ruled: three observations about the mutation evidence itself** —
+  mutation 3 was coarser than the brief intended, test 5 is killed by no
+  mutation that only it kills, and one sentence about the picker is true
+  of the no-designation state only. These are judgements on a finished
+  review's rigour, not properties of the code. Cost if wrong: a future
+  reader over-trusts that round's mutation table. It is written down here,
+  which is the remedy available.
+- **Ruled: the spec's "Both rows arise in ordinary use"** is a qualitative
+  frequency claim with no measurement behind it. Cost if wrong: a design
+  document implies a case is common when nobody counted. Measuring it
+  needs a deployment.
+
+## 19. The recorded leftovers (`2026-11-26-recorded-leftovers`), ledger
+
+Section 9 ruled the parked items. Six deferred minors remained:
+
+- **Fixed in this sweep: no test for a designation file holding `null` or
+  invalid JSON** — "both correct by reading", and now read by a test, with
+  the two mutations that hold it.
+- **Ruled: the `flushed` and `ended` docstrings omit the 5 s join.** True
+  of the recorder's prose. Cost if wrong: a reader believes the recorder
+  is closed the moment `ended` returns, when a thread may still be joining
+  for up to five seconds. Narrow, and the constant is named in the code
+  beside the join.
+- **Ruled: the 20 s deadline is longer than the event it waits on needs.**
+  It matches the module's own `wait_for`, which is the consistency worth
+  more than the tightness. Cost if wrong: a test that would fail takes
+  20 s to say so.
+- **Ruled: the falsy-equivalence test covers 6 of the 12 routes.**
+  `from-burp`, `avenum`, `rdp` and `beacon-gen` could join it. Cost if
+  wrong: a falsy-coercion regression on one of the four uncovered routes
+  is caught by nothing. This is the one item in this section that a future
+  session should prefer to fix over re-ruling.
+- **Ruled: `test_operator_shell.py` imports helpers from
+  `test_c2_server`**, coupling two modules' import side effects. Cost if
+  wrong: a change to one module's import-time behaviour breaks the other
+  in a way whose cause is not where the failure is. Real, and the
+  alternative — a third module for two helpers — has its own cost.
+- **Ruled: the twelve-route equivalence probe was a throwaway in a temp
+  directory**, so the bound it produced cannot be re-derived from the
+  repository. Cost if wrong: that number is a claim nobody can re-check.
+  Named here for that reason.
+
+## 20. The deferred minors of the three big ledgers
+
+Forty-three items across `2026-10-30-agent-layer` (19),
+`2026-11-08-agent-llm-providers` (11) and
+`2026-11-20-operator-shell-login-shell` (13). Sections 1, 2 and 5 ruled
+each ledger's *parked* questions; these are its reviewers' deferred
+minors, and they fall into three groups.
+
+**Group A — thirteen notes on a ledger's or test's own prose and shape.**
+Two blank lines before a banner, a line at 82 columns, an unused
+`_FakeSource.kind`, a `ResourceWarning` that predates its task, a
+mutation log without its diffs, a spec still citing `beacon.py:3249`, a
+sentence that wraps on a narrow card. **Ruled: they stay.** Cost if wrong:
+a reader meets prose that is slightly less precise than the code. Two of
+the thirteen were checked against the code and are no longer true, which
+is why they are not individually argued here.
+
+**Group B — nine test-rigour observations.** A tautological assertion that
+tests half its inputs, a search test that asserts only that nothing was
+raised, a helper that pins both ends of a range but leaves `\u007e` and
+`\u2010` untested, a timing assertion that could flake on a loaded
+machine, reversals that add a contradicting sentence rather than swap
+words. **Ruled: they stay, and they are the group a future session should
+spend its time on first**, because each one is a test that may already be
+weaker than it reads. Cost if wrong: a regression in exactly those places
+passes.
+
+**Group C — four edges of the agent layer's safety allow-list, named
+individually because they are the only ones with a security consequence.**
+
+| Item | What it permits | Why it stays |
+|---|---|---|
+| `nft add rule` / `nft insert rule` are free while `delete`/`flush` are hard | adding a DROP rule cuts C2 as surely as flushing the table does | the asymmetry is in a frozen tier whose table is the agent layer's contract; narrowing it is a change to what the model may do at all, which is the operator's model of the tool |
+| `man -P sh …` | `man` running a pager that executes | the same: `man` is on the allow-list as a reader, and the flag that turns it into an exec is one of a family (`less`, `git`, `vi` all have one) that a single patch would not close |
+| `sudo -u alice nmap …` is returned unmodified by `enforce_scan_limits` | a scan without the limits the wrapper exists to impose | needs a per-wrapper value-flag table, which the ledger's own reviewer sized as more than a minor |
+| `validate_script` ignores its language parameter | every Python script is rejected on shell punctuation | a refusal that is too strict, not too loose — it fails closed, which is why it is last here |
+
+**Ruled: all four stay, and the first three are real.** Cost if wrong, and
+it is worth stating without softening: an agent run that reaches the
+safety layer with a crafted argument can add a firewall rule that cuts its
+own C2, run a shell through a pager, or scan outside the limits the
+wrapper imposes. What bounds it is that reaching that layer at all means
+the model is already executing — the layer is a second fence, not the
+first — and that `safety.py` is 1652 lines against the 890 its own ledger
+already called past the threshold, so the honest fix is the split that
+same ledger's nineteenth item asks for and not four more special cases in
+a file that is already too large to reason about. That split is a plan,
+not a minor, and naming it here is this document's whole purpose.
 
 ---
 

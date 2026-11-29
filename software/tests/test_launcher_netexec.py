@@ -32,6 +32,35 @@ What it can do, and is held to here:
   * keep the `||`. One tool that will not install must not stop the team
     server from starting -- the same bargain the Dockerfile's install
     makes, for the same reason.
+
+**And the implant cannot have it at all.** That is the harder claim, so it
+was measured twice more rather than inferred from the version above.
+
+*Every* aardwolf release, not just the pinned one, read off PyPI's own
+index:
+
+    0.2.11  manylinux x86_64 only
+    0.2.12  macOS arm64, manylinux x86_64, i686, Windows
+    0.2.13  the same four
+    0.2.14  sdist only, no wheels at all
+    0.2.16  cp311-abi3: macOS arm64, manylinux_2_28 x86_64, Windows
+    0.2.17  the same three
+
+Not one Linux aarch64 wheel in the project's history. And upstream is not
+about to remove the dependency -- NetExec's `pyproject.toml` on `main`,
+fetched the same day, still opens its `dependencies` list with
+`aardwolf>=0.2.17`, hard and not an extra.
+
+So putting `nxc` on the device needs one of exactly three things: a Rust
+toolchain on an implant impersonating an IP phone, which
+`test_implant_provisioning.py` holds absent; a binary wheel built
+elsewhere and shipped into the image, which is a supply-chain decision and
+not a provisioning line; or NetExec installed without its dependencies,
+which resolves a command that then fails on use. The first two are refused
+by this repository's own constraints and the third would be a lie told by
+a `command -v` check. `TestTheImplantProvisioningIsHonestAboutNxc` below
+holds the honest outcome: neither provisioning path installs it, and both
+scripts say why in a comment.
 """
 
 import os
