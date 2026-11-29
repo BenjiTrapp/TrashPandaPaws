@@ -412,6 +412,11 @@ class RadioCase(RungCase):
         # path and the real one is pinned by `test_docs`.
         self.kernel_rules = []
         self.kernel_addresses = {}
+        # And the routes in this rung's own table, as `ip route show
+        # table 100` prints them -- without the table token, which that
+        # command does not print. A test can seed an operator's own:
+        # nothing reserves table 100.
+        self.kernel_table_routes = []
         # What this host calls its routing tables, when it calls them
         # anything: iproute2 prints `lookup guest` for table 100 if
         # `rt_tables.d` names it, measured -- and a reader that matched
@@ -513,7 +518,34 @@ class RadioCase(RungCase):
                 address, _, bits = argv[3].partition("/")
                 addresses[address] = int(bits) if bits.isdecimal() else 24
             elif argv[:3] == ["ip", "addr", "del"] and len(argv) > 3:
-                addresses.pop(argv[3].partition("/")[0], None)
+                # **The prefix has to match**, which the kernel insists
+                # on: `ip addr del 192.168.9.42/24` against a /22
+                # answers "Address not found" and leaves it configured
+                # -- measured. This dropped the prefix and deleted by
+                # address alone, so the whole lease-prefix apparatus
+                # this rung reasons about over five screens was pinned
+                # only by the command *string* and no test in the suite
+                # could fail a wrong-prefix delete.
+                address, _, bits = argv[3].partition("/")
+                if addresses.get(address) == (int(bits) if bits.isdecimal()
+                                              else None):
+                    addresses.pop(address, None)
+            elif argv[:4] == ["ip", "route", "show", "table"]:
+                return 0, "".join("%s\n" % spec
+                                  for spec in self.kernel_table_routes)
+            elif argv[:3] == ["ip", "route", "replace"] and "table" in argv:
+                spec = " ".join(argv[3:argv.index("table")])
+                if spec not in self.kernel_table_routes:
+                    self.kernel_table_routes.append(spec)
+            elif argv[:3] == ["ip", "route", "del"] and "table" in argv:
+                wanted = " ".join(argv[3:argv.index("table")])
+                self.kernel_table_routes[:] = [
+                    spec for spec in self.kernel_table_routes
+                    if not (spec.split()[:1] == wanted.split()[:1]
+                            and (" dev %s" % argv[argv.index("dev") + 1])
+                            in " %s " % spec)]
+            elif argv[:4] == ["ip", "route", "flush", "table"]:
+                self.kernel_table_routes[:] = []
             if argv[0] == "dhclient":
                 for index, token in enumerate(argv):
                     # The **acquire** writes the lease, and only it: the
@@ -652,6 +684,16 @@ class TestTheRadioVerb(RadioCase):
             with self.subTest(argv=argv):
                 self.assertIn("-sf", argv)
                 self.assertIn("/bin/true", argv)
+                # **And no name.** Debian's dhclient.conf sends the
+                # system hostname in option 12, measured against a real
+                # server: the cover name out of `configs/raccoon.yaml`
+                # on a guest WLAN, under a MAC whose digits do not match
+                # it. An empty config file is the whole of the fix, and
+                # the lease still carries the address, the mask and the
+                # router.
+                self.assertEqual(argv[argv.index("-cf") + 1], "/dev/null",
+                                 "this client announces the device's "
+                                 "hostname to the network it is hiding on")
         acquire = dhclient[-1]
         self.assertEqual(acquire[acquire.index("-sf") + 1], "/bin/true",
                          "dhclient's own script installs a default route, "
@@ -894,7 +936,7 @@ class TestTheRadioVerb(RadioCase):
 
         self.assertIn("[error]", answer)
         joined = [" ".join(argv) for argv in ran]
-        for undo in ("ip route flush table 100",
+        for undo in ("ip route del default dev wlan0 table 100",
                      "ip addr del 192.168.9.42/24 dev wlan0",
                      "iw dev wlan0 disconnect",
                      "ip link set wlan0 down"):
@@ -1087,6 +1129,166 @@ class TestTheRadioVerb(RadioCase):
                       "%r" % (joined,))
         self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999",
                       joined)
+
+    def test_a_route_that_is_not_this_rungs_is_not_this_rungs_to_delete(self):
+        # The rollback ran `ip route flush table 100`, which deletes
+        # every route an operator has in that table -- on devices this
+        # rung has never named -- and nothing here could put one back.
+        # Nothing reserves table 100: it is the number every Linux
+        # policy-routing document uses for its example, which is the
+        # ruling `_RADIO_RULE_PREF` already makes about the *rules* in
+        # it. Measured on a real kernel: three operator routes in table
+        # 100, one of them on another interface, all gone after one
+        # rollback whose sentence says every step the rung could have
+        # taken was undone -- and whose read-back looks only at
+        # addresses and rules, so it reported the interface clean.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = ["10.200.0.0/24 via 192.168.77.1 dev wlan0",
+                  "172.30.0.0/24 dev mgmt0 scope link"]
+        self.kernel_table_routes[:] = list(theirs)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route flush" in c], [],
+                         "the rollback flushed a table it shares with "
+                         "whoever else uses 100: %r" % (joined,))
+        self.assertIn("ip route del default dev wlan0 table 100", joined)
+        for route in theirs:
+            with self.subTest(route=route):
+                self.assertIn(route, self.kernel_table_routes,
+                              "an operator's own route in table 100 was "
+                              "deleted by this rung's rollback: %r"
+                              % (self.kernel_table_routes,))
+        self.assertEqual(
+            [spec for spec in self.kernel_table_routes
+             if spec.startswith("default") and "wlan0" in spec], [],
+            "the rung's own route was left in the table: %r"
+            % (self.kernel_table_routes,))
+
+    def test_the_route_the_install_displaced_is_put_back(self):
+        # `ip route replace` overwrites a route with the same key
+        # silently, and the key this rung takes -- `default dev <iface>
+        # table 100` -- can be an operator's own. `nac_bypass` keeps
+        # exactly this ledger for the main table's default, after three
+        # rounds of review on it; this is that ruling one table over.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 192.168.77.1 dev wlan0 metric 50"
+        # And a default of theirs on **another** device in the same
+        # table, which this rung's `replace` does not touch and its
+        # rollback must not claim: the key is the device as well as the
+        # destination.
+        elsewhere = "default via 10.0.0.1 dev eth9 metric 70"
+        self.kernel_table_routes[:] = [elsewhere, theirs]
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertIn("default via 192.168.9.1 dev wlan0",
+                      self.kernel_table_routes,
+                      "the rung's own route is not installed: %r"
+                      % (self.kernel_table_routes,))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace %s table 100" % theirs, joined,
+                      "the route this rung's `replace` displaced was not put "
+                      "back: %r" % (joined,))
+        # **After the interface is downed**, because that deletes every
+        # route through it: a replay before it is a route restored three
+        # commands too early, which is the ordering `nac_bypass.stop()`
+        # was corrected for. The rung did not raise this interface here,
+        # so nothing downs it -- the claim is about the *order* of the
+        # two, which the whole list shows.
+        del joined[:]
+        joined.extend(" ".join(argv) for argv in ran)
+        replay = joined.index("ip route replace %s table 100" % theirs)
+        self.assertTrue(
+            all(index < replay for index, command in enumerate(joined)
+                if command.startswith("iw dev wlan0 disconnect")),
+            "the displaced route was replayed before the interface was "
+            "disassociated: %r" % (joined,))
+        self.assertIn(theirs, self.kernel_table_routes)
+        self.assertEqual([c for c in joined if "eth9" in c], [],
+                         "a default route on another device was read as the "
+                         "one this rung displaced: %r" % (joined,))
+        self.assertIn(elsewhere, self.kernel_table_routes)
+
+    def test_the_prefix_the_kernel_reports_beats_the_leases_guess(self):
+        # `_radio_lease` answers /24 for a lease with no `option
+        # subnet-mask`, and the state the lease's address is a candidate
+        # *for* is the one where the rule reader cannot supply a prefix
+        # -- so the guess was what got used, and `ip addr del <x>/24`
+        # against a /22 is refused by the kernel: the address stays on
+        # the radio with its lease already released. Twenty lines below,
+        # this method refuses to guess at all.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon, lease=(
+            "lease {\n  fixed-address 192.168.9.42;\n"
+            "  option subnet-mask 255.255.252.0;\n"
+            "  option routers 192.168.9.1;\n}\n"))
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(self.kernel_addresses, {"192.168.9.42": 22})
+        # The kernel as a first rollback left it: the rule gone, the
+        # address still there -- and a lease file that no longer says
+        # what length it is, which is the /24 fallback `_radio_lease`
+        # answers with.
+        self.kernel_rules[:] = []
+        with open(os.path.join(beacon._way_out_state_dir,
+                               "way_out_radio.lease"), "w") as handle:
+            handle.write("lease {\n  fixed-address 192.168.9.42;\n"
+                         "  option routers 192.168.9.1;\n}\n")
+        self.assertEqual(
+            beacon_mod._radio_lease(
+                os.path.join(beacon._way_out_state_dir,
+                             "way_out_radio.lease"))[1], 24,
+            "this test is not reproducing the case it is about")
+        ran = self.radio(beacon)
+        beacon._radio_rollback_report("wlan0", None, "a later outage")
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/22 dev wlan0", joined,
+                      "the address was deleted at the lease's guess rather "
+                      "than at the length the kernel reports: %r" % (joined,))
+        self.assertEqual(self.kernel_addresses, {})
+
+    def test_a_repeat_of_a_working_rung_still_knows_it_raised_the_radio(self):
+        # A repeat is the ordinary case -- no verb tests its own result
+        # -- and the "did this rung raise the interface" reading was
+        # made from scratch on each attempt. The second attempt found
+        # the radio up, because its own first attempt had raised it, so
+        # the teardown left it up and said "as this rung found it" with
+        # `rolled` true. Measured on a real kernel with every command
+        # succeeding. A radio left up is the detection signature on the
+        # 13 W budget this rung refuses a USB adapter over.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._radio_raised)
+        # The kernel as the first attempt left it.
+        self.sysfs(state="up")
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._radio_raised,
+                        "the repeat forgot that this process raised the "
+                        "radio, so nothing will ever put it back down")
+        del ran[:]
+
+        answer = beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip link set wlan0 down", joined,
+                      "the radio this rung raised was left up: %r"
+                      % (joined,))
+        self.assertIsNone(answer)
 
     def test_a_rule_that_is_not_this_rungs_is_not_this_rungs_to_remove(self):
         # The safety property of asking the kernel, in all three
@@ -1350,7 +1552,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertTrue(
             [c for c in joined if c.startswith("dhclient -r")],
             "the client was left renewing: %r" % (joined,))
-        self.assertIn("ip route flush table 100", joined)
+        self.assertIn("ip route del default dev wlan0 table 100", joined)
         self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
         self.assertIn("iw dev wlan0 disconnect", joined)
         self.assertEqual(beacon._way_out_source, "")
@@ -1593,7 +1795,7 @@ class TestTheRadioVerb(RadioCase):
         # And the tapped path the implant is going back to.
         self.assertEqual(beacon._proxy_session.proxies, proxies)
         joined = [" ".join(command) for command in ran]
-        self.assertIn("ip route flush table 100", joined)
+        self.assertIn("ip route del default dev wlan0 table 100", joined)
         self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined)
         # The lease's own prefix, not the /24 every other guess makes:
         # `ip addr del <address>/24` fails on a /22 guest network and
@@ -1886,7 +2088,8 @@ class TestTheRadioVerb(RadioCase):
         ran2 = self.radio(beacon, fail_at="iw dev wlan0 connect")
         beacon._exec_egress("radio")
         joined = [" ".join(argv) for argv in ran2]
-        self.assertIn("ip route flush table 100", joined, joined)
+        self.assertIn("ip route del default dev wlan0 table 100", joined,
+                      joined)
         self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined,
                       joined)
 

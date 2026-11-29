@@ -37,7 +37,19 @@ SyslogIdentifier=raccoon-scout
 PrivateTmp=true
 
 Environment="PYTHONPATH=/opt/raccoon"
-Environment="PATH=/opt/raccoon/venv/bin:/usr/local/bin:/usr/bin:/bin"
+# **`/usr/sbin` is on this PATH on purpose.** Debian puts `ip`, `iw`,
+# `bridge`, `dhclient`, `ebtables`, `arptables` and `sysctl` in
+# `/usr/sbin` and nowhere else, and a unit PATH of
+# `/usr/local/bin:/usr/bin:/bin` cannot find one of them -- measured:
+# every `subprocess.run(["iw", ...])` is a `FileNotFoundError`, which
+# these readers fold into an *empty answer*. The scout then published
+# no SSID for the life of the deployment, so the radio rung declined
+# every cycle with "the scout has seen no open SSID"; its reading of
+# the bridge's forwarding table failed the same way, so the "frames
+# from the host behind the tap" narrowing this package documents fell
+# back to "whoever speaks first" on every shipped install. The way
+# out is what first made these binaries matter to these units.
+Environment="PATH=/opt/raccoon/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 [Install]
 WantedBy=multi-user.target

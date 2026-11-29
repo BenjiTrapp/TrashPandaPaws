@@ -32,6 +32,7 @@ now, the beacon ORs them into the record, and a policy may name them.
 import base64
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -1933,6 +1934,76 @@ class TestTheScoutsReaderAndWriter(WayOutCase):
         handoff.write_borrow(self.root, {"credentials": [], "portal": None})
         self.assertEqual(
             os.stat(handoff.borrow_path(self.root)).st_mode & 0o777, 0o600)
+
+
+class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
+    """A unit's `PATH` against the binaries the code it starts invokes.
+
+    Nothing in this repository held those two together, and they
+    disagreed: Debian puts `ip`, `iw`, `bridge`, `dhclient`, `ebtables`,
+    `arptables` and `sysctl` in `/usr/sbin` and nowhere else -- measured
+    on the base image this ships on -- while the three units that run
+    this feature declared
+    `PATH=/opt/raccoon/venv/bin:/usr/local/bin:/usr/bin:/bin`.
+
+    Every one of those calls is a `FileNotFoundError`, and each reader
+    folds it into an **empty answer**: the scout published no SSID for
+    the life of the deployment, so the radio rung -- the one the design
+    calls the only thing left after rung 4 burns the port -- declined
+    every cycle with "the scout has seen no open SSID to associate
+    with"; and `bridge fdb show` failing took the scout's "frames from
+    the host behind the tap" anchor with it, which is the narrowing
+    `docs/WAY_OUT.md` rests its forged-evidence argument on. The only
+    trace was a `logger.debug` under a unit that logs at INFO.
+
+    So the agreement is a test. The commands are collected from the
+    source rather than listed here, because a list is the thing that
+    goes stale.
+    """
+
+    UNITS = {
+        "services/raccoon-scout.service": ("software/scout/scout.py",),
+        "services/raccoon-beacon.service": ("software/c2/beacon.py",),
+        "services/raccoon-implant.service": ("software/nac_bypass.py",
+                                            "software/sniffer/bridge_tap.py"),
+    }
+    # Where the base image keeps each of them, measured with `command -v`
+    # on `debian:bookworm-slim`: all of these are `/usr/sbin`, which is
+    # why a PATH of `.../usr/bin:/bin` finds none of them.
+    SBIN = ("ip", "iw", "bridge", "dhclient", "ebtables", "arptables",
+            "iptables", "sysctl", "tcpdump")
+
+    def commands(self, source: str):
+        """Every bare `argv[0]` this file hands to a subprocess."""
+        text = (REPO_ROOT / source).read_text()
+        found = set()
+        for match in re.finditer(r'(?:\[|\(|f?")\s*"?([a-z0-9_-]+)"?[ "]',
+                                 text):
+            name = match.group(1)
+            if name in self.SBIN:
+                found.add(name)
+        return found
+
+    def test_each_unit_declares_a_path_that_finds_them(self):
+        for unit, sources in self.UNITS.items():
+            declared = [line for line
+                        in (REPO_ROOT / unit).read_text().splitlines()
+                        if line.startswith('Environment="PATH=')]
+            self.assertEqual(len(declared), 1, unit)
+            path = declared[0].split("=", 2)[2].rstrip('"').split(":")
+            needed = set()
+            for source in sources:
+                needed |= self.commands(source)
+            self.assertTrue(needed,
+                            "%s runs none of the tools this test is about, "
+                            "so it is no longer checking anything" % unit)
+            with self.subTest(unit=unit, commands=sorted(needed)):
+                self.assertIn(
+                    "/usr/sbin", path,
+                    "%s runs %s, which Debian keeps in /usr/sbin, and its "
+                    "PATH is %r -- every one of those calls is a "
+                    "FileNotFoundError that this code reads as an empty "
+                    "answer" % (unit, ", ".join(sorted(needed)), path))
 
 
 if __name__ == "__main__":

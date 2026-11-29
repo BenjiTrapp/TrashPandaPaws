@@ -717,6 +717,15 @@ def _is_local(host: str) -> bool:
     name = host.split(":", 1)[0].strip().lower().rstrip(".")
     if not name:
         return False
+    # **A bracketed IPv6 literal is not a name.** `[2001:db8::1]` split
+    # on the first colon is `[2001`, which is not numeric, so this
+    # answered "a name, not an address" -- and a redirect to a *public*
+    # IPv6 address was recorded as a portal on this network, which is
+    # the one thing this function exists to refuse. There is no IPv6
+    # reader in this file at all (`observe` returns on a frame with no
+    # IPv4 layer), so the honest answer for a literal is no.
+    if name.startswith("["):
+        return False
     parts = name.split(".")
     numeric = all(part and not (set(part) - set("0123456789"))
                   for part in parts)

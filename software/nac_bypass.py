@@ -948,7 +948,14 @@ class NACBypass:
             # nothing could undo; with no script there is nothing to
             # undo.
             got = _run_quiet(
-                f"dhclient -1 -sf /bin/true -pf {_NAC_DHCP_PID} "
+                # `-cf /dev/null` for the reason the radio rung states
+                # in full: Debian's dhclient.conf sends the system
+                # hostname in option 12, measured, so this sequence
+                # announced the implant's cover name as the identity it
+                # had just taken -- a second name for the host's own MAC
+                # on the network that authenticated it.
+                f"dhclient -1 -cf /dev/null -sf /bin/true "
+                f"-pf {_NAC_DHCP_PID} "
                 f"-lf {_NAC_DHCP_LEASE} {self.bridge}",
                 timeout=_NAC_DHCP_TIMEOUT,
             )
@@ -1127,7 +1134,8 @@ class NACBypass:
             # the radio rung's client instead, which is what the shared
             # defaults did.
             _run_quiet(
-                f"dhclient -r -sf /bin/true -pf {_NAC_DHCP_PID} "
+                f"dhclient -r -cf /dev/null -sf /bin/true "
+                f"-pf {_NAC_DHCP_PID} "
                 f"-lf {_NAC_DHCP_LEASE} {self.bridge}"
             )
             self._lease_taken = False
@@ -1210,8 +1218,11 @@ class NACBypass:
             # it on the bridge and not on its VLAN child is not asking a
             # teardown to level the two.
             for device, was in self._keep_addr_was.items():
-                if was is not None:
-                    _keep_addr_write(device, was)
+                if was is not None and not _keep_addr_write(device, was):
+                    logger.warning(
+                        "nac_bypass: %s could not be put back to %r, so this "
+                        "teardown has left its own setting on %s",
+                        _keep_addr_path(device), was, device)
             self._keep_addr_was = None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)

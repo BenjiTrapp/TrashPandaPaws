@@ -1141,6 +1141,99 @@ class TestWhatItCostsWhileTheImplantIsDark(ScoutCase):
     wireless scans a minute for ever is its own signature.
     """
 
+    def bare_scout(self):
+        """A `Scout` whose own `_scan_ssids` is intact.
+
+        `self.scout()` patches that method out, which is right for every
+        other test here and wrong for the three below.
+        """
+        config = _config(c2={"way_out": {"enabled": True,
+                                         "state_dir": self.root}})
+        scout = Scout(config, self.root)
+        self.addCleanup(scout.stop)
+        return scout
+
+    def test_a_scan_that_could_not_be_made_is_not_an_empty_floor(self):
+        # `None` is not `[]`: a missing `iw` -- which the unit's own PATH
+        # managed for as long as it had no `/usr/sbin` in it -- an
+        # interface that is down, a timeout, or a driver answering
+        # `-EBUSY` all came back as "there is nothing in the air". The
+        # beacon then said "the scout has seen no open SSID to associate
+        # with" and declined rung 3 every cycle, which is a statement
+        # about this process read as a statement about the world. The
+        # scout's own `_host_macs` and the beacon's `_radio_installed`
+        # each carry this ruling already.
+        scout = self.bare_scout()
+        seen = [{"ssid": "GuestWifi", "open": True}]
+        scan = ("BSS 00:11:22:33:44:55\n"
+                "\tcapability: ESS\n"
+                "\tSSID: GuestWifi\n")
+        with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
+                mock.patch.object(scout, "_run",
+                                  lambda argv, timeout=None: (0, scan)):
+            self.assertEqual(scout._scan_ssids(), seen)
+            self.assertEqual(scout._ssids_now(), seen)
+        # And now the radio cannot be asked at all.
+        scout._scanned_at = 0.0
+        with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
+                mock.patch.object(scout, "_run",
+                                  lambda argv, timeout=None: (1, "no iw")):
+            self.assertIsNone(scout._scan_ssids(),
+                              "a scan that could not be made answered "
+                              "'there is nothing in the air'")
+            self.assertEqual(scout._ssids_now(), seen,
+                             "the last scan's SSIDs were erased by a scan "
+                             "that never ran")
+        # An empty answer from a scan that *did* run is still an answer.
+        scout._scanned_at = 0.0
+        with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
+                mock.patch.object(scout, "_run",
+                                  lambda argv, timeout=None: (0, "")):
+            self.assertEqual(scout._scan_ssids(), [])
+            self.assertEqual(scout._ssids_now(), [])
+
+    def test_a_failed_scan_is_said_above_the_units_log_level(self):
+        # `main()` configures INFO, so a `logger.debug` was no trace at
+        # all on the device where it mattered.
+        scout = self.bare_scout()
+        with mock.patch.object(scout, "_radio_iface", lambda: "wlan0"), \
+                mock.patch.object(scout, "_run",
+                                  lambda argv, timeout=None: (1, "no iw")):
+            with self.assertLogs("raccoon.scout", level="WARNING") as logs:
+                scout._scan_ssids()
+        self.assertIn("could not be scanned", "\n".join(logs.output))
+
+    def test_the_unit_can_ask_it_to_stop(self):
+        # `stop()` is what ends a capture slice --
+        # `stop_filter=lambda _: not self._running` -- and nothing in
+        # production set the flag: `systemctl stop` killed the process
+        # mid-slice, and the method was a test seam wearing a production
+        # name. `SIGTERM` is what systemd sends first.
+        import signal as signal_mod
+        from software.scout import scout as scout_mod
+
+        path = os.path.join(self.root, "raccoon.yaml")
+        with open(path, "w") as handle:
+            handle.write("c2:\n  way_out:\n    enabled: true\n"
+                         "    state_dir: %s\n" % self.root)
+        installed = {}
+        started = []
+        with mock.patch.object(signal_mod, "signal",
+                               lambda sig, handler:
+                               installed.setdefault(sig, handler)), \
+                mock.patch.object(scout_mod.Scout, "run",
+                                  lambda self, interval: started.append(self)):
+            self.assertEqual(scout_mod.main(["-c", path]), 0)
+
+        self.assertTrue(started, "the scout never started")
+        self.assertIn(signal_mod.SIGTERM, installed,
+                      "nothing in production can ask the scout to stop: %r"
+                      % (sorted(installed),))
+        self.assertTrue(started[0]._running)
+        installed[signal_mod.SIGTERM](signal_mod.SIGTERM, None)
+        self.assertFalse(started[0]._running,
+                         "the handler does not stop the scout")
+
     def test_it_sleeps_between_publishes_while_the_beacon_is_stuck(self):
         scout = self.scout()
         self.stuck()
