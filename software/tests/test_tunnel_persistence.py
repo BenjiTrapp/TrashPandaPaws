@@ -358,10 +358,41 @@ class TestTheAutorunNameComesFromTheBuild(_PersistenceCase):
     def test_a_name_without_a_block_is_stable_across_two_instances(self):
         # Two runs of one artifact on one host must agree, or an install
         # from the first could not be removed by the second.
-        first = self.beacon()._persist_name
-        second = self.beacon()._persist_name
+        #
+        # **One artifact, which this used to get by accident.** It called
+        # `self.beacon()` twice, and `_make_config` mints a fresh
+        # `os.urandom(32)` key per call -- so it was two artifacts, and it
+        # passed only while the name came from host facts alone. The
+        # implant id is an HMAC under the build's key now, so the two
+        # differ, and `persistence_name`'s own docstring says what the
+        # guarantee actually is: "the same on every run of *one artifact*
+        # on one host". A config file read twice is one artifact, which is
+        # what this builds now.
+        config = _make_config(None)
+        first = Beacon(config)._persist_name
+        second = Beacon(config)._persist_name
         self.assertEqual(first, second)
         self.assertTrue(first)
+
+    def test_two_artifacts_on_one_host_get_their_own_names(self):
+        # The other side of that, and why the change above is coherence
+        # rather than a loss: the **generator** already passes
+        # `os.urandom` to `persistence_name`, so every build it issues
+        # carries its own autorun name. Only the no-block fallback was
+        # host-derived, which made two configs on one host fight over one
+        # registry value. They no longer do.
+        #
+        # The cost, named rather than hidden: an operator who re-keys a
+        # config and runs `unpersist` will not remove the entry the old
+        # key's `persist` wrote. Changing the key is changing the
+        # artifact, and the generator's builds have always behaved this
+        # way.
+        first = self.beacon()._persist_name
+        second = self.beacon()._persist_name
+        self.assertNotEqual(
+            first, second,
+            "two artifacts share one autorun name, so one's unpersist "
+            "would remove the other's entry")
 
     def test_the_leak_walk_reads_tracked_files_and_not_ignored_ones(self):
         # The selection, against a tree this test owns. `.gitignore`

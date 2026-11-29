@@ -7196,8 +7196,15 @@ class Beacon:
         # install wrote is by construction the name a removal looks for.
         persist_cfg = c2.get("persistence") or {}
         # No block means a config file rather than a generated build.
-        # Derived from the implant id, which is stable for the life of a
-        # host, and not from a literal -- a literal here would be the
+        # Derived from the implant id, which is stable for the life of an
+        # **artifact** -- it was "of a host" until the id became an HMAC
+        # under the build's own key, and the distinction is the one
+        # `persistence_name`'s docstring already drew: the answer has to
+        # be the same on every run of *one artifact*, which a config file
+        # read twice is. Two configs on one host now get two names, which
+        # is what the generator's builds have always done, so the two
+        # paths agree instead of the fallback being the odd one. Not from
+        # a literal -- a literal here would be the
         # thing this field exists to remove. The id is `_generate_id`'s
         # hex digest, so its own bytes are the entropy: beacon.py's hash
         # call sites are an allow-list in the hardening tests, on purpose,
