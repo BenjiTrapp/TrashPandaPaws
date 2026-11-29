@@ -460,6 +460,14 @@ class NACBypass:
         # nine added for exactly this fact, and it sat eighty lines above
         # unconsulted.
         self._mac_taken = self._bridge_mac()
+        # **And the default route, before the bounce that deletes it.**
+        # `ip link set <bridge> down` removes every route whose device is
+        # the bridge -- measured -- so reading this in
+        # `configure_network`, three commands later, could never hold the
+        # one route it exists to put back: it caught an unrelated route
+        # through another interface and left the device with no way off
+        # the box on every path that does not install a replacement.
+        self._route_displaced = _default_routes()
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")
@@ -636,15 +644,18 @@ class NACBypass:
             logger.info("DHCP lease %s gw %s on %s",
                         address, gateway, self.bridge)
 
-        # **The default route that was there**, kept so that `stop()` can
-        # put it back. `replace` deletes whatever default route the main
-        # table held -- which is this implant's own way off the box -- and
+        # **What `ip route replace` is about to delete**, added to what
+        # the bridge bounce already took, so that `stop()` can put both
+        # back. `replace` deletes whatever default route the main table
+        # holds -- which can be this implant's own way off the box -- and
         # a teardown that deleted only the route it added left the device
         # with none at all: "the predecessor design's hardest anti-goal",
         # in this project's own words, reached by the teardown. `add`
         # instead is not the answer either: it fails with "File exists"
         # and then nothing leaves under the identity this rung just took.
-        self._route_displaced = _default_routes()
+        for route in _default_routes():
+            if route not in self._route_displaced:
+                self._route_displaced.append(route)
 
         # `replace` and not `add`, and **no flush**. The flush that stood
         # here deleted every address on the bridge; `replace` is also what
@@ -787,13 +798,6 @@ class NACBypass:
         if self._address_taken:
             _run_quiet(f"ip addr del {self._address_taken} dev {self.bridge}")
             self._address_taken = None
-        # And the default route this sequence displaced, which `ip route
-        # replace` deleted silently: without this the teardown left the
-        # device with no way off the box at all.
-        for route in self._route_displaced:
-            _run_quiet("ip route replace %s" % route)
-        self._route_displaced = []
-
         # Restore bridge-nf-call-iptables to transparent bridging default
         _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=0")
         try:
@@ -815,6 +819,18 @@ class NACBypass:
                 f"ip link set dev {self.bridge} address {self._mac_taken}")
             _run_quiet(f"ip link set {self.bridge} up")
             self._mac_taken = None
+
+        # **And the default routes this sequence displaced, last of the
+        # three.** `ip route replace default` deleted one silently and
+        # `ip link set <bridge> down` deleted every route through the
+        # bridge -- so without this the teardown left the device with no
+        # way off the box at all. After the bounce above and not before
+        # it, because that bounce deletes them again: the first form of
+        # this restored the right routes three commands too early and
+        # measured as having done nothing.
+        for route in self._route_displaced:
+            _run_quiet("ip route replace %s" % route)
+        self._route_displaced = []
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
         self.enable_eapol_forwarding()

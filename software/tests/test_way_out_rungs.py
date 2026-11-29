@@ -718,6 +718,34 @@ class TestTheRadioVerb(RadioCase):
                     "%s is %s" % (path,
                                   oct(os.stat(path).st_mode & 0o777)))
 
+    def test_a_repeat_attempt_takes_the_first_ones_address_off(self):
+        # The DHCP arm, which is the ordinary case of a second attempt: a
+        # guest network that stops answering. The rollback was called
+        # with `address=None` there, so its `ip addr del` was skipped and
+        # the *previous* attempt's address stayed on the radio after the
+        # sentence that says every step was rolled back -- with its rule
+        # and its scoped route removed, and its lease just released, so
+        # the server believes that address is free and will hand it to
+        # another client.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        # The second attempt, with DHCP failing: the lease file is still
+        # the first attempt's, which is the only record of what is
+        # configured.
+        failing = self.radio(beacon, fail_at="dhclient -1")
+        answer = beacon._exec_egress("radio")
+
+        joined = [" ".join(argv) for argv in failing]
+        self.assertIn("[error]", answer)
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the first attempt's address was left on the radio: "
+                      "%r" % (joined,))
+        self.assertIn("ip rule del from 192.168.9.42 table 100", joined)
+
     def test_every_rollback_deletes_the_lease_at_its_own_prefix(self):
         # The prefix was a parameter of `_radio_rollback` with a default
         # of 24, and a caller added later forgot it -- so on a /22 guest

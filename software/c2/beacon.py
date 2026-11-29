@@ -10933,14 +10933,26 @@ class Beacon:
             self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
         self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
+        # The address comes off in the **same** loop as the rule, and for
+        # the same reason the loop exists: an attempt that failed before
+        # it had an address of its own -- the DHCP arm is the ordinary
+        # case, a guest network that stops answering -- was called with
+        # `address=None`, so the `ip addr del` was skipped and the
+        # *previous* attempt's address stayed configured on the radio
+        # after the sentence that says every step was rolled back. Its
+        # lease had just been released, so the server believes that
+        # address is free and will hand it to another client: a duplicate
+        # address on an open network, from a device impersonating an IP
+        # phone, with no rule and no route so nothing of this implant's
+        # can even use it.
         for candidate in [address] + self._radio_lease_address(address):
             if candidate:
                 self._radio_run(["ip", "rule", "del", "from", candidate,
                                  "table", self._RADIO_TABLE],
                                 timeout=self._RADIO_TIMEOUT)
-        if address:
-            self._radio_run(["ip", "addr", "del", "%s/%d" % (address, prefix),
-                             "dev", iface], timeout=self._RADIO_TIMEOUT)
+                self._radio_run(["ip", "addr", "del",
+                                 "%s/%d" % (candidate, prefix),
+                                 "dev", iface], timeout=self._RADIO_TIMEOUT)
         self._radio_run(["iw", "dev", iface, "disconnect"],
                         timeout=self._RADIO_TIMEOUT)
         # **Down only if this rung raised it.** An interface that was
@@ -11200,9 +11212,11 @@ class Beacon:
     def _radio_lease_address(self, already) -> List[str]:
         """The address a previous attempt's lease named, if it is still there.
 
-        So a rollback can remove a source rule this attempt never
-        installed. The lease is the only record of it that survives a
-        restart of this process.
+        So a rollback can remove a source rule **and an address** this
+        attempt never installed. The lease is the only record of either
+        that survives a restart of this process, and an attempt that
+        failed before it had an address of its own is the ordinary case:
+        a guest network that stops answering DHCP.
         """
         if not self._way_out_state_dir:
             return []

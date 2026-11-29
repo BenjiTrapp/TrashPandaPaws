@@ -3662,6 +3662,13 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")
+        self.claim("the `permanent` entries are not devices",
+                   "a port's own address is in that table",
+                   "why a port's own entries are not read as the host's")
+        self.claim("it detects that state the only way a kernel can "
+                   "answer it",
+                   "an address neither of its ports owns",
+                   "how the scout detects a taken identity")
         self.claim("the previous attempt's dhcp client is released before "
                    "a new one starts",
                    "overwrites a pid file",

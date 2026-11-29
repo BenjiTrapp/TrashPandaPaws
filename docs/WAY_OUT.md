@@ -70,7 +70,18 @@ narrowed:
   kernel's record of what it has actually seen on the port the host is on,
   re-read on every publish because a bridge learns and ages entries while
   the implant is dark. Only when that cannot be read at all does the scout
-  fall back to the first request it sees;
+  fall back to the first request it sees. **The `permanent` entries are
+  not devices**: a port's own address is in that table, and a bridge
+  takes the lowest of its two ports' addresses, so counting them made
+  the implant's own traffic the host's evidence on a board whose
+  downstream NIC has the lower MAC — which the reference board's does;
+- and once **rung 4 is active** the bridge wears the host's address, so
+  the kernel refuses to learn that address on the port and the scout
+  cannot find it there. It detects that state the only way a kernel can
+  answer it — a bridge wearing an address neither of its ports owns —
+  reads its own address from the switch-facing NIC instead, and adds the
+  host's back. Without that, taking the identity left the scout blind
+  for the rest of the deployment and rung 2 with nothing to borrow;
 - a credential is borrowed only from a `CONNECT` to a proxy on this
   network that **answered `407`** on an earlier `CONNECT` of its own — the
   rung answers a refusal, so the refusal has to have happened;

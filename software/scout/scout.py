@@ -469,15 +469,14 @@ class Scout(object):
     def _fresh_evidence(self) -> Evidence:
         """An empty table, anchored to this port and this implant.
 
-        One place, because the order matters: the host's MACs are read
-        first and `_own_mac` is asked against them, so that a bridge
-        wearing the host's address -- which is what rung 4 leaves behind
-        -- does not make this implant's own address equal to the host's
-        and drop every frame from it.
+        One place, because both readings answer the same question -- is
+        the bridge wearing an address `nac_bypass` put there -- and they
+        have to agree: if they did not, the scout would either drop every
+        frame from the host as its own or read its own traffic as the
+        host's. `_taken_identity` is the one reader.
         """
-        host_macs = self._host_macs()
-        return Evidence(own_mac=self._own_mac(host_macs),
-                        host_macs=host_macs)
+        return Evidence(own_mac=self._own_mac(),
+                        host_macs=self._host_macs())
 
     def _host_macs(self) -> Optional[List[str]]:
         """The MACs the bridge learned on the downstream port, or None.
@@ -492,6 +491,27 @@ class Scout(object):
         handling, not a device behind the port. One check, not two: the
         broadcast address has the group bit set, so a second test for it
         by name would be a branch no input can reach.
+
+        **And every `permanent` entry**, which is what "learned" means
+        and what this method had not kept to: a bridge port's own unicast
+        address is in its table as `permanent`, so on a device whose
+        downstream NIC has the lower MAC -- the bridge then inherits it,
+        and the reference board's Realtek adapter sorts below every
+        Raspberry Pi OUI -- the bridge's *own* address was read as a
+        device behind the port. `_own_mac` then saw a collision on a
+        build where `nac_bypass` had never run, moved to the upstream
+        NIC, and the implant's own traffic on `br0` became the host's
+        evidence: its own C2 proxy password published as a captured
+        credential, and its own address reported to the operator as the
+        host's.
+
+        **And the bridge's own address when it is wearing the host's**,
+        which the kernel will not learn: it drops a frame whose source is
+        the bridge's address with "received packet on <port> with own
+        address as source address" and never adds it to this table. So
+        after rung 4 the one MAC that *is* the host's is the one entry
+        missing, and `_from_the_host` answered False for every frame from
+        it. `_own_mac` names that case; this adds the address back.
         """
         code, output = self._run(["bridge", "fdb", "show", "br",
                                   self.bridge, "dev", self.downstream])
@@ -513,17 +533,53 @@ class Scout(object):
                     continue            # a group address, broadcast included
             except ValueError:
                 continue
+            if "permanent" in parts:
+                continue                # the port's own, not a device on it
             if mac not in found:
                 found.append(mac)
+        taken = self._taken_identity()
+        if taken and taken not in found:
+            found.append(taken)
         return found or None
 
-    def _own_mac(self, host_macs=None) -> Optional[str]:
+    def _taken_identity(self) -> Optional[str]:
+        """The host's MAC if the bridge is wearing it, else None.
+
+        Asked of the two ports rather than of the fdb, because the fdb
+        cannot answer: a bridge normally takes the lowest of its ports'
+        addresses, so an address that is *neither* port's is one
+        `nac_bypass` wrote -- which is what rung 4 is. The first form of
+        this check looked for the bridge's address among the MACs the
+        bridge had learned, and the kernel refuses to learn exactly that
+        one, so it could never fire.
+
+        Nothing else writes the bridge's address: `network.bridge_mac`
+        has no reader anywhere in the tree.
+        """
+        mine = self._iface_mac(self.bridge)
+        if not mine:
+            return None
+        ports = {self._iface_mac(self.upstream),
+                 self._iface_mac(self.downstream)}
+        if None in ports or not ports:
+            # Both ports have to be readable for "neither port's" to
+            # mean anything. Unreadable answers "not taken", which keeps
+            # the bridge's own address as this implant's -- the reading
+            # this had before the question was asked at all, and the
+            # conservative one: it costs the scout the host's frames
+            # while rung 4 is active, where the other direction would
+            # publish the implant's own traffic as the host's on every
+            # build.
+            return None
+        return None if mine in ports else mine
+
+    def _own_mac(self) -> Optional[str]:
         """This implant's own address, so it is not read as the host.
 
         The bridge's, and **the upstream NIC's when the bridge is wearing
-        the host's**. `nac_bypass` writes the downstream host's MAC onto
-        the bridge -- that is what rung 4 *is* -- and `Evidence` drops
-        every frame whose source equals this value as the implant's own.
+        an address that is neither port's** -- which is one `nac_bypass`
+        wrote, because that is what rung 4 is. `Evidence` drops every
+        frame whose source equals this value as the implant's own.
         So on a build with `nac_bypass.enabled: true`, and on any build
         after rung 4 has fired, the two collided and the scout went blind
         for the rest of the deployment: no flags, no resolvers, no
@@ -531,6 +587,16 @@ class Scout(object):
         host has none of them. Rung 2 depends entirely on that reading.
         `ip link set dev <bridge> address` changes only the bridge, so
         the switch-facing NIC still carries the real one.
+
+        **Asked of the ports and not of the forwarding table**: the first
+        form of this check looked for the bridge's address among the MACs
+        the bridge had *learned* on the downstream port, and the kernel
+        refuses to learn that address at all -- it drops the frame with
+        "received packet on <port> with own address as source address" --
+        so the branch could never fire on real hardware. The test that
+        proved it fed a table no kernel produces. A bridge normally takes
+        the lowest of its two ports' addresses, so one that matches
+        neither is one somebody wrote.
 
         The residual limit, which no L2 reading can close and the page
         states: once the ebtables SNAT is in, this implant's own egress
@@ -540,18 +606,18 @@ class Scout(object):
         to collect because it could not find its own MAC would be worse
         than one that occasionally reads its own traffic.
         """
-        mine = self._iface_mac(self.bridge)
-        if mine and host_macs and mine in host_macs:
+        taken = self._taken_identity()
+        if taken:
             upstream = self._iface_mac(self.upstream)
             logger.info(
-                "scout: the bridge is wearing %s, which is an address it "
-                "learned on %s -- so nac_bypass has taken the host's "
+                "scout: the bridge is wearing %s, which is neither port's "
+                "own address -- so nac_bypass has taken the host's "
                 "identity. This implant's own address is read from %s (%s) "
                 "instead, or every frame from the host would be dropped as "
                 "this implant's own",
-                mine, self.downstream, self.upstream, upstream or "unknown")
+                taken, self.upstream, upstream or "unknown")
             return upstream
-        return mine
+        return self._iface_mac(self.bridge)
 
     def _iface_mac(self, iface: str) -> Optional[str]:
         """One interface's address from sysfs, lowercased, or None."""

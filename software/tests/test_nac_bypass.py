@@ -786,31 +786,63 @@ class TestTeardown(_TheBridgeAgrees):
         # anti-goal", reached by the teardown. `add` instead is not the
         # answer either: it fails with "File exists", and then nothing
         # leaves under the identity the rung just took.
-        mock_run.return_value = _completed(
-            stdout="default via 192.168.77.1 dev br0 proto dhcp metric 100\n")
+        route = "default via 192.168.77.1 dev br0 proto dhcp metric 100"
+        # Two different answers, because the two reads see two different
+        # tables: the bridge's own default route is gone by the time
+        # `configure_network` looks -- `ip link set <bridge> down` took
+        # it -- and what is left is the route through another interface.
+        # Both have to be kept, so the second read extends the first
+        # rather than replacing it.
+        other = "default via 172.17.0.1 dev eth0"
+        answers = [route + "\n", other + "\n"]
+
+        def ran_run(command, *_args, **_kwargs):
+            # Keyed on the command, because `stop()` also runs
+            # `enable_eapol_forwarding` through `_run`.
+            if command == "ip route show default":
+                return _completed(stdout=answers.pop(0) if answers else "")
+            return _completed()
+
+        mock_run.side_effect = ran_run
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         nac.victim_ip = "10.0.0.9"
         nac.gateway_ip = "10.0.0.254"
-        nac._mac_taken = "00:11:22:33:44:55"
+        # Through the real `apply_rewrite_rules`, because **that** is
+        # where the route has to be read: `ip link set <bridge> down`
+        # deletes every route through the bridge, so reading it in
+        # `configure_network` three commands later caught an unrelated
+        # route through another interface and left the device with no way
+        # off the box.
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+        self.assertEqual(nac._route_displaced, [route],
+                         "the route that was there was not read before the "
+                         "bridge went down")
         nac.configure_network()
-        self.assertEqual(
-            nac._route_displaced,
-            ["default via 192.168.77.1 dev br0 proto dhcp metric 100"],
-            "the route that was there was not read")
+        self.assertEqual(nac._route_displaced, [route, other],
+                         "the second read replaced the first instead of "
+                         "adding to it")
         nac.stop()
 
         ran = [call[0][0] for call in mock_rq.call_args_list]
         self.assertIn("ip route del default via 10.0.0.254 dev br0", ran)
-        self.assertIn("ip route replace default via 192.168.77.1 dev br0 "
-                      "proto dhcp metric 100", ran,
+        self.assertIn("ip route replace " + other, ran)
+        self.assertIn("ip route replace " + route, ran,
                       "the displaced default route was not put back: %r"
                       % (ran,))
+        # After the teardown's own bridge bounce, which deletes every
+        # route through the bridge again -- the first form of this
+        # restored the right route three commands too early and measured
+        # as having done nothing.
+        self.assertLess(ran.index("ip link set br0 up"),
+                        ran.index("ip route replace " + route),
+                        "the route was restored before the bounce that "
+                        "deletes it: %r" % (ran,))
         self.assertLess(ran.index("ip route del default via 10.0.0.254 "
                                   "dev br0"),
-                        ran.index("ip route replace default via "
-                                  "192.168.77.1 dev br0 proto dhcp "
-                                  "metric 100"),
+                        ran.index("ip route replace " + route),
                         "the old route was restored before the new one was "
                         "deleted, so the delete took the restored one")
 

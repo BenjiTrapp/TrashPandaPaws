@@ -553,10 +553,19 @@ class TestARungFourBridgeDoesNotBlindTheScout(ScoutCase):
             b"Host: proxy.lan:3128\r\n"
             b"Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=\r\n\r\n")
 
-    def sysfs(self, bridge_mac, upstream_mac="de:ad:be:ef:00:01"):
+    def sysfs(self, bridge_mac, upstream_mac="de:ad:be:ef:00:01",
+              downstream_mac="de:ad:be:ef:00:02"):
+        """The three addresses a bridged device has.
+
+        All three, because "the bridge is wearing an address that is
+        neither port's" is the question `_taken_identity` asks -- the
+        kernel will not learn the host's MAC on the port once the bridge
+        wears it, so the forwarding table cannot answer.
+        """
         root = tempfile.mkdtemp(prefix="raccoon-sysfs-")
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
-        for iface, mac in (("br0", bridge_mac), ("eth0", upstream_mac)):
+        for iface, mac in (("br0", bridge_mac), ("eth0", upstream_mac),
+                           ("eth1", downstream_mac)):
             os.makedirs(os.path.join(root, iface))
             with open(os.path.join(root, iface, "address"), "w") as handle:
                 handle.write(mac + "\n")
@@ -615,15 +624,65 @@ class TestARungFourBridgeDoesNotBlindTheScout(ScoutCase):
         self.assertEqual(set(scout.evidence.host_macs),
                          {"aa:bb:cc:dd:ee:ff"})
 
-    def test_an_unreadable_upstream_leaves_the_bridges_own_address(self):
-        # The safe direction: a scout that read no address at all would
-        # treat every frame as the host's, including its own queries on
-        # `br0`. With no upstream to fall back to, the collision is the
-        # lesser of the two -- and it is said out loud either way.
-        root = self.sysfs("aa:bb:cc:dd:ee:ff")
-        shutil.rmtree(os.path.join(root, "eth0"))
-        scout = self.built("aa:bb:cc:dd:ee:ff", sysfs=root)
-        self.assertIsNone(scout.evidence.own_mac)
+    def test_an_unreadable_port_leaves_the_bridges_own_address(self):
+        # "Neither port's" needs both ports, so an unreadable one answers
+        # "not taken" -- which is the reading this had before the
+        # question was asked at all, and the conservative one: it costs
+        # the scout the host's frames while rung 4 is active, where the
+        # other direction would publish the implant's own traffic as the
+        # host's on **every** build, which is what a review measured.
+        for missing in ("eth0", "eth1"):
+            with self.subTest(missing=missing):
+                root = self.sysfs("aa:bb:cc:dd:ee:ff")
+                shutil.rmtree(os.path.join(root, missing))
+                scout = self.built("aa:bb:cc:dd:ee:ff", sysfs=root)
+                self.assertEqual(scout.evidence.own_mac,
+                                 "aa:bb:cc:dd:ee:ff")
+
+    def test_a_bridge_wearing_a_ports_own_address_is_not_a_taken_identity(
+            self):
+        # The regression this shape replaced: the first form asked
+        # whether the bridge's address was among the MACs the bridge had
+        # *learned* on the downstream port -- and a port's own address is
+        # in that table as `permanent`, so on a device whose downstream
+        # NIC has the lower MAC (the bridge then inherits it, and the
+        # reference board's Realtek adapter sorts below every Pi OUI) the
+        # branch fired with no `nac_bypass` anywhere. The scout then read
+        # its own traffic as the host's: its own C2 proxy password
+        # published as a captured credential.
+        scout = self.built("de:ad:be:ef:00:02")      # the downstream NIC's
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:02")
+        self.assertIsNone(scout._taken_identity())
+
+    def test_the_hosts_own_mac_is_added_when_the_bridge_wears_it(self):
+        # The kernel will not learn it: it drops the frame with
+        # "received packet on <port> with own address as source address"
+        # and never adds it to the table. So the one MAC that *is* the
+        # host's is the one entry missing, and every frame from it was
+        # refused as not-from-the-host.
+        #
+        # The table is what a real bridge answered in that state --
+        # measured, and **without** the host's MAC in it. The rest of
+        # this class uses a one-line table that carries it, which is
+        # exactly why the add-back needs its own case: a fixture that
+        # already contains the answer cannot show it being supplied.
+        from software.scout import scout as scout_mod
+        after = ("de:ad:be:ef:00:01 master br0\n"
+                 "de:ad:be:ef:00:02 vlan 1 master br0 permanent\n")
+        for patcher in (
+                mock.patch.object(scout_mod, "_SYSFS_NET",
+                                  self.sysfs("aa:bb:cc:dd:ee:ff")),
+                mock.patch.object(scout_mod.Scout, "_run",
+                                  lambda *a, **k: (0, after))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        scout = self.scout()
+
+        self.assertIn("aa:bb:cc:dd:ee:ff", scout.evidence.host_macs)
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff",
+                         "the host's frames were still refused")
 
 
 class TestWhichSideOfTheBridgeTheHostIsOn(ScoutCase):
@@ -642,6 +701,25 @@ de:ad:be:ef:00:02 dev eth1 master br0
 11:22:33:44:55:66 dev eth0 master br0
 ff:ff:ff:ff:ff:ff dev eth1 self permanent
 """
+
+    def test_a_ports_own_permanent_entry_is_not_a_device_on_it(self):
+        # Measured against a real bridge: `bridge fdb show br br0 dev
+        # <port>` lists the port's **own** unicast address as
+        # `permanent`, twice -- once per VLAN and once without. A bridge
+        # also takes the lowest of its ports' addresses, so on a device
+        # whose downstream NIC is the lower one the bridge's own address
+        # was read as a device behind the port. That turned on nothing
+        # but which NIC had the lower MAC, and the reference board's
+        # Realtek adapter sorts below every Raspberry Pi OUI.
+        real = ("aa:bb:cc:dd:ee:ff master br0\n"
+                "02:00:00:00:00:01 vlan 1 master br0 permanent\n"
+                "02:00:00:00:00:01 master br0 permanent\n"
+                "33:33:00:00:00:01 self permanent\n")
+        scout = self.scout()
+        with mock.patch.object(scout, "_run", lambda *a, **k: (0, real)):
+            with mock.patch.object(scout, "_taken_identity",
+                                   lambda: None):
+                self.assertEqual(scout._host_macs(), ["aa:bb:cc:dd:ee:ff"])
 
     def test_it_reads_the_downstream_ports_own_addresses(self):
         scout = self.scout()
