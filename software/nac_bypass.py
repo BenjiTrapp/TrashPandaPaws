@@ -45,6 +45,19 @@ logger = logging.getLogger("raccoon.nac")
 _NAC_DHCP_TIMEOUT = 90
 _NAC_DHCP_PID = "/run/raccoon-nac.pid"
 _NAC_DHCP_LEASE = "/run/raccoon-nac.leases"
+# The status flags `ip route show` prints and `ip route replace` refuses.
+# `linkdown` is the one that matters -- every route whose output device
+# has no carrier carries it, which is the bridge's state through most of
+# this sequence -- and the others are its siblings in iproute2's own
+# printer, dropped for the same reason rather than waiting to be
+# discovered one at a time in the field.
+_ROUTE_STATUS_TOKENS = ("linkdown", "dead", "offload", "trap",
+                        "offload_failed", "rt_offload", "rt_trap")
+# `ip route`'s route types, which come *before* the destination:
+# `unreachable default` is a default route. Taken from iproute2's
+# `rtnl_rtntype_a2n`.
+_ROUTE_TYPES = ("unicast", "local", "broadcast", "multicast", "throw",
+                "unreachable", "prohibit", "blackhole", "nat")
 
 
 def _lease_fields(path: str):
@@ -171,74 +184,207 @@ def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     return r.returncode == 0
 
 
-def _displaced_routes(bridge: str):
-    """Every route this sequence is about to destroy, as `ip` prints it.
+def _bridge_devices(bridge: str):
+    """The bridge, and every device the kernel says hangs off it.
 
-    Three readings and not one, because two different commands destroy
-    routes here and the first form of this read only the narrower one:
+    `ip link set <bridge> down` deletes the routes through its **VLAN
+    children** as well, because a child goes down with its parent.
+    Measured: a route via `br0.100` is gone after the bounce, and a route
+    via `br01` -- a different bridge whose name starts with the same
+    three characters -- is still there. So the device test is the
+    kernel's own statement of parentage, the `br0.100@br0` form in `ip -o
+    link show`, and not a substring of the name: a tagged management
+    network on the bridge is exactly the configuration this device meets,
+    and a substring test would have kept the neighbouring bridge's routes
+    instead of the children's.
+    """
+    found = [bridge]
+    try:
+        done = _run("ip -o link show", check=False)
+    except Exception as exc:                        # pragma: no cover
+        logger.debug("the device list could not be read: %s", exc)
+        return found
+    for line in (done.stdout or "").splitlines():
+        parts = line.split(":")
+        if len(parts) < 2:
+            continue
+        child, _, parent = parts[1].strip().partition("@")
+        if parent == bridge and child and child not in found:
+            found.append(child)
+    return found
+
+
+def _route_entries(text: str):
+    """One spec per route, with a multipath route's legs joined onto it.
+
+    `ip route show` prints a multipath route as a head line and one
+    tab-indented `nexthop ...` line per leg, and neither half on its own
+    is a spec `ip route replace` takes -- the head answers "No such
+    device". Joined, they are: measured on iproute2 6.1, a route with
+    one leg through the bridge and one elsewhere came back from
+    `10.55.0.0/16 nexthop via ... dev br0 weight 1 nexthop via ... dev
+    dummy0 weight 1` exactly as it was. So the legs are joined rather
+    than the route being given up on, which is what this did first.
+    """
+    entries = []
+    for line in text.splitlines():
+        spec = line.strip()
+        if not spec:
+            continue
+        if spec.startswith("nexthop ") and entries:
+            entries[-1] = "%s %s" % (entries[-1], spec)
+        else:
+            entries.append(spec)
+    return entries
+
+
+def _route_destination(spec: str) -> str:
+    """The destination `spec` is about, past any route type.
+
+    `unreachable default` is a default route, and `ip route replace
+    default via <gw> dev <bridge>` -- which `configure_network` runs --
+    replaces it. Reading the first token only would have missed it, and
+    an earlier form of this refused it as unreplayable: `ip route
+    replace unreachable default` is accepted, measured.
+    """
+    parts = spec.split()
+    if parts and parts[0] in _ROUTE_TYPES:
+        parts = parts[1:]
+    return parts[0] if parts else ""
+
+
+def _route_through(spec: str, devices) -> bool:
+    """Whether `spec` names one of `devices`, as a device and not as text.
+
+    `" dev br0" in spec` is True of `dev br0.100` and of `dev br01`, and
+    the three are three different devices: the first is destroyed by the
+    bounce with the bridge, the second is too, and the **third is not**.
+    Measured.
+    """
+    parts = spec.split()
+    return any(parts[index + 1] in devices
+               for index, token in enumerate(parts[:-1]) if token == "dev")
+
+
+def _replayable_route(spec: str) -> str:
+    """`spec` without the tokens `ip route show` prints and `replace` refuses.
+
+    Measured on iproute2 6.1 against a real kernel, both of these
+    answered the *whole* spec with an error, so the route was silently
+    lost by a teardown whose log said it had been put back:
+
+      * `linkdown`, printed for every route whose output device has no
+        carrier -- which is the bridge's state for most of this sequence
+        and all of a cold boot -- answers `either "to" is duplicate, or
+        "linkdown" is a garbage`;
+      * `expires 599sec`, printed for every route with a lifetime, which
+        on a dual-stack segment is every RA-derived route, answers
+        `argument "599sec" is wrong: "expires" value is invalid`.
+
+    The status flags are dropped. `expires` keeps its number, because
+    `expires 599` *is* taken -- so the route comes back with the
+    lifetime it had left rather than as a permanent one.
+    """
+    kept = []
+    parts = spec.split()
+    index = 0
+    while index < len(parts):
+        token = parts[index]
+        if token in _ROUTE_STATUS_TOKENS:
+            index += 1
+            continue
+        if (token == "expires" and index + 1 < len(parts)
+                and parts[index + 1].endswith("sec")):
+            kept.extend([token, parts[index + 1][:-3]])
+            index += 2
+            continue
+        kept.append(token)
+        index += 1
+    return " ".join(kept)
+
+
+def _displaced_routes(bridge: str):
+    """Every route this sequence is about to destroy, as `ip route replace`
+    takes it.
+
+    Two readings, **neither of them filtered by device**, which is the
+    third shape of this function and the first that works. Two different
+    commands destroy routes here:
 
       * `ip route replace default` deletes the main table's default
-        route silently -- the one `ip route show default` prints;
+        route silently -- whatever device it is on, so that one is kept
+        even when the bridge is not in it;
       * `ip link set <bridge> down` deletes **every** route whose device
-        is the bridge, of either family. The ledger says so in its own
-        words and then read back the default ones, so a static route and
-        every global IPv6 address through the bridge were destroyed with
-        nothing able to put them back. A device managed over `br0` lost
-        its management route at the first rung-4 attempt -- including on
-        the *refusal* path, whose whole purpose is not to touch a host
-        the arithmetic never priced -- and again at every boot, because
-        the restore re-runs the sequence.
+        is the bridge **or one of its children**, in **every** table and
+        of either family. Measured: a `table 100` default through the
+        bridge is gone after the bounce, so is a route through a VLAN
+        interface on the bridge, and a `dev`-filtered read cannot see a
+        multipath route at all.
+
+    A `dev`-filtered read also does not print `dev`, because the device
+    is the filter -- so the second form of this read the routes and
+    could not replay one of them, and re-emitting the device by hand
+    then produced two spellings of the same route. An unfiltered
+    `table all` read prints the device on every line, so nothing has to
+    be put back by hand and nothing is read twice.
 
     `proto kernel` entries are skipped: those are the connected routes
-    the kernel re-adds by itself when the address comes back.
+    the kernel re-adds by itself when the address comes back, including
+    the local table's `local` and `broadcast` entries, which are all
+    `proto kernel` -- measured, both families.
 
     Each entry is `(family_flag, spec)`, so the teardown can replay an
-    IPv6 route with `ip -6`. Never raises: a missing `ip` leaves the list
-    empty, and an empty list restores nothing -- which is the state the
-    device was in.
+    IPv6 route with `ip -6`. The two families are read with `-4` and
+    `-6` **explicitly**, because `ip route show table all` with no
+    family dumps both and the flag could then only be guessed from the
+    text. Never raises: a missing `ip` leaves the list empty, and an
+    empty list restores nothing -- which is the state the device was in.
     """
     found = []
-    for flag, command, device in (
-            ("", "ip route show default", False),
-            ("", "ip route show dev %s" % bridge, True),
-            ("-6", "ip -6 route show dev %s" % bridge, True)):
+    devices = _bridge_devices(bridge)
+    for flag, command in (("", "ip -4 route show table all"),
+                          ("-6", "ip -6 route show table all")):
         try:
             done = _run(command, check=False)
         except Exception as exc:                    # pragma: no cover
             logger.debug("%s could not be read: %s", command, exc)
             continue
-        for line in (done.stdout or "").splitlines():
-            spec = line.strip()
-            if not spec or "proto kernel" in spec:
+        for entry in _route_entries(done.stdout or ""):
+            if "proto kernel" in entry:
                 continue
-            # **A multipath route** prints as a head line and one
-            # `nexthop ...` line per leg, and neither half is a spec
-            # `ip route replace` takes.
-            if spec.startswith("nexthop "):
+            # The two things the sequence destroys, and nothing else: a
+            # route through the bridge or one of its children, and the
+            # main table's default route wherever it points.
+            if not (_route_through(entry, devices)
+                    or (_route_destination(entry) == "default"
+                        and " table " not in entry)):
                 continue
-            # **The device, because a `dev`-filtered query does not print
-            # it.** `ip route show dev br0` answers `172.31.5.0/24 scope
-            # link` with no `dev`, and `ip route replace` of that is "No
-            # such device" -- so the first form of this read the routes
-            # and could not put a single one of them back, which is the
-            # half of the job that was already broken. Measured, both
-            # families.
-            if device and " dev " not in spec:
-                spec = "%s dev %s" % (spec, bridge)
-            # And what is left with neither a device nor a gateway is a
-            # multipath head: unreplayable, so it is said out loud rather
-            # than kept. A route this teardown cannot put back must not
-            # be one it claims to have kept.
-            if " dev " not in spec and " via " not in spec:
+            spec = _replayable_route(entry)
+            # **A route the teardown cannot put back must not be one it
+            # claims to have kept.** A route through a nexthop *object*
+            # prints as `nhid 5 via ... dev ...`, which `ip route
+            # replace` answers "Nexthop specification and nexthop id are
+            # mutually exclusive" to -- and the object itself does not
+            # survive the bounce either, measured, so there is nothing
+            # to point a restored route at. A spec with no device, no
+            # gateway and no route type is a multipath head whose legs
+            # did not reach this function.
+            why = ""
+            if " nhid " in " %s " % spec:
+                why = ("it goes through an `ip nexthop` object, which the "
+                       "bridge going down destroys as well")
+            elif (" dev " not in spec and " via " not in spec
+                    and len(spec.split()) == 1):
+                why = ("it has no device, no gateway and no route type, so "
+                       "it is a multipath head whose legs were not read "
+                       "with it")
+            if why:
                 logger.warning(
                     "nac_bypass: %r is a route this teardown cannot put "
-                    "back -- a multipath route is printed as a head and a "
-                    "`nexthop` line per leg, and neither is a spec `ip "
-                    "route replace` takes. The bridge going down will "
-                    "delete it", spec)
+                    "back: %s. The bridge going down will delete it",
+                    spec, why)
                 continue
-            if (flag, spec) not in found:
-                found.append((flag, spec))
+            found.append((flag, spec))
     return found
 
 
@@ -921,9 +1067,31 @@ class NACBypass:
         # it, because that bounce deletes them again: the first form of
         # this restored the right routes three commands too early and
         # measured as having done nothing.
+        #
+        # **The exit status is read.** `_run_quiet` swallows it, and two
+        # whole families of spec were refused by the kernel for a year
+        # of review rounds while this logged that the bridge was
+        # transparent again: a route the teardown cannot put back must
+        # not be one it claims to have kept, and the only way to keep
+        # that promise against a printer nobody here controls is to look
+        # at what the kernel said.
         for flag, route in self._route_displaced:
-            _run_quiet("ip %sroute replace %s"
+            command = ("ip %sroute replace %s"
                        % (flag + " " if flag else "", route))
+            try:
+                done = _run(command, check=False)
+            except Exception as exc:                # pragma: no cover
+                logger.warning(
+                    "nac_bypass: `%s` could not be run, so this route is "
+                    "not back: %s", command, exc)
+                continue
+            if done.returncode != 0:
+                logger.warning(
+                    "nac_bypass: the teardown could not put the route %r "
+                    "back -- `%s` answered %s. That route is gone until "
+                    "something else re-adds it",
+                    route, command, (done.stderr or "").strip()
+                    or "exit %d" % done.returncode)
         self._route_displaced = []
         if self._keep_addr_was is not None:
             _run_quiet("sysctl -w net.ipv6.conf.%s.keep_addr_on_down=%s"

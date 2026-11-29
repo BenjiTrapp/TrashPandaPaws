@@ -477,6 +477,47 @@ class TestTheOperatorDoesNotSetTheClock(GateCase):
         beacon = self.beacon_at(60, 9 * 60)
         self.assertTrue(beacon._way_out_allows("identity")[0])
 
+    def test_an_interval_no_number_can_multiply_does_not_kill_the_loop(self):
+        # The one input to this arithmetic that is not read from a file,
+        # and so the one left with a bare `int()`. `yaml`'s `.inf`, and
+        # `sleep 1e400` -- which `float()` turns into `inf` and the verb
+        # reports as a success -- both reach `self.interval`, and
+        # `int(inf)` raises `OverflowError`: out of all four of these,
+        # out of `_way_out_publish_state`, out of `_beacon_loop`, which
+        # has no guard of its own and whose comment says these two
+        # cannot raise. The implant then goes dark with `_running` still
+        # true, which is round 13's Critical by a fifth route.
+        #
+        # Set on the attribute rather than through the config, because
+        # `_clamp_interval` refuses these now and this is the reader that
+        # must not depend on that.
+        for interval in (float("inf"), float("-inf"), float("nan"),
+                         1e308, 10 ** 400, "soon", None, 0):
+            with self.subTest(interval=repr(interval)):
+                beacon = self.beacon_at(interval, 4)
+                for name, call in (
+                        ("_way_out_hours_dark",
+                         lambda: beacon._way_out_hours_dark()),
+                        ("_way_out_points",
+                         lambda: beacon._way_out_points()),
+                        ("_way_out_allows",
+                         lambda: beacon._way_out_allows("identity")),
+                        ("_way_out_publish_state",
+                         lambda: beacon._way_out_publish_state())):
+                    try:
+                        call()
+                    except Exception as exc:
+                        self.fail("%s raised %s: %s -- out of the beacon "
+                                  "thread, which has no guard"
+                                  % (name, type(exc).__name__, exc))
+                # And the conservative direction: a number this cannot
+                # use must not read as a long outage, which is what buys
+                # the irreversible rung.
+                self.assertFalse(
+                    beacon._way_out_allows("identity")[0],
+                    "an interval of %r opened the identity rung at four "
+                    "cycles" % (interval,))
+
 
 class TestWithNoScoutNothingChanges(GateCase):
     """Today's behaviour exactly, and the loud rungs out of reach."""

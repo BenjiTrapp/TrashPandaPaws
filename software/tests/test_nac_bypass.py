@@ -671,37 +671,113 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertEqual([c for c in ran if "addr flush" in c], [],
                          "the bridge was flushed: %r" % (ran,))
 
+    # **A transcript of what `ip` really prints**, which is the whole of
+    # this fixture: taken from iproute2 6.1 on a real bridge whose port
+    # has no carrier -- the state the bridge is in for most of this
+    # sequence -- with a policy table, a multipath route, a nexthop
+    # object, an RA-derived IPv6 default and an `unreachable` default on
+    # it. Two earlier forms of this test were hand-written and each one
+    # hid a whole family of unreplayable spec: the first left out `dev`
+    # because a `dev`-filtered query does not print it, the second left
+    # out `linkdown` and `expires NNNsec`, which the kernel refuses the
+    # whole spec for.
+    ROUTES_V4 = (
+        "default via 172.31.5.1 dev br0 table 100 linkdown \n"
+        "10.4.0.0/16 via 172.31.5.1 dev br0 table 100 linkdown \n"
+        "default via 172.31.5.1 dev br0 metric 100 linkdown \n"
+        "10.55.0.0/16 \n"
+        "\tnexthop via 172.31.5.1 dev br0 weight 1 linkdown \n"
+        "\tnexthop via 10.200.0.2 dev dummy0 weight 1 \n"
+        "10.66.0.0/16 nhid 5 via 172.31.5.1 dev br0 linkdown \n"
+        "10.88.0.0/16 via 172.31.5.254 dev br0 linkdown \n"
+        "unreachable default \n"
+        "10.99.0.0/16 via 10.100.0.1 dev br0.100 linkdown \n"
+        "10.12.0.0/16 via 10.11.0.1 dev br01 \n"
+        "default via 10.11.0.1 dev br01 table 200 \n"
+        "10.200.0.0/24 dev dummy0 proto kernel scope link src 10.200.0.1 \n"
+        "10.201.0.0/16 via 10.200.0.2 dev dummy0 \n"
+        "172.31.5.0/24 dev br0 proto kernel scope link src 172.31.5.9 "
+        "linkdown \n"
+        "172.31.6.0/24 dev br0 scope link linkdown \n"
+        "local 172.31.5.9 dev br0 table local proto kernel scope host "
+        "src 172.31.5.9 \n"
+        "broadcast 172.31.5.255 dev br0 table local proto kernel scope link "
+        "src 172.31.5.9 linkdown \n")
+    # What `ip -o link show` prints for the devices above: a VLAN child
+    # of the bridge announces its parent as `br0.100@br0`, which is the
+    # kernel's own statement of parentage -- and `br01` is a bridge of
+    # its own, which `" dev br0" in spec` would have read as the
+    # bridge's. Measured: the child's routes are destroyed by the bounce
+    # and `br01`'s are not.
+    LINKS = (
+        "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state "
+        "UNKNOWN mode DEFAULT group default qlen 1000\\    link/loopback\n"
+        "3: br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue "
+        "state UP mode DEFAULT group default qlen 1000\\    link/ether\n"
+        "4: br01: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue "
+        "state UP mode DEFAULT group default qlen 1000\\    link/ether\n"
+        "5: dummy0: <BROADCAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue "
+        "state UNKNOWN mode DEFAULT group default qlen 1000\\    link/ether\n"
+        "6: br0.100@br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc "
+        "noqueue state UP mode DEFAULT group default qlen 1000\\"
+        "    link/ether\n")
+    ROUTES_V6 = (
+        "fd00:44::/64 via fd00:5::1 dev br0 table 100 metric 1024 linkdown "
+        "pref medium\n"
+        "fd00:5::/64 dev br0 proto kernel metric 256 linkdown pref medium\n"
+        "fd00:99::/64 via fd00:5::1 dev br0 metric 1024 linkdown "
+        "expires 598sec pref medium\n"
+        "default via fd00:5::1 dev br0 proto ra metric 1024 linkdown "
+        "expires 1798sec hoplimit 64 pref medium\n"
+        "fe80::/64 dev br0 proto kernel metric 256 linkdown pref medium\n"
+        "local ::1 dev lo table local proto kernel metric 0 pref medium\n"
+        "multicast ff00::/8 dev br0 table local proto kernel metric 256 "
+        "linkdown pref medium\n")
+    # And what the reader must keep out of it, in reading order. Every
+    # one of these was replayed against the kernel it was read from --
+    # `0 of 9 refused`, with the two tables, the multipath legs, the
+    # IPv6 lifetimes and the metric all intact.
+    ROUTES_KEPT = [
+        ("", "default via 172.31.5.1 dev br0 table 100"),
+        ("", "10.4.0.0/16 via 172.31.5.1 dev br0 table 100"),
+        ("", "default via 172.31.5.1 dev br0 metric 100"),
+        ("", "10.55.0.0/16 nexthop via 172.31.5.1 dev br0 weight 1 "
+             "nexthop via 10.200.0.2 dev dummy0 weight 1"),
+        ("", "10.88.0.0/16 via 172.31.5.254 dev br0"),
+        ("", "unreachable default"),
+        ("", "10.99.0.0/16 via 10.100.0.1 dev br0.100"),
+        ("", "172.31.6.0/24 dev br0 scope link"),
+        ("-6", "fd00:44::/64 via fd00:5::1 dev br0 table 100 metric 1024 "
+               "pref medium"),
+        ("-6", "fd00:99::/64 via fd00:5::1 dev br0 metric 1024 expires 598 "
+               "pref medium"),
+        ("-6", "default via fd00:5::1 dev br0 proto ra metric 1024 "
+               "expires 1798 hoplimit 64 pref medium"),
+    ]
+
+    def _route_answers(self, command, *_args, **_kwargs):
+        if command == "ip -4 route show table all":
+            return _completed(stdout=self.ROUTES_V4)
+        if command == "ip -6 route show table all":
+            return _completed(stdout=self.ROUTES_V6)
+        if command == "ip -o link show":
+            return _completed(stdout=self.LINKS)
+        return _completed()
+
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
     def test_every_route_through_the_bridge_is_kept_and_put_back(
             self, mock_rq, mock_run):
         # `ip link set <bridge> down` deletes **every** route whose
-        # device is the bridge, of either family -- not only the default
-        # one `ip route replace` takes. So a static route and every
-        # global IPv6 address through the bridge were destroyed by a
-        # rung-4 attempt, including on the refusal path, and again at
-        # every boot because the restore re-runs the sequence. A device
-        # managed over `br0` is what `configs/raccoon.yaml` describes.
-        # **A transcript of what `ip` really prints**, which is the
-        # whole of this test: a `dev`-filtered query does **not** print
-        # `dev br0`, and the first form of this fixture put it in -- so
-        # the replay was asserted as argv and `ip route replace` would
-        # have answered "No such device" for every one of them. Taken
-        # from iproute2 on a real bridge.
-        answers = {
-            "ip route show default":
-                "default via 192.168.77.1 dev br0 metric 100\n",
-            "ip route show dev br0":
-                "192.168.77.0/24 proto kernel scope link "
-                "src 192.168.77.5\n"
-                "10.88.0.0/16 via 192.168.77.254\n"
-                "172.31.5.0/24 scope link\n",
-            "ip -6 route show dev br0":
-                "default via fe80::1 metric 1024 pref medium\n",
-        }
-        mock_run.side_effect = lambda command, *a, **k: _completed(
-            stdout=answers.get(command, ""))
+        # device is the bridge, in **every** table and of either family
+        # -- not only the default one `ip route replace` takes. So a
+        # static route, a policy table and every global IPv6 address
+        # through the bridge were destroyed by a rung-4 attempt,
+        # including on the refusal path, and again at every boot because
+        # the restore re-runs the sequence. A device managed over `br0`
+        # is what `configs/raccoon.yaml` describes.
+        mock_run.side_effect = self._route_answers
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         nac.victim_ip = "10.0.0.9"
@@ -710,52 +786,96 @@ class TestTeardown(_TheBridgeAgrees):
                           lambda _self: "aa:bb:cc:dd:ee:ff"):
             self.assertTrue(nac.apply_rewrite_rules())
 
-        # The connected route is **not** kept: the kernel re-adds it when
-        # the address comes back, and replaying it would be a second
-        # writer of something nothing deleted.
-        self.assertEqual(
-            nac._route_displaced,
-            [("", "default via 192.168.77.1 dev br0 metric 100"),
-             ("", "10.88.0.0/16 via 192.168.77.254 dev br0"),
-             ("", "172.31.5.0/24 scope link dev br0"),
-             ("-6", "default via fe80::1 metric 1024 pref medium dev br0")],
-            "a spec with no device is one `ip route replace` answers "
-            "'No such device' to")
+        # The connected routes are **not** kept: the kernel re-adds them
+        # when the address comes back, and replaying one would be a
+        # second writer of something nothing deleted. Nor is the route
+        # through `dummy0`, nor `br01`'s -- a bridge of its own whose
+        # name starts with the bridge's, measured as surviving the
+        # bounce -- and nor is a **policy table's** default route
+        # through it: `ip route replace default` takes the main table's,
+        # and only that one. The VLAN child's **is** kept: `br0.100`
+        # goes down with its parent and its routes go with it.
+        self.assertEqual(nac._route_displaced, self.ROUTES_KEPT)
 
         nac.configure_network()
         nac.stop()
 
-        ran = [call[0][0] for call in mock_rq.call_args_list]
-        self.assertIn("ip route replace 10.88.0.0/16 via 192.168.77.254 "
-                      "dev br0", ran)
-        self.assertIn("ip route replace 172.31.5.0/24 scope link dev br0",
-                      ran, "a link-scope route through the bridge was not "
-                           "put back: %r" % (ran,))
-        self.assertIn("ip -6 route replace default via fe80::1 metric 1024 "
-                      "pref medium dev br0", ran,
-                      "an IPv6 route was replayed without `-6` or without a "
-                      "device, so it was not replayed: %r" % (ran,))
-        # Every replay names a device, because that is what the kernel
-        # refuses without.
-        for command in ran:
-            if "route replace" in command:
-                with self.subTest(command=command):
-                    self.assertIn(" dev ", command)
+        replayed = [call[0][0] for call in mock_run.call_args_list
+                    if "route replace" in call[0][0]]
+        for flag, route in self.ROUTES_KEPT:
+            command = ("ip %sroute replace %s"
+                       % (flag + " " if flag else "", route))
+            with self.subTest(route=route):
+                self.assertIn(command, replayed)
+        # And the replay goes through the reader that **sees the exit
+        # status**, not `_run_quiet`, which swallows it: two families of
+        # unreplayable spec went out under a log line saying the bridge
+        # was transparent again.
+        quiet = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertEqual(
+            [c for c in quiet
+             if any(route in c for _flag, route in self.ROUTES_KEPT)], [],
+            "a displaced route was replayed through the call that cannot "
+            "fail: %r" % (quiet,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
-    def test_a_multipath_default_is_said_out_loud_and_not_mangled(
+    def test_a_route_the_kernel_refuses_is_said_out_loud(self, mock_rq,
+                                                         mock_run):
+        # The promise this function makes is that a route it cannot put
+        # back is not one it claims to have kept -- and the printer it
+        # reads is nobody here's. `linkdown` and `expires NNNsec` were
+        # both refused for the whole of two review rounds while the
+        # teardown logged that the bridge was transparent again. So the
+        # kernel's own answer is read, and a refusal is a warning naming
+        # the route and what `ip` said.
+        def answers(command, *_args, **_kwargs):
+            if command == "ip -4 route show table all":
+                return _completed(
+                    stdout="default via 172.31.5.1 dev br0 metric 100 \n")
+            if "route replace" in command:
+                return _completed(
+                    stderr="Error: either \"to\" is duplicate, or "
+                           "\"nonsense\" is a garbage.\n", rc=255)
+            return _completed()
+
+        mock_run.side_effect = answers
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+
+        with self.assertLogs("raccoon.nac", level="WARNING") as logs:
+            nac.stop()
+        said = "\n".join(logs.output)
+        self.assertIn("could not put the route", said)
+        self.assertIn("default via 172.31.5.1 dev br0 metric 100", said)
+        self.assertIn("is a garbage", said,
+                      "the kernel's own answer is what an operator needs: %r"
+                      % (said,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_multipath_route_is_assembled_rather_than_given_up_on(
             self, mock_rq, mock_run):
-        # `ip route show default` prints a multipath route as `default`
-        # and one `nexthop ...` line per leg, and neither half is a spec
-        # `ip route replace` takes. A route this teardown cannot put back
-        # is one it must not claim to have kept.
-        mock_run.side_effect = lambda command, *a, **k: _completed(
-            stdout=("default proto static \n"
-                    "\tnexthop via 10.0.0.1 dev br0 weight 1 \n"
-                    "\tnexthop via 10.0.0.2 dev br0 weight 1 \n")
-            if command == "ip route show default" else "")
+        # `ip route show` prints a multipath route as a head line and one
+        # tab-indented `nexthop ...` line per leg, and neither half on
+        # its own is a spec `ip route replace` takes -- the head answers
+        # "No such device". Joined, they are: measured. An earlier form
+        # of this declined the route and logged that it could not be put
+        # back, which was true of that form and not of the kernel.
+        def answers(command, *_args, **_kwargs):
+            if command == "ip -4 route show table all":
+                return _completed(
+                    stdout="default proto static \n"
+                           "\tnexthop via 10.0.0.1 dev br0 weight 1 \n"
+                           "\tnexthop via 10.0.0.2 dev br0 weight 1 \n")
+            return _completed()
+
+        mock_run.side_effect = answers
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         with patch.object(type(nac), "_bridge_mac",
@@ -763,9 +883,43 @@ class TestTeardown(_TheBridgeAgrees):
             self.assertTrue(nac.apply_rewrite_rules())
 
         self.assertEqual(
-            nac._route_displaced, [],
-            "a multipath route was kept as though the teardown could put "
-            "it back: %r" % (nac._route_displaced,))
+            nac._route_displaced,
+            [("", "default proto static nexthop via 10.0.0.1 dev br0 "
+                  "weight 1 nexthop via 10.0.0.2 dev br0 weight 1")],
+            "a multipath route was dropped, or its legs were kept as "
+            "routes of their own: %r" % (nac._route_displaced,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_route_through_a_nexthop_object_is_said_out_loud(
+            self, mock_rq, mock_run):
+        # `nhid 5 via 10.0.0.1 dev br0` is how `ip` prints a route
+        # through an `ip nexthop` object, and `ip route replace` answers
+        # "Nexthop specification and nexthop id are mutually exclusive"
+        # to it. The object does not survive the bounce either --
+        # measured -- so there is nothing a restored route could point
+        # at, and this is a route the teardown genuinely cannot put
+        # back. It says so.
+        def answers(command, *_args, **_kwargs):
+            if command == "ip -4 route show table all":
+                return _completed(
+                    stdout="10.66.0.0/16 nhid 5 via 10.0.0.1 dev br0 \n")
+            return _completed()
+
+        mock_run.side_effect = answers
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            with self.assertLogs("raccoon.nac",
+                                 level="WARNING") as logs:
+                self.assertTrue(nac.apply_rewrite_rules())
+
+        self.assertEqual(nac._route_displaced, [])
+        said = "\n".join(logs.output)
+        self.assertIn("cannot put back", said)
+        self.assertIn("nexthop", said)
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
@@ -920,17 +1074,29 @@ class TestTeardown(_TheBridgeAgrees):
         # rather than replacing it.
         other = "default via 172.17.0.1 dev eth0"
         answers = [route + "\n", other + "\n"]
+        # **One ordered record of both callers.** The replay reads the
+        # kernel's exit status, so it goes through `_run`, while the
+        # bridge bounce around it goes through `_run_quiet` -- and the
+        # order of the two is this test's property. Two `call_args_list`s
+        # cannot be compared for order at all.
+        ran = []
+
+        def ran_quiet(command, *_args, **_kwargs):
+            ran.append(command)
+            return True
 
         def ran_run(command, *_args, **_kwargs):
+            ran.append(command)
             # Keyed on the command, because `stop()` also runs
-            # `enable_eapol_forwarding` through `_run`, and the read now
-            # asks three questions: the default route, every route
-            # through the bridge, and the same for IPv6. Only the first
-            # answers here, so the test says which route it is about.
-            if command == "ip route show default":
+            # `enable_eapol_forwarding` through `_run`, and the read asks
+            # for every route in every table of each family. Only the
+            # IPv4 one answers here, so the test says which route it is
+            # about.
+            if command == "ip -4 route show table all":
                 return _completed(stdout=answers.pop(0) if answers else "")
             return _completed()
 
+        mock_rq.side_effect = ran_quiet
         mock_run.side_effect = ran_run
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
@@ -957,17 +1123,15 @@ class TestTeardown(_TheBridgeAgrees):
         # whole list found *that* one and the ordering assertion was
         # vacuous -- a review mutated the restore back to before the
         # bounce and this test stayed green.
-        before_stop = len(mock_rq.call_args_list)
+        before_stop = len(ran)
         nac.stop()
 
-        teardown = [call[0][0] for call in
-                    mock_rq.call_args_list[before_stop:]]
+        teardown = ran[before_stop:]
         self.assertLess(teardown.index("ip link set br0 up"),
                         teardown.index("ip route replace " + route),
                         "the route was restored before the teardown's own "
                         "bridge bounce, which deletes every route through "
                         "the bridge: %r" % (teardown,))
-        ran = [call[0][0] for call in mock_rq.call_args_list]
         self.assertIn("ip route del default via 10.0.0.254 dev br0", ran)
         self.assertIn("ip route replace " + other, ran)
         self.assertIn("ip route replace " + route, ran,
@@ -1241,8 +1405,8 @@ class TestStopCanActuallyStopIt(unittest.TestCase):
     applied afterwards anyway, on the identity it had just refused.
 
     The way out's rung 4 restore is that caller: it refuses a host the
-    arithmetic never priced, logs "nac_bypass has been stopped", and
-    calls `stop()`. Driven with the real sequence here rather than a fake
+    arithmetic never priced, says what the teardown did, and calls
+    `stop()`. Driven with the real sequence here rather than a fake
     whose `stop()` appends to a list, because "stop was called" is a fact
     about this process and "the MAC did not move" is a fact about the
     kernel.

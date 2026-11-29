@@ -1021,10 +1021,13 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
 
     A copy because neither file may import the other: `beacon.py` is
     served as source to drop-box builds and imports nothing from the
-    repository, and pulling the whole beacon into `nac_bypass` for
-    fifteen lines is worse. So the two are held together here, the way
-    this project holds its other copies -- the risk table against
-    `safety.py`, the flag names against `dns_rescue.py`.
+    repository at module level -- its two repository imports are lazy
+    ones inside drop-box capability probes, which is the exception that
+    predates this feature -- and pulling the whole beacon into
+    `nac_bypass` for fifteen lines is worse. So the two are held
+    together here, the way this project holds its other copies -- the
+    risk table against `safety.py`, the flag names against
+    `dns_rescue.py`.
     """
 
     # A renewal the server answered with no option 1, one it answered

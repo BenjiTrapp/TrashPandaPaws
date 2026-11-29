@@ -1081,6 +1081,32 @@ class TestTheReportedIntervalIsTheOneItHonours(unittest.TestCase):
                 self.assertEqual(self._beacon(configured).interval,
                                  configured)
 
+    def test_an_interval_no_schedule_can_mean_is_refused(self):
+        # The floor was the only bound. `yaml` resolves `.inf` to a float
+        # infinity and `float("1e400")` -- what `sleep 1e400` hands this
+        # -- is `inf` as well, so `self.interval` became a number the
+        # beacon multiplies out in two places: `_jittered_sleep` and the
+        # way out's arithmetic, where `int(inf)` raises `OverflowError`
+        # on the beacon thread inside a loop with no guard. A 400-digit
+        # yaml integer is worse still: `float()` raises there rather
+        # than answering `inf`, and that was not caught at all.
+        from software.c2.beacon import _MAX_INTERVAL, _clamp_interval
+
+        self.assertEqual(_clamp_interval(float("inf")), _MAX_INTERVAL)
+        self.assertEqual(_clamp_interval(_MAX_INTERVAL + 1), _MAX_INTERVAL)
+        self.assertEqual(_clamp_interval(float("nan")), 300.0)
+        self.assertEqual(_clamp_interval(10 ** 400), 300.0)
+        self.assertEqual(_clamp_interval(float("-inf")), self.FLOOR)
+        # And the ceiling is past every bound this design reasons about,
+        # so an ordinary long interval is still the operator's.
+        self.assertEqual(_clamp_interval(86400), 86400)
+        self.assertEqual(_clamp_interval(604800), 604800)
+        # Through the two ways in, as an operator meets them.
+        self.assertEqual(self._beacon(float("inf")).interval, _MAX_INTERVAL)
+        beacon = self._beacon(300)
+        beacon._process_tasking({"cmd": "sleep", "args": "1e400"})
+        self.assertEqual(beacon.interval, _MAX_INTERVAL)
+
     def test_what_it_reports_is_what_it_sleeps(self):
         # The property, stated once: the number in a check-in is the
         # number the server may size its windows from.

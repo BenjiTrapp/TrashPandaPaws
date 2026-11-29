@@ -50,6 +50,18 @@ while the beacon is stuck. Five protocols, one BPF filter, and nothing else:
 | Visible SSIDs, and which are open | the radio rung |
 | The host's MAC and IP | the identity rung |
 
+**Every row but the EAPOL one is an IPv4 reading**, and the filter says so:
+the parser returns on the first line of a frame with no IPv4 layer, so on a
+host whose DNS, HTTP and TLS go over IPv6 the document is empty of resolvers,
+proxies, credentials, TLS destinations and the host's address — and says so
+as "none found", which is a true statement about what was read and not about
+the host. `dot1x_seen` is layer 2 and unaffected. The filter is scoped to
+`ip` for that reason rather than admitting frames this reader then drops:
+a bare `udp port 53` admits IPv6 as well, which is cost paid on a 13 W
+device for evidence that cannot be collected. Rung 4 is IPv4-only in the
+same way — `nac_bypass` takes an IPv4 identity — so a dual-stack port is a
+limit of this feature and not of the capture alone.
+
 It is quiet on a healthy implant: it captures nothing, scans nothing and
 publishes nothing until the beacon says a stuck window is open. That matters
 because this is a *second* promiscuous reader on a device whose whole power
@@ -208,14 +220,19 @@ file rather than refusing to run beside a live client, so without that each
 repeat left a daemon renewing on the guest SSID with nothing on the device
 naming it. Nothing flushes the interface: a management address an operator
 keeps on the onboard radio is not this rung's to delete. **Which addresses
-are this rung's is asked of the kernel**, not of the lease file — the source
-rules into table `100`, which is this rung's and nobody else's, so an address
-with a rule into it is one this rung installed and an address without one is
-left alone. The lease file was tried for that question twice and is wrong
-both ways: it holds the newest block, so a repeat that landed on a different
-address left the first one configured with its lease released, and reading
-every block misses the third attempt of a deployment because `dhclient`
-keeps two.
+are this rung's is asked of the kernel**, not of the lease file: it adds each
+source rule at its own priority — `ip rule add from <address> table 100 pref
+29999` — and asks for them back by both, so a rule this rung did not add is
+not in the answer. Table 100 alone was not enough and the first form of this
+got it wrong twice: nothing reserves 100, it is the number every Linux
+policy-routing document uses for its example, so an operator's own rule in it
+was read as this rung's and deleted; and iproute2 prints the table's *name*
+when the host has given it one, so on such a host the rung found none of its
+own rules and left an address configured with its lease already released.
+The lease file was tried for that question twice as well and is wrong both
+ways: it holds the newest block, so a repeat that landed on a different
+address left the first one behind, and reading every block misses the third
+attempt of a deployment because `dhclient` keeps two.
 
 A failure at any step rolls back every step it took, and says so — including
 the client, whose effect is a process and not a table entry. **The interface
@@ -296,11 +313,17 @@ the state directory and `software/main.py` polls it.
   first bounce, raises `keep_addr_on_down` for its own length, and
   restores both. Without that, a device managed over `br0` lost a static
   IPv6 address or a static route at the first rung-4 attempt, including
-  the attempts that were *refused*, and again at every boot. **A
-  multipath route is the one it cannot put back, and it says so in the
-  log** rather than keeping a spec that would fail: `ip route show`
-  prints such a route as a head line and one `nexthop` line per leg, and
-  neither half is something `ip route replace` takes.
+  the attempts that were *refused*, and again at every boot. The reading
+  is **every table and both families, unfiltered by device** — a
+  `dev`-filtered query does not print `dev`, which is a spec `ip route
+  replace` refuses, and a policy table through the bridge is deleted by
+  the bounce as surely as the main one. The status words `ip` prints and
+  `replace` will not take — `linkdown` on a carrier-down bridge, and
+  `expires NNNsec` on every route with a lifetime — are taken out, and
+  an expiring route keeps the seconds it had left. **A route the teardown
+  cannot put back is named in the log, with what the kernel answered**:
+  a route through an `ip nexthop` object is one of those, because the
+  object does not survive the bounce either.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 

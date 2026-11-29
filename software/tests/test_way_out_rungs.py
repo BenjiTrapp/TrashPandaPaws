@@ -412,6 +412,11 @@ class RadioCase(RungCase):
         # path and the real one is pinned by `test_docs`.
         self.kernel_rules = []
         self.kernel_addresses = {}
+        # What this host calls its routing tables, when it calls them
+        # anything: iproute2 prints `lookup guest` for table 100 if
+        # `rt_tables.d` names it, measured -- and a reader that matched
+        # that word against `100` found none of its own rules.
+        self.kernel_table_names = {}
         self.pid_path = os.path.join(self.state, "radio.pid")
         patcher = mock.patch.object(beacon_mod, "_WAY_OUT_RADIO_PID",
                                     self.pid_path)
@@ -423,14 +428,22 @@ class RadioCase(RungCase):
 
         **Answer, and not `(0, "")` for everything.** The rollback asks
         the kernel which addresses this rung has on the interface -- the
-        source rules into its own table, and the prefixes `ip addr show`
-        reports -- because every file-based answer to that question has
-        been wrong: the newest lease block misses a repeat that landed
-        elsewhere, and `dhclient` keeps only two blocks, so reading them
-        all misses the third attempt of a deployment. A stand-in that
-        replied with nothing to those two reads could not tell a
-        rollback that removes two addresses from one that removes none.
-        So this keeps the two tables the rung writes and reads them back.
+        source rules at its own priority in its own table, and the
+        prefixes `ip addr show` reports -- because every file-based
+        answer to that question has been wrong: the newest lease block
+        misses a repeat that landed elsewhere, and `dhclient` keeps only
+        two blocks, so reading them all misses the third attempt of a
+        deployment. A stand-in that replied with nothing to those two
+        reads could not tell a rollback that removes two addresses from
+        one that removes none. So this keeps the two tables the rung
+        writes and reads them back.
+
+        **Including the kernel's filtering and its rendering**, which is
+        where the question was got wrong twice: `ip rule show table 100
+        pref 29999` is answered by matching both, and the `lookup` word
+        is a *name* when `kernel_table_names` says the host has one --
+        iproute2 resolves it through `rt_tables.d`, and a reader that
+        compared that word against `100` found none of its own rules.
         """
         ran = []
         # The kernel's two tables, which live on the **case** and not on
@@ -440,17 +453,43 @@ class RadioCase(RungCase):
         rules = self.kernel_rules
         addresses = self.kernel_addresses
 
+        def entry_of(argv):
+            # `(address, table, pref)`. A rule added with no priority
+            # lands one below the lowest in use, which is what the
+            # kernel does -- measured -- and is how an operator's own
+            # rule in this rung's table stays out of its priority.
+            return (argv[argv.index("from") + 1],
+                    argv[argv.index("table") + 1] if "table" in argv
+                    else "main",
+                    argv[argv.index("pref") + 1] if "pref" in argv
+                    else "29998")
+
+        def rule_lines(table, pref):
+            lines = []
+            for address, rule_table, rule_pref in rules:
+                if table is not None and rule_table != table:
+                    continue
+                if pref is not None and rule_pref != pref:
+                    continue
+                # An address seeded as `not <x>` is a **negated** rule,
+                # printed `29999: not from <x> lookup 100` -- measured.
+                # The address is in the same place either way, which is
+                # the whole point: `index("from") + 1` reads it.
+                selector = ("not from %s" % address[4:]
+                            if address.startswith("not ")
+                            else "from %s" % address)
+                lines.append(
+                    "%s:\t%s lookup %s\n"
+                    % (rule_pref, selector,
+                       self.kernel_table_names.get(rule_table, rule_table)))
+            return "".join(lines)
+
         def run(argv, timeout=30):
             ran.append(list(argv))
             if argv[:3] == ["ip", "rule", "show"]:
-                # `(address, table)`, so a test can seed a rule into
-                # somebody else's table -- which this rung must not
-                # touch, because an address with a rule into another
-                # table is not one it installed.
-                return 0, "".join(
-                    "327%02d:\tfrom %s lookup %s\n"
-                    % (60 - index, address, table)
-                    for index, (address, table) in enumerate(rules))
+                return 0, rule_lines(
+                    argv[argv.index("table") + 1] if "table" in argv else None,
+                    argv[argv.index("pref") + 1] if "pref" in argv else None)
             if argv[:4] == ["ip", "-o", "addr", "show"]:
                 return 0, "".join(
                     "2: wlan0    inet %s/%d scope global wlan0\n"
@@ -459,15 +498,11 @@ class RadioCase(RungCase):
             if fail_at is not None and fail_at in " ".join(argv):
                 return 1, "it refused"
             if argv[:3] == ["ip", "rule", "add"] and "from" in argv:
-                entry = (argv[argv.index("from") + 1],
-                         argv[argv.index("table") + 1]
-                         if "table" in argv else "main")
+                entry = entry_of(argv)
                 if entry not in rules:
                     rules.append(entry)
             elif argv[:3] == ["ip", "rule", "del"] and "from" in argv:
-                entry = (argv[argv.index("from") + 1],
-                         argv[argv.index("table") + 1]
-                         if "table" in argv else "main")
+                entry = entry_of(argv)
                 if entry in rules:
                     rules.remove(entry)
             elif argv[:3] == ["ip", "addr", "replace"] and len(argv) > 3:
@@ -567,13 +602,14 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("ip addr replace 192.168.9.42/24 dev wlan0", joined)
         self.assertIn("ip route replace default via 192.168.9.1 dev wlan0 "
                       "table 100", joined)
-        self.assertIn("ip rule add from 192.168.9.42 table 100", joined)
+        self.assertIn("ip rule add from 192.168.9.42 table 100 pref 29999",
+                      joined)
         # And the rule is removed before it is added, because `ip rule
         # add` has no `replace` and stacks silently.
         self.assertLess(joined.index("ip rule del from 192.168.9.42 "
-                                     "table 100"),
+                                     "table 100 pref 29999"),
                         joined.index("ip rule add from 192.168.9.42 "
-                                     "table 100"))
+                                     "table 100 pref 29999"))
         # Nothing flushes the interface: an operator's management address
         # on the onboard radio is not this rung's to delete.
         self.assertNotIn("ip addr flush dev wlan0", joined)
@@ -816,7 +852,8 @@ class TestTheRadioVerb(RadioCase):
                               % (address, prefix), joined,
                               "%s was left on the radio: %r"
                               % (address, joined))
-                self.assertIn("ip rule del from %s table 100" % address,
+                self.assertIn(
+                    "ip rule del from %s table 100 pref 29999" % address,
                               joined)
 
     def test_a_repeat_attempt_takes_the_first_ones_address_off(self):
@@ -845,18 +882,88 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
                       "the first attempt's address was left on the radio: "
                       "%r" % (joined,))
-        self.assertIn("ip rule del from 192.168.9.42 table 100", joined)
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999",
+                      joined)
 
-    def test_a_rule_into_another_table_is_not_this_rungs_to_remove(self):
-        # The safety property of asking the kernel: this rung's table is
-        # nobody else's, so an address with a rule into *another* table
-        # is not one it installed -- and removing it would be the flush
-        # this project refuses one rung lower, which takes an operator's
-        # own management address on the radio.
+    def test_a_rule_that_is_not_this_rungs_is_not_this_rungs_to_remove(self):
+        # The safety property of asking the kernel, in all three
+        # directions it can be got wrong -- and the first form of this
+        # test only swept the first of them.
+        #
+        #   * another table, which is not this rung's;
+        #   * **this rung's table at another priority**, which is an
+        #     operator's own `ip rule add from <their address> table
+        #     100` -- nothing reserves 100, it is the number every Linux
+        #     policy-routing document uses for its example, and a reader
+        #     that asked "which addresses have a rule into table 100"
+        #     deleted their management address on the radio under a
+        #     sentence saying it undid only its own steps. That is the
+        #     `addr flush` this rung refuses, by another route;
+        #   * a **negated** rule at this rung's own table and priority,
+        #     where `index("from") + 1` is an address this rung never
+        #     installed.
+        for seeded in (("10.9.9.9", "200", "29999"),
+                       ("10.9.9.9", "100", "29998"),
+                       ("10.9.9.9", "100", "1000")):
+            with self.subTest(rule=seeded):
+                # The kernel's tables back to empty, and not `setUp()`
+                # again: a second `setUp` leaves this case holding two
+                # scratch directories and two sets of cleanups.
+                self.kernel_rules[:] = []
+                self.kernel_addresses.clear()
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                self.kernel_rules.append(seeded)
+                self.kernel_addresses["10.9.9.9"] = 24
+                ran = self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
+                del ran[:]
+
+                beacon.stop()
+
+                joined = [" ".join(argv) for argv in ran]
+                self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
+                self.assertEqual(
+                    [c for c in joined if "10.9.9.9" in c], [],
+                    "the rollback took an address this rung never "
+                    "installed: %r" % (joined,))
+
+    def test_a_negated_rule_at_this_rungs_priority_is_not_read(self):
+        # `ip rule add not from 10.1.2.3 table 100 pref 29999` prints
+        # `29999: not from 10.1.2.3 lookup 100` -- measured -- and
+        # `parts.index("from") + 1` is the address either way. Nothing
+        # here adds a negated rule, so one at this priority is somebody
+        # else's and its address is not this rung's to delete.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
-        self.kernel_rules.append(("10.9.9.9", "200"))
-        self.kernel_addresses["10.9.9.9"] = 24
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.kernel_rules.append(("not 10.1.2.3", "100", "29999"))
+        self.kernel_addresses["10.1.2.3"] = 24
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the rung's own address was not removed: %r"
+                      % (joined,))
+        self.assertEqual([c for c in joined if "10.1.2.3" in c], [],
+                         "a negated rule's address was read as this rung's: "
+                         "%r" % (joined,))
+
+    def test_a_named_table_does_not_hide_this_rungs_own_rules(self):
+        # iproute2 resolves the table number through
+        # `/etc/iproute2/rt_tables` and `rt_tables.d`, so on a host where
+        # anything has named table 100 every rule prints `lookup guest`
+        # -- measured. A reader that compared that word against `100`
+        # answered "none of these are mine", and the rollback left the
+        # address configured with its lease already released, under a
+        # sentence saying every step had been undone. The kernel does the
+        # matching now.
+        self.kernel_table_names["100"] = "guest"
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
         ran = self.radio(beacon)
         self.assertNotIn("[error]", beacon._exec_egress("radio"))
         del ran[:]
@@ -864,10 +971,37 @@ class TestTheRadioVerb(RadioCase):
         beacon.stop()
 
         joined = [" ".join(argv) for argv in ran]
-        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined)
-        self.assertEqual([c for c in joined if "10.9.9.9" in c], [],
-                         "the rollback took an address this rung never "
-                         "installed: %r" % (joined,))
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the rung's own address was left on the radio because "
+                      "this host names its routing table: %r" % (joined,))
+
+    def test_an_address_the_kernel_reports_no_prefix_for_keeps_its_length(
+            self):
+        # `no prefix is ever guessed` is this reader's own claim, and the
+        # first form of it ended in `prefixes.get(address, 24)`. An
+        # address with a rule and nothing on the interface -- the address
+        # read failed, or the address is already gone -- was then deleted
+        # at /24, which is the wrong-prefix delete the rollback reads the
+        # lease to avoid: `ip addr del <x>/24` against a /22 answers
+        # "Address not found" and leaves it configured.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # A rule from an attempt whose address is not on the interface.
+        self.kernel_rules.append(("192.168.9.77", "100", "29999"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip rule del from 192.168.9.77 table 100 pref 29999",
+                      joined, "the rule was left behind: %r" % (joined,))
+        self.assertEqual(
+            [c for c in joined if "addr del 192.168.9.77" in c], [],
+            "an address was deleted at a prefix nobody reported: %r"
+            % (joined,))
+
 
     def test_a_rollback_without_the_lease_still_removes_what_it_was_given(
             self):
@@ -1250,7 +1384,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertEqual(beacon._proxy_session.proxies, proxies)
         joined = [" ".join(command) for command in ran]
         self.assertIn("ip route flush table 100", joined)
-        self.assertIn("ip rule del from 192.168.9.42 table 100", joined)
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined)
         # The lease's own prefix, not the /24 every other guess makes:
         # `ip addr del <address>/24` fails on a /22 guest network and
         # leaves the address on the interface.
@@ -1543,7 +1677,7 @@ class TestTheRadioVerb(RadioCase):
         beacon._exec_egress("radio")
         joined = [" ".join(argv) for argv in ran2]
         self.assertIn("ip route flush table 100", joined, joined)
-        self.assertIn("ip rule del from 192.168.9.42 table 100", joined,
+        self.assertIn("ip rule del from 192.168.9.42 table 100 pref 29999", joined,
                       joined)
 
     def test_the_lease_stays_in_the_private_directory(self):

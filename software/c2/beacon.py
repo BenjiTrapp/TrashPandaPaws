@@ -6431,6 +6431,16 @@ _EXTRA_HEADERS = {
 # Raising the value instead of hiding it keeps one number true everywhere:
 # what the beacon reports is what it waits.
 _MIN_INTERVAL = 10
+# And a ceiling, because the floor was the only bound. `yaml`'s `.inf`
+# and the `sleep` verb's `float("1e400")` both reach this as `inf` -- the
+# verb reports it as a success -- and a non-finite interval is not a
+# schedule: `int(inf)` raises `OverflowError`, and the way out's
+# arithmetic multiplies this number on the beacon thread inside a loop
+# with no guard of its own. A year is past every bound this design
+# reasons about (its worst case for an outage is a week), so a number
+# above it is refused rather than carried into arithmetic that cannot
+# hold it.
+_MAX_INTERVAL = 31536000
 
 
 def _clamp_interval(value) -> float:
@@ -6438,11 +6448,21 @@ def _clamp_interval(value) -> float:
 
     A value below the floor is raised rather than kept, because the number
     held here is the one reported in every check-in.
+
+    Above the ceiling, and `NaN`, and a yaml integer no float can hold,
+    are **not** kept either: this number is multiplied out by the way
+    out's arithmetic and by `_jittered_sleep`, and `int(inf)` raises
+    where neither has a guard. `float(10 ** 400)` raises `OverflowError`
+    rather than returning `inf`, which this did not catch at all.
     """
     try:
         asked = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 300.0
+    if asked != asked:                              # NaN
+        return 300.0
+    if asked > _MAX_INTERVAL:
+        return float(_MAX_INTERVAL)
     return asked if asked >= _MIN_INTERVAL else float(_MIN_INTERVAL)
 
 
@@ -10683,6 +10703,24 @@ class Beacon:
     # Its own routing table and nothing else's. 100 because the kernel's own
     # names stop at 255 and local/main/default occupy 255/254/253.
     _RADIO_TABLE = "100"
+    # And its own rule **priority**, which is what makes "nothing else's"
+    # true rather than hoped for. The rollback asks the kernel which
+    # addresses this rung installed, and it asked "which addresses have a
+    # rule into table 100" -- but 100 is the number every Linux
+    # policy-routing document uses as its example, nothing reserves it,
+    # and an operator who had `ip rule add from <their address> table
+    # 100` on the radio had it deleted by a rollback whose sentence says
+    # it undid only its own steps. That is the `addr flush` this rung
+    # refuses, by another route. A rule added with an explicit `pref` is
+    # a rule this rung can ask for by name: `ip rule show table 100 pref
+    # 29999` lists ours and not theirs -- measured, including on a host
+    # where something has *named* table 100 in `rt_tables.d`, which is
+    # the other half of the same finding. A rule added with no `pref`
+    # lands one below the lowest in use (29998 beside ours, measured), so
+    # the operator's own additions stay out of this number too; and two
+    # of this rung's own addresses may share it, which `ip rule add`
+    # allows for different selectors and refuses for an identical rule.
+    _RADIO_RULE_PREF = "29999"
     # The association and the lease, each in seconds. Short on purpose: this
     # runs on the beacon thread, and a `dhclient` that never returned would
     # cost the implant its loop.
@@ -10888,10 +10926,11 @@ class Beacon:
         # `ip rule` has no `replace` and stacks silently, so the rule is
         # removed before it is added. A delete of a rule that is not there
         # is a non-zero exit and nothing else.
-        step(["ip", "rule", "del", "from", address, "table",
-              self._RADIO_TABLE])
-        failure = step(["ip", "rule", "add", "from", address, "table",
-                        self._RADIO_TABLE])
+        #
+        # **With this rung's own priority**, which is how the rollback
+        # tells its rules from an operator's: see `_RADIO_RULE_PREF`.
+        step(self._radio_rule("del", address))
+        failure = step(self._radio_rule("add", address))
         if failure:
             return self._radio_rollback(
                 iface, address,
@@ -11015,13 +11054,24 @@ class Beacon:
         if address and address not in [found for found, _ in candidates]:
             candidates.append((address, prefix))
         for candidate, bits in candidates:
-            if candidate:
-                self._radio_run(["ip", "rule", "del", "from", candidate,
-                                 "table", self._RADIO_TABLE],
-                                timeout=self._RADIO_TIMEOUT)
-                self._radio_run(["ip", "addr", "del",
-                                 "%s/%d" % (candidate, bits),
-                                 "dev", iface], timeout=self._RADIO_TIMEOUT)
+            if not candidate:
+                continue
+            self._radio_run(self._radio_rule("del", candidate),
+                            timeout=self._RADIO_TIMEOUT)
+            # **And the address only at a prefix the kernel gave.**
+            # `bits` is None for an address that has a rule and is not
+            # on the interface -- the kernel answered the rule read and
+            # not the address read, or the address is already gone -- and
+            # the first form of this filled that in with /24, which is
+            # the wrong-prefix delete this method exists to avoid: `ip
+            # addr del <x>/24` against a /22 answers "Address not found"
+            # and leaves it configured. There is nothing to delete at a
+            # prefix nobody reported.
+            if bits is None:
+                continue
+            self._radio_run(["ip", "addr", "del",
+                             "%s/%d" % (candidate, bits),
+                             "dev", iface], timeout=self._RADIO_TIMEOUT)
         self._radio_run(["iw", "dev", iface, "disconnect"],
                         timeout=self._RADIO_TIMEOUT)
         # **Down only if this rung raised it.** An interface that was
@@ -11278,7 +11328,19 @@ class Beacon:
             except OSError:
                 pass
 
-    def _radio_installed(self, iface: str) -> List[Tuple[str, int]]:
+    def _radio_rule(self, verb: str, address: str) -> List[str]:
+        """`ip rule <verb>` for one of this rung's own source rules.
+
+        One place, because the priority is what tells this rung's rules
+        from an operator's, and a caller that left it off would install a
+        rule the rollback cannot find -- or delete one it should never
+        have looked at.
+        """
+        return ["ip", "rule", verb, "from", address,
+                "table", self._RADIO_TABLE,
+                "pref", self._RADIO_RULE_PREF]
+
+    def _radio_installed(self, iface: str) -> List[Tuple[str, Optional[int]]]:
         """Every `(address, prefix)` this rung has on `iface`, per the kernel.
 
         **Asked of the kernel and not of a file**, because every file
@@ -11291,28 +11353,47 @@ class Beacon:
         attempt of a deployment the earliest addresses are not in the
         file at all.
 
-        The kernel's own record is the source rule: this rung adds `ip
-        rule add from <address> table <its own table>` for each address
-        it installs, and that table is nobody else's. So every address
-        with a rule into it is one this rung put on, which cannot name an
-        operator's own management address on the radio -- the thing a
-        flush would take and the reason a flush is refused here.
+        **And asked as a filter, not as a text match.** The question is
+        which rules are this rung's, and the first form of this read
+        every rule the host has and compared the `lookup` *word* against
+        `100` -- which is iproute2's rendering, resolved through
+        `/etc/iproute2/rt_tables` and `rt_tables.d`. Measured both ways:
+        on a host where anything has named table 100, every rule prints
+        `lookup guest`, this answered "none of these are mine", and the
+        rollback left an address configured with its lease already
+        released under a sentence saying every step had been undone. And
+        the other way round, nothing reserves table 100 -- it is the
+        number every policy-routing document uses for its example -- so
+        an operator's own `ip rule add from <their address> table 100`
+        on the radio was read as this rung's and deleted, which is the
+        `addr flush` this rung refuses, reached from the rollback.
+
+        `ip rule show table 100 pref 29999` asks the kernel to do the
+        matching: the name cannot lie, and a rule at that priority in
+        another table is not in the answer. See `_RADIO_RULE_PREF` for
+        why the priority is there.
+
+        A *negated* rule (`not from <x>`) is skipped rather than read:
+        `parts.index("from") + 1` is an address either way, nothing here
+        adds one, so a negated rule at this priority is somebody else's.
 
         The prefix comes from `ip addr show dev <iface>`, which is the
-        kernel's answer too, so no prefix is ever guessed.
+        kernel's answer too, so no prefix is ever guessed: an address the
+        kernel reports none for answers `None`, and the rollback removes
+        its rule without deleting an address at a length nobody said.
         """
         rules = []                  # type: List[str]
-        code, output = self._radio_run(["ip", "rule", "show"],
-                                       timeout=self._RADIO_TIMEOUT)
+        code, output = self._radio_run(
+            ["ip", "rule", "show", "table", self._RADIO_TABLE,
+             "pref", self._RADIO_RULE_PREF], timeout=self._RADIO_TIMEOUT)
         if code == 0:
             for line in output.splitlines():
                 parts = line.split()
-                if ("lookup" in parts and "from" in parts
-                        and parts[parts.index("lookup") + 1]
-                        == self._RADIO_TABLE):
-                    candidate = parts[parts.index("from") + 1]
-                    if _is_ipv4(candidate) and candidate not in rules:
-                        rules.append(candidate)
+                if "not" in parts or "from" not in parts:
+                    continue
+                candidate = parts[parts.index("from") + 1]
+                if _is_ipv4(candidate) and candidate not in rules:
+                    rules.append(candidate)
         if not rules:
             return []
         prefixes = {}               # type: Dict[str, int]
@@ -11327,7 +11408,7 @@ class Beacon:
                 address, _, bits = shown.partition("/")
                 if _is_ipv4(address) and bits.isdecimal():
                     prefixes[address] = int(bits)
-        return [(address, prefixes.get(address, 24)) for address in rules]
+        return [(address, prefixes.get(address)) for address in rules]
 
     # ── Rung 4: take an identity, which this repository already does ──
 
@@ -12200,8 +12281,24 @@ class Beacon:
         one measure of an outage this process keeps, it survives nothing it
         should not, and a wall clock would make the curve above depend on
         an NTP a dropped implant cannot reach.
+
+        **The interval through the same reader as every other number this
+        arithmetic uses.** `_clamp_interval` bounds it now, and this does
+        not rely on that: `self.interval` is the one input here that is
+        not read from a file, so it was the one left with a bare
+        `int()` -- and `int(inf)` raises `OverflowError` out of four
+        methods of this arithmetic, out of `_way_out_publish_state`, out
+        of `_beacon_loop`, which has no guard of its own and whose
+        comment says these two cannot raise. That is round 13's Critical
+        by a fifth route. A value this cannot use is read as the floor,
+        which is the conservative direction: fewer hours dark is fewer
+        points, and fewer points keeps the loud rungs shut.
         """
-        return (self._stuck_cycles * max(1, int(self.interval))) / 3600.0
+        interval = self._way_out_stamp(self.interval)
+        if interval is None or interval < _MIN_INTERVAL:
+            interval = float(_MIN_INTERVAL)
+        return (self._stuck_cycles * max(1, int(min(interval,
+                                                    _MAX_INTERVAL)))) / 3600.0
 
     def _way_out_read(self, name: str, version: int) -> Optional[dict]:
         if not self._way_out_state_dir:

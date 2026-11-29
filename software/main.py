@@ -277,13 +277,22 @@ def way_out_identity_poller(config):
         if (attempt["was"] and found
                 and found.strip().lower() != attempt["was"]):
             attempt["bypass"] = None
+            # **What the stop actually did**, and not "has been stopped"
+            # whatever happened: the deadline path two screens down
+            # reads this answer into three clauses, and this one threw
+            # it away -- so an operator read "nac_bypass has been
+            # stopped" for a sequence that had nothing installed and for
+            # one whose `stop()` raised alike. Same species, one of two
+            # siblings.
+            stopped = _stop_the_sequence(bypass)
             logger.error(
                 "The way out's rung 4 was taken as %s, and the host on the "
                 "port now is %s: that is a different identity and taking it "
                 "would be a second irreversible move the arithmetic never "
-                "priced. nac_bypass has been stopped and the record is "
-                "unchanged.", attempt["was"], found)
-            _stop_the_sequence(bypass)
+                "priced. nac_bypass %s and the record is unchanged.",
+                attempt["was"], found,
+                "has been torn down" if stopped
+                else "was stopped, and had nothing installed to tear down")
             return None
         taken = (getattr(bypass, "_phase", "") == "active" and bool(found))
         if taken:

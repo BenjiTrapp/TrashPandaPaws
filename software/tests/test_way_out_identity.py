@@ -484,6 +484,39 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertEqual(IdentityTrigger(self.state).identity_taken(),
                          "aa:bb:cc:dd:ee:ff")
 
+    def test_a_refusal_says_what_the_teardown_actually_did(self):
+        # The line an operator reads about a host nobody priced. It said
+        # "nac_bypass has been stopped" whatever came back from the stop
+        # -- a sequence with nothing in the tables, and one whose
+        # `stop()` raised, read the same. The deadline path reads that
+        # answer into three clauses; this one threw it away, which is the
+        # same species in one of two siblings.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            first = main_mod.way_out_identity_poller(self.config())
+            first()
+            self.last.become_active()
+            self.assertIsNotNone(first())
+
+            restarted = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(restarted())
+            self.last.become_active_as("de:ad:be:ef:00:01")
+            # Nothing installed: the restore's sequence reached the
+            # different host before the rewrite rules, which is where
+            # this refusal happens in the field.
+            self.last._installed = False
+            with self.assertLogs("raccoon", level="ERROR") as logs:
+                self.assertIsNone(restarted())
+        said = "\n".join(logs.output)
+        self.assertIn("had nothing installed to tear down", said)
+        self.assertNotIn("has been torn down", said,
+                         "the line claims a teardown that did not run: %r"
+                         % (said,))
+
     def test_a_restore_that_finds_a_different_host_mid_discovery_waits(self):
         # The same refusal one step earlier, which is where it happens in
         # the field: the mismatch is "checked as soon as the MAC is

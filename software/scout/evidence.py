@@ -55,8 +55,17 @@ logger = logging.getLogger("raccoon.scout.evidence")
 #
 # Ports and not a payload match, because a BPF filter runs in the kernel
 # and anything narrower would have to run here.
-BPF_FILTER = ("ether proto 0x888e or udp port 53 or tcp port 80 "
-              "or tcp port 8080 or tcp port 3128 or tcp port 443")
+#
+# **IPv4 only, and said here because the reader is.** `Evidence.observe`
+# returns on the first line of a frame with no `IP` layer -- scapy's
+# IPv4 one -- so every row above except `dot1x_seen` is an IPv4 reading.
+# A bare `udp port 53` admits IPv6 as well (`0x86dd` is in the compiled
+# program -- measured with `tcpdump -d`), so the device paid for frames
+# this file then dropped: a second promiscuous reader's whole budget,
+# spent on evidence that could not be collected. The limit is on the
+# page beside the evidence table; `ip and` is what stops the cost.
+BPF_FILTER = ("ether proto 0x888e or (ip and (udp port 53 or tcp port 80 "
+              "or tcp port 8080 or tcp port 3128 or tcp port 443))")
 
 # EAPOL. The same ether type `nac_bypass.enable_eapol_forwarding` lets
 # across the bridge so the downstream device stays authenticated.
