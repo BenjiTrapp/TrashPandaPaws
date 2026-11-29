@@ -69,6 +69,17 @@ BPF_FILTER = ("ether proto 0x888e or (ip and (udp port 53 or tcp port 80 "
 
 # EAPOL. The same ether type `nac_bypass.enable_eapol_forwarding` lets
 # across the bridge so the downstream device stays authenticated.
+#
+# **What reaches this reader is not every EAPOL frame on the port.** A
+# Linux bridge consumes the PAE group address `01:80:c2:00:00:03` and
+# does not pass it to the `br0` netdev unless the bridge's
+# `group_fwd_mask` has bit 3 set -- measured, with this exact filter:
+# none at `0x0`, all of them at `0x8`. `nac_bypass` sets it and ships
+# disabled, and `sniffer/bridge_tap.py` does not set it at all, so on a
+# default build `dot1x_seen` comes from the **unicast** EAPOL an
+# authenticator sends the host -- which is most of a re-authentication --
+# and not from the supplicant's own EAPOL-Start. The page says so beside
+# the evidence table; the flag unset is a statement about what was read.
 _EAPOL_TYPE = 0x888E
 
 # The flag names, in the rescue record's own bit order -- FLAG_DOT1X_SEEN

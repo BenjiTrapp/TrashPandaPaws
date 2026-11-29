@@ -486,6 +486,12 @@ class RadioCase(RungCase):
 
         def run(argv, timeout=30):
             ran.append(list(argv))
+            # **The refusal first, and before the two reads as well.**
+            # It used to sit under them, so a test could not model a
+            # kernel that would not answer `ip -o addr show` -- which is
+            # the reading the rollback's own sentence now rests on.
+            if fail_at is not None and fail_at in " ".join(argv):
+                return 1, "it refused"
             if argv[:3] == ["ip", "rule", "show"]:
                 return 0, rule_lines(
                     argv[argv.index("table") + 1] if "table" in argv else None,
@@ -495,8 +501,6 @@ class RadioCase(RungCase):
                     "2: wlan0    inet %s/%d scope global wlan0\n"
                     % (address, prefix)
                     for address, prefix in sorted(addresses.items()))
-            if fail_at is not None and fail_at in " ".join(argv):
-                return 1, "it refused"
             if argv[:3] == ["ip", "rule", "add"] and "from" in argv:
                 entry = entry_of(argv)
                 if entry not in rules:
@@ -684,6 +688,130 @@ class TestTheRadioVerb(RadioCase):
             self.assertIsNotNone(timeout)
             self.assertLessEqual(timeout, 60)
 
+    def test_a_rollback_that_could_not_take_the_address_off_says_so(self):
+        # The sentence this method returns **is** the trail's `outcome`,
+        # and the `True` beside it is what makes rung 4 say the radio rung
+        # went first. It said "every step the rung could have taken has
+        # been rolled back" without reading one exit status -- while the
+        # case it agonises over in its own comments is an `ip addr del`
+        # the kernel refuses, which leaves the leased address configured
+        # with its lease already released: a duplicate address on an open
+        # network from a device impersonating an IP phone.
+        #
+        # The exit status is the wrong question -- a delete of something
+        # that is not there is a non-zero exit and nothing else -- so the
+        # answer is read back from the kernel, and this case is the one
+        # where the *rule* came off and the address did not, which the
+        # rule reader alone cannot see.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # A second attempt the kernel refuses every address operation of:
+        # `ip addr replace` fails, so the rung rolls back, and `ip addr
+        # del` fails too -- which is the shape this is about. One
+        # fragment covers both because that is one kernel saying no.
+        self.radio(beacon, fail_at="ip addr")
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            answer = beacon._exec_egress("radio")
+
+        self.assertIn("[error]", answer)
+        self.assertNotIn("has been rolled back", answer)
+        self.assertIn("still reports 192.168.9.42 on wlan0", answer)
+        self.assertIn("lease released", answer)
+        self.assertIn("192.168.9.42", "\n".join(logs.output))
+        self.assertEqual(self.kernel_addresses.get("192.168.9.42"), 24,
+                         "this test is not reproducing the case it is about")
+        # And the flag rung 4 reads: it must not say the radio rung went
+        # first when the radio still holds the address.
+        _answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+        self.assertFalse(rolled)
+
+    def test_a_rollback_that_could_not_take_the_rule_off_says_so(self):
+        # The other order: the address came off and the **rule** did
+        # not, which the address read alone cannot see. A rule left
+        # selecting a flushed table is inert, and the sentence that says
+        # every step was rolled back is still wrong -- and the next
+        # attempt's rollback will read that rule as an address to delete.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip rule del")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("still reports 192.168.9.42 on wlan0", answer)
+        self.assertEqual(self.kernel_addresses, {},
+                         "this test is not reproducing the case it is about")
+        self.assertTrue(self.kernel_rules)
+
+    def test_a_rollback_reads_the_interfaces_state_rather_than_claiming_it(
+            self):
+        # The sentence said "is down" whenever the rung had *run* the
+        # down command. A refused `ip link set <iface> down` was then
+        # reported as a down interface -- and an operator reading the
+        # trail has no other source for it.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        self.radio(beacon, fail_at="ip link set wlan0 down")
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertTrue(beacon._radio_raised,
+                        "the rung did not raise the interface, so this test "
+                        "is not about the case it names")
+        # The kernel's answer after the refused down.
+        self.sysfs(state="up")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertTrue(rolled)
+        self.assertIn("it is up.", answer)
+        self.assertNotIn("as this rung found it", answer,
+                         "the rung raised this interface, so it did not "
+                         "find it up: %r" % (answer,))
+
+    def test_a_clean_rollback_says_the_kernel_agrees(self):
+        # The other direction, because a sentence that can only report
+        # failure is as useless as one that can only report success.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.sysfs(state="down")
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertTrue(rolled)
+        self.assertIn("nothing of this rung's left on wlan0", answer)
+        self.assertIn("is down", answer)
+        self.assertEqual(self.kernel_addresses, {})
+        self.assertEqual(self.kernel_rules, [])
+
+    def test_a_rollback_that_cannot_ask_the_kernel_does_not_claim_clean(self):
+        # A reading that failed is not the answer "none": an `ip` that is
+        # not there, or a timeout, must not be reported as an interface
+        # with nothing of this rung's on it. That is the species this
+        # whole method was rewritten for, one level further out.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.radio(beacon, fail_at="ip -o addr show")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a later outage")
+
+        self.assertFalse(rolled)
+        self.assertIn("could not then be asked", answer)
+        self.assertNotIn("has been rolled back,", answer)
+
     def test_a_failure_rolls_back_every_command_it_ran(self):
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
@@ -779,8 +907,9 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("[error]", answer)
         self.assertEqual([c for c in joined if c == "ip link set wlan0 down"],
                          [], joined)
-        self.assertIn("left up", answer,
-                      "the refusal claims the interface is down: %r" % answer)
+        self.assertIn("is up, as this rung found it", answer,
+                      "the refusal claims the interface is down, or claims "
+                      "this rung raised it: %r" % answer)
 
     def test_a_rollback_downs_an_interface_it_raised(self):
         beacon = self.beacon(tap=self.open_ssid())

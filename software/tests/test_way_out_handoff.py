@@ -1444,6 +1444,56 @@ class TestTheWayOutBlock(WayOutCase):
                         "available with no time dark under %r"
                         % (rung, extra))
 
+    def test_a_configuration_no_rung_can_ever_cross_is_refused(self):
+        # The mirror of the rule above, which was missing: that one asks
+        # whether a loud rung starts available and nothing asked whether
+        # anything can be reached at all. `points_max` caps the curve,
+        # and its floor -- 21, the lowest this reader takes -- was
+        # computed against the rows' own `points` (20) instead of against
+        # the quietest rung's crossing, which is 23.1 with the shipped
+        # coefficient and threshold. With `c2.way_out` on, every verb of
+        # the decider is priced, so `points_max: 21` silently switched
+        # the whole decider off for the life of the deployment --
+        # including the verbs that worked before this feature existed.
+        for extra in ({"points_max": 21}, {"points_max": 23},
+                      {"risk_coefficient": 100000},
+                      {"ev_threshold": 1000000}):
+            with self.subTest(**extra):
+                self.logged.records = []
+                message = self.refused(dict(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state"},
+                    **extra))
+                self.assertIn("never let rung 2", message)
+                self.assertIn("would decline every cycle", message)
+        # And the number it suggests is one the reader takes, with the
+        # quietest rung then crossing somewhere.
+        self.assertEqual(beacon_mod._way_out_least_points(33.0, 0.0), 24)
+        taken = beacon_mod.read_way_out_policy(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "points_max": 24})
+        self.assertTrue(taken["enabled"],
+                        "the reader refuses the number its own refusal told "
+                        "the operator to write")
+        quiet = beacon_mod._WAY_OUT_ROWS["way_out_borrow"]
+        self.assertGreater(24 * quiet[1] - 33 * quiet[2],
+                           taken["ev_threshold"])
+
+    def test_a_ladder_whose_loud_rungs_stay_shut_is_an_operators_choice(self):
+        # The other side of the same rule, and the reason it checks the
+        # *quietest* rung and not all three: a configuration under which
+        # the radio and the identity are never reachable is one an
+        # operator may mean, and refusing it would turn a cautious choice
+        # into a feature switched on and silently off.
+        policy = beacon_mod.read_way_out_policy(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "points_max": 42})
+        self.assertTrue(policy["enabled"])
+        loud = beacon_mod._WAY_OUT_ROWS["way_out_identity"]
+        self.assertLessEqual(42 * loud[1] - 33 * loud[2],
+                             policy["ev_threshold"],
+                             "this test no longer exercises a configuration "
+                             "where a loud rung is out of reach")
+
     def test_the_refusal_is_built_without_counting_to_it(self):
         # `_way_out_least_coefficient` counted up by one over a quantity
         # derived from `points_max` and `ev_threshold`, neither of which

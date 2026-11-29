@@ -56,8 +56,9 @@ _ROUTE_STATUS_TOKENS = ("linkdown", "dead", "offload", "trap",
 # `ip route`'s route types, which come *before* the destination:
 # `unreachable default` is a default route. Taken from iproute2's
 # `rtnl_rtntype_a2n`.
-_ROUTE_TYPES = ("unicast", "local", "broadcast", "multicast", "throw",
-                "unreachable", "prohibit", "blackhole", "nat")
+_ROUTE_TYPES = ("unicast", "local", "broadcast", "anycast", "multicast",
+                "throw", "unreachable", "prohibit", "blackhole", "nat",
+                "xresolve", "none")
 
 
 def _lease_fields(path: str):
@@ -164,8 +165,62 @@ def _sysctl_value(name: str) -> Optional[str]:
     return value if done.returncode == 0 and value else None
 
 
+def _keep_addr_path(device: str) -> str:
+    """Where the kernel keeps one device's `keep_addr_on_down`.
+
+    A path and **not** a `sysctl` name, because a device name can carry
+    a dot: `sysctl -w net.ipv6.conf.br0.100.keep_addr_on_down=1` is
+    translated to `/proc/sys/net/ipv6/conf/br0/100/keep_addr_on_down`,
+    which does not exist, and `sysctl` answers "cannot stat" with exit
+    1 -- measured. A VLAN interface on the bridge is exactly the device
+    this setting has to be made for, so the dotted form silently did
+    nothing on the one case it was added for. procps also takes a `/`
+    where the name has a dot, which works and is procps'; the file is
+    the kernel's.
+    """
+    return "/proc/sys/net/ipv6/conf/%s/keep_addr_on_down" % device
+
+
+def _keep_addr_read(device: str) -> Optional[str]:
+    """`keep_addr_on_down` for one device, or None if it cannot be read.
+
+    So that a setting this sequence raises is put back to what it was
+    rather than to the kernel's default: an operator who had already
+    turned it on is not asking for it to be turned off by a teardown.
+    """
+    try:
+        with open(_keep_addr_path(device), "r") as handle:
+            value = handle.read().strip()
+    except OSError as exc:
+        logger.debug("%s could not be read: %s", _keep_addr_path(device), exc)
+        return None
+    return value or None
+
+
+def _keep_addr_write(device: str, value: str) -> bool:
+    """Set one device's `keep_addr_on_down`. Never raises."""
+    try:
+        with open(_keep_addr_path(device), "w") as handle:
+            handle.write("%s\n" % value)
+        return True
+    except OSError as exc:
+        logger.debug("%s could not be written: %s",
+                     _keep_addr_path(device), exc)
+        return False
+
+
 def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     """One command, swallowing its exit status. Never raises.
+
+    **Never raises for real now.** It caught `subprocess.TimeoutExpired`
+    and nothing else, so a missing binary -- `ebtables`, `arptables`,
+    `macchanger`; the project's own first-boot check does not look for
+    all of them -- came out of here as `FileNotFoundError`, measured.
+    Every sibling reader in this file wraps `_run` in `except
+    Exception`, and the one called thirty times through the teardown did
+    not: a raise between the rules coming out and `_go_live()` leaves
+    this implant's own output dropped on both interfaces for good, which
+    is the harm `_go_live()`'s position exists to prevent.
 
     `timeout` is for the one command here that waits on the network:
     `dhclient` in the foreground. Everything else answers at once, and
@@ -180,6 +235,9 @@ def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     except subprocess.TimeoutExpired:
         logger.error("%s did not finish within %ss and was killed",
                      cmd.split()[0], timeout)
+        return False
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.error("%s could not be run: %s", cmd.split()[0], exc)
         return False
     return r.returncode == 0
 
@@ -197,6 +255,12 @@ def _bridge_devices(bridge: str):
     network on the bridge is exactly the configuration this device meets,
     and a substring test would have kept the neighbouring bridge's routes
     instead of the children's.
+
+    **A child of a child counts too**: `br0.100.200@br0.100` names its
+    parent and not the bridge, and the whole stack goes down with the
+    bridge. `ip -o link show` prints devices in ifindex order and a child
+    is always created after its parent, so one pass over the list in
+    order finds the stack.
     """
     found = [bridge]
     try:
@@ -209,7 +273,7 @@ def _bridge_devices(bridge: str):
         if len(parts) < 2:
             continue
         child, _, parent = parts[1].strip().partition("@")
-        if parent == bridge and child and child not in found:
+        if parent in found and child and child not in found:
             found.append(child)
     return found
 
@@ -283,7 +347,10 @@ def _replayable_route(spec: str) -> str:
 
     The status flags are dropped. `expires` keeps its number, because
     `expires 599` *is* taken -- so the route comes back with the
-    lifetime it had left rather than as a permanent one.
+    lifetime it had left rather than as a permanent one. A route read in
+    the last second of its lifetime prints `expires 0sec`, and `expires
+    0` installs it with **no** lifetime at all -- measured -- so that
+    one is put back with a second, which is what it had.
     """
     kept = []
     parts = spec.split()
@@ -295,7 +362,8 @@ def _replayable_route(spec: str) -> str:
             continue
         if (token == "expires" and index + 1 < len(parts)
                 and parts[index + 1].endswith("sec")):
-            kept.extend([token, parts[index + 1][:-3]])
+            seconds = parts[index + 1][:-3]
+            kept.extend([token, "1" if seconds in ("", "0") else seconds])
             index += 2
             continue
         kept.append(token)
@@ -445,10 +513,14 @@ class NACBypass:
         # that `stop()` can put each back with the right family. See
         # `_displaced_routes`.
         self._route_displaced = []
-        # And what `net.ipv6.conf.<bridge>.keep_addr_on_down` was before
-        # the sequence raised it, so the teardown leaves the operator's
-        # own setting rather than the default.
+        # And what `keep_addr_on_down` was on the bridge **and on each of
+        # its children**, before the sequence raised it, so the teardown
+        # leaves each operator's own setting rather than one default for
+        # all of them.
         self._keep_addr_was = None
+        # The same for `net.bridge.bridge-nf-call-iptables`, which the
+        # teardown used to set to 0 whatever it had been.
+        self._bridge_nf_was = None
         # And the address the bridge had before this sequence changed it,
         # read out of sysfs at the moment of the change. See `stop()`.
         self._mac_taken = None
@@ -649,6 +721,13 @@ class NACBypass:
 
         # Enable bridge-nf-call-iptables so iptables SNAT works on bridged traffic.
         # Write state file so bridge_tap._sync_bridge_nf() preserves this setting.
+        #
+        # **And remember what it was**, because the teardown wrote 0 --
+        # not "what it was" -- so an operator who had it on had it turned
+        # off by a rung-4 attempt, including a refused one. Same ruling as
+        # `keep_addr_on_down` two screens down: a teardown puts a setting
+        # back, it does not choose one.
+        self._bridge_nf_was = _sysctl_value("net.bridge.bridge-nf-call-iptables")
         _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=1")
         try:
             from pathlib import Path
@@ -697,16 +776,28 @@ class NACBypass:
         # through another interface and left the device with no way off
         # the box on every path that does not install a replacement.
         self._route_displaced = _displaced_routes(self.bridge)
-        # **And the bridge's IPv6 addresses**, which `ip link set
-        # <bridge> down` drops: `keep_addr_on_down` defaults to 0, so a
-        # static IPv6 management address on the bridge was gone after one
-        # bounce with nothing able to put it back -- the same harm this
-        # page names for an `ip addr flush`. Set to 1 for the length of
-        # the sequence and put back to whatever it was by `stop()`.
-        self._keep_addr_was = _sysctl_value(
-            "net.ipv6.conf.%s.keep_addr_on_down" % self.bridge)
-        _run_quiet("sysctl -w net.ipv6.conf.%s.keep_addr_on_down=1"
-                   % self.bridge)
+        # **And the IPv6 addresses of the bridge and of every device that
+        # goes down with it**, which `ip link set <bridge> down` drops:
+        # `keep_addr_on_down` defaults to 0, so a static IPv6 management
+        # address was gone after one bounce with nothing able to put it
+        # back -- the same harm this page names for an `ip addr flush`.
+        #
+        # **Every device and not only the bridge**, because the reader
+        # above exists for exactly that distinction and this line did not
+        # use it: a VLAN interface on the bridge goes down with its
+        # parent, so `br0.100`'s global address and its connected route
+        # were destroyed by one rung-4 attempt -- including a *refused*
+        # one, and again at every boot through the restore. Measured on a
+        # real kernel. The connected route is deliberately not in the
+        # ledger above ("the kernel re-adds it when the address comes
+        # back"), and the address did not come back, so nothing could.
+        #
+        # Set to 1 for the length of the sequence and put back to
+        # whatever each one was by `stop()`.
+        self._keep_addr_was = {}
+        for device in _bridge_devices(self.bridge):
+            self._keep_addr_was[device] = _keep_addr_read(device)
+            _keep_addr_write(device, "1")
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")
@@ -1037,8 +1128,16 @@ class NACBypass:
         if self._address_taken:
             _run_quiet(f"ip addr del {self._address_taken} dev {self.bridge}")
             self._address_taken = None
-        # Restore bridge-nf-call-iptables to transparent bridging default
-        _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=0")
+        # Restore bridge-nf-call-iptables to **what it was**, not to the
+        # transparent-bridging default: an operator who had it on had it
+        # turned off by this line, on every rung-4 attempt including the
+        # refused ones. Unreadable at the time it was raised means
+        # nothing is written back, which is the same rule the IPv6
+        # setting above follows.
+        if self._bridge_nf_was is not None:
+            _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=%s"
+                       % self._bridge_nf_was)
+            self._bridge_nf_was = None
         try:
             from pathlib import Path
             state = Path("/tmp/.raccoon_bridge_nf_state")
@@ -1094,12 +1193,30 @@ class NACBypass:
                     or "exit %d" % done.returncode)
         self._route_displaced = []
         if self._keep_addr_was is not None:
-            _run_quiet("sysctl -w net.ipv6.conf.%s.keep_addr_on_down=%s"
-                       % (self.bridge, self._keep_addr_was))
+            # Each device back to **what it was**, which is not the same
+            # value for all of them: an operator who had already raised
+            # it on the bridge and not on its VLAN child is not asking a
+            # teardown to level the two.
+            for device, was in self._keep_addr_was.items():
+                if was is not None:
+                    _keep_addr_write(device, was)
             self._keep_addr_was = None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
-        self.enable_eapol_forwarding()
+        #
+        # **Guarded, because `_go_live()` is below it.** This calls
+        # `_run` directly, which raises when the binary is missing, and a
+        # raise here would leave this implant's own output dropped on
+        # both interfaces for good -- the state the line below exists to
+        # undo. The downstream host losing EAPOL forwarding is bad; the
+        # implant losing its own egress with no way back is worse.
+        try:
+            self.enable_eapol_forwarding()
+        except Exception as exc:
+            logger.error(
+                "nac_bypass: EAPOL forwarding could not be re-enabled (%s), "
+                "so the downstream host may not re-authenticate; the rest of "
+                "the teardown continues", exc)
 
         # **And let this implant's own traffic out again, last of all.**
         # `_go_silent`'s four OUTPUT DROPs are in the *filter* tables,

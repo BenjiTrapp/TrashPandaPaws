@@ -3699,6 +3699,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("every row but the eapol one is an ipv4 reading",
                    "a true statement about what was read",
                    "that the tap's evidence is IPv4 only")
+        self.claim("what `dot1x_seen` can see, and when",
+                   "group_fwd_mask",
+                   "which EAPOL frames reach the scout on a default build")
         self.claim("which addresses are this rung's is asked of the kernel",
                    "pref 29999",
                    "how a radio rollback knows which addresses to remove")

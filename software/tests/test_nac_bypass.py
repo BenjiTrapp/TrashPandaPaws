@@ -8,7 +8,9 @@ All subprocess calls are mocked.
 """
 
 import os
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock, call, mock_open, patch
 
@@ -472,13 +474,44 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
     def test_stop_restores_bridge_nf(self, mock_rq, mock_run):
+        # **To what it was**, and not to 0: the teardown chose 0 whatever
+        # the host had, so an operator who had bridge netfilter on had it
+        # turned off by a rung-4 attempt, including a refused one. Same
+        # ruling as `keep_addr_on_down`: a teardown puts a setting back,
+        # it does not pick one.
+        mock_run.side_effect = lambda command, *a, **k: _completed(
+            stdout="1\n" if command.startswith("sysctl -n") else "")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+        nac.stop()
+
+        mock_rq.assert_any_call("sysctl -w net.bridge.bridge-nf-call-iptables=1")
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertEqual(
+            [c for c in ran if c.endswith("bridge-nf-call-iptables=0")], [],
+            "the teardown turned the operator's own setting off: %r" % (ran,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_sequence_nobody_started_does_not_touch_bridge_nf(self, mock_rq,
+                                                                mock_run):
+        # The other half of the same rule: `stop()` is reached on paths
+        # where nothing was raised -- a refusal, a restore that finds a
+        # different host -- and it must not write a value it never read.
         mock_run.return_value = _completed()
         nac = _make_nac()
         nac.victim_mac = "de:ad:be:ef:00:01"
         nac.implant_mac = "00:11:22:33:44:55"
         nac.stop()
 
-        mock_rq.assert_any_call("sysctl -w net.bridge.bridge-nf-call-iptables=0")
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertEqual(
+            [c for c in ran if "bridge-nf-call-iptables" in c], [],
+            "a setting this sequence never raised was written: %r" % (ran,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
@@ -692,6 +725,7 @@ class TestTeardown(_TheBridgeAgrees):
         "10.88.0.0/16 via 172.31.5.254 dev br0 linkdown \n"
         "unreachable default \n"
         "10.99.0.0/16 via 10.100.0.1 dev br0.100 linkdown \n"
+        "10.222.0.0/16 via 10.200.0.1 dev br0.100.200 linkdown \n"
         "10.12.0.0/16 via 10.11.0.1 dev br01 \n"
         "default via 10.11.0.1 dev br01 table 200 \n"
         "10.200.0.0/24 dev dummy0 proto kernel scope link src 10.200.0.1 \n"
@@ -720,6 +754,12 @@ class TestTeardown(_TheBridgeAgrees):
         "state UNKNOWN mode DEFAULT group default qlen 1000\\    link/ether\n"
         "6: br0.100@br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc "
         "noqueue state UP mode DEFAULT group default qlen 1000\\"
+        "    link/ether\n"
+        # A VLAN of a VLAN: its parent is the child, not the bridge, and
+        # the whole stack goes down with the bridge -- measured, the
+        # grandchild's routes are gone after the bounce.
+        "7: br0.100.200@br0.100: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 "
+        "qdisc noqueue state UP mode DEFAULT group default qlen 1000\\"
         "    link/ether\n")
     ROUTES_V6 = (
         "fd00:44::/64 via fd00:5::1 dev br0 table 100 metric 1024 linkdown "
@@ -727,6 +767,13 @@ class TestTeardown(_TheBridgeAgrees):
         "fd00:5::/64 dev br0 proto kernel metric 256 linkdown pref medium\n"
         "fd00:99::/64 via fd00:5::1 dev br0 metric 1024 linkdown "
         "expires 598sec pref medium\n"
+        "fd00:51::/64 via fd00:100::1 dev br0.100 metric 1024 linkdown "
+        "pref medium\n"
+        # Read in the last second of its lifetime: `expires 0` installs a
+        # route with **no** lifetime at all, measured, so this one comes
+        # back with the second it had.
+        "fd00:52::/64 via fd00:5::1 dev br0 metric 1024 linkdown "
+        "expires 0sec pref medium\n"
         "default via fd00:5::1 dev br0 proto ra metric 1024 linkdown "
         "expires 1798sec hoplimit 64 pref medium\n"
         "fe80::/64 dev br0 proto kernel metric 256 linkdown pref medium\n"
@@ -746,10 +793,15 @@ class TestTeardown(_TheBridgeAgrees):
         ("", "10.88.0.0/16 via 172.31.5.254 dev br0"),
         ("", "unreachable default"),
         ("", "10.99.0.0/16 via 10.100.0.1 dev br0.100"),
+        ("", "10.222.0.0/16 via 10.200.0.1 dev br0.100.200"),
         ("", "172.31.6.0/24 dev br0 scope link"),
         ("-6", "fd00:44::/64 via fd00:5::1 dev br0 table 100 metric 1024 "
                "pref medium"),
         ("-6", "fd00:99::/64 via fd00:5::1 dev br0 metric 1024 expires 598 "
+               "pref medium"),
+        ("-6", "fd00:51::/64 via fd00:100::1 dev br0.100 metric 1024 "
+               "pref medium"),
+        ("-6", "fd00:52::/64 via fd00:5::1 dev br0 metric 1024 expires 1 "
                "pref medium"),
         ("-6", "default via fd00:5::1 dev br0 proto ra metric 1024 "
                "expires 1798 hoplimit 64 pref medium"),
@@ -921,34 +973,149 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertIn("cannot put back", said)
         self.assertIn("nexthop", said)
 
+    @patch("software.nac_bypass._keep_addr_write")
+    @patch("software.nac_bypass._keep_addr_read")
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
     @patch("builtins.open", mock_open())
-    def test_the_bridges_ipv6_addresses_survive_the_bounce(self, mock_rq,
-                                                           mock_run):
+    def test_the_bridges_ipv6_addresses_survive_the_bounce(
+            self, mock_rq, mock_run, mock_read, mock_write):
         # `keep_addr_on_down` defaults to 0, so one `ip link set <bridge>
         # down` drops every global IPv6 address on it -- measured on a
         # real kernel. Raised for the length of the sequence and put back
         # to **what it was**, not to the default: an operator who had
         # already turned it on is not asking a teardown to turn it off.
-        mock_run.side_effect = lambda command, *a, **k: _completed(
-            stdout="2\n" if command.startswith("sysctl -n") else "")
+        #
+        # **And on the bridge's children as well**, which is the same
+        # kernel fact one device over and was the half this missed: a
+        # VLAN interface on the bridge goes down with its parent, so one
+        # rung-4 attempt -- including a refused one -- destroyed
+        # `br0.100`'s global address and its connected route with nothing
+        # able to put either back. Measured both ways: with the setting
+        # raised on the child, the address and the route survive. The
+        # route ledger beside this line was taught the parent/child
+        # distinction a round earlier and this line was not: three cells
+        # of {bridge, child} x {IPv4, IPv6} were swept and the fourth was
+        # the broken one.
+        ran = []
+
+        def quiet(command, *_args, **_kwargs):
+            ran.append(command)
+            return True
+
+        def answers(command, *_args, **_kwargs):
+            ran.append(command)
+            if command == "ip -o link show":
+                return _completed(stdout=self.LINKS)
+            return _completed()
+
+        mock_rq.side_effect = quiet
+        mock_run.side_effect = answers
+        mock_read.side_effect = lambda device: {"br0": "2",
+                                                "br0.100": "0"}.get(device)
+        mock_write.side_effect = lambda device, value: ran.append(
+            "keep_addr_on_down %s=%s" % (device, value)) or True
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         with patch.object(type(nac), "_bridge_mac",
                           lambda _self: "aa:bb:cc:dd:ee:ff"):
             self.assertTrue(nac.apply_rewrite_rules())
-        ran = [call[0][0] for call in mock_rq.call_args_list]
-        raised = "sysctl -w net.ipv6.conf.br0.keep_addr_on_down=1"
-        self.assertIn(raised, ran)
-        self.assertLess(ran.index(raised), ran.index("ip link set br0 down"),
-                        "the addresses were already gone: %r" % (ran,))
+        for device in ("br0", "br0.100"):
+            raised = "keep_addr_on_down %s=1" % device
+            with self.subTest(device=device):
+                self.assertIn(raised, ran)
+                self.assertLess(ran.index(raised),
+                                ran.index("ip link set br0 down"),
+                                "the addresses were already gone: %r"
+                                % (ran,))
 
         nac.stop()
+
+        # Each back to its own prior value, which is not the same number
+        # for the two of them.
+        self.assertIn("keep_addr_on_down br0=2", ran,
+                      "the teardown left its own setting behind: %r" % (ran,))
+        self.assertIn("keep_addr_on_down br0.100=0", ran,
+                      "the child was left with the teardown's own setting: "
+                      "%r" % (ran,))
+
+    def test_a_command_that_cannot_run_is_not_a_raise(self):
+        # `_run_quiet`'s docstring says "Never raises." and it caught
+        # `TimeoutExpired` only -- so a missing binary came out of it as
+        # `FileNotFoundError`. It is called thirty times through the
+        # teardown, and `_go_live()` is the last of them: a raise in
+        # between leaves this implant's own output dropped on both
+        # interfaces for good. The project's own first-boot check does
+        # not look for `arptables`, which this sequence requires.
+        from software import nac_bypass
+
+        def missing(*_args, **_kwargs):
+            raise FileNotFoundError(2, "No such file or directory",
+                                    "ebtables")
+
+        with patch.object(nac_bypass, "_run", missing):
+            self.assertFalse(nac_bypass._run_quiet("ebtables -t nat -F"))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_teardown_whose_eapol_rules_fail_still_lets_this_implant_out(
+            self, mock_rq, mock_run):
+        # `enable_eapol_forwarding` calls `_run` directly, which raises
+        # when the binary is missing, and `_go_live()` is **after** it:
+        # that is the line that takes `_go_silent`'s four OUTPUT DROPs
+        # back off, so a raise there leaves this implant unable to send
+        # anything on either interface, for good, by the teardown that
+        # was meant to put it back.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac._installed = True
+        with patch.object(type(nac), "enable_eapol_forwarding",
+                          lambda _self: (_ for _ in ()).throw(
+                              OSError("ebtables is not here"))):
+            nac.stop()
+
         ran = [call[0][0] for call in mock_rq.call_args_list]
-        self.assertIn("sysctl -w net.ipv6.conf.br0.keep_addr_on_down=2", ran,
-                      "the teardown left its own setting behind: %r"
-                      % (ran,))
+        for undone in ("iptables -D OUTPUT -o eth0 -j DROP",
+                       "iptables -D OUTPUT -o eth1 -j DROP",
+                       "arptables -D OUTPUT -o eth0 -j DROP",
+                       "arptables -D OUTPUT -o eth1 -j DROP"):
+            with self.subTest(command=undone):
+                self.assertIn(undone, ran,
+                              "this implant's own output is still dropped "
+                              "after the teardown: %r" % (ran,))
+        self.assertFalse(nac._installed)
+
+    def test_a_devices_setting_is_a_path_and_not_a_sysctl_name(self):
+        # A device name can carry a dot, and `sysctl` translates every
+        # dot in a name to a `/`: `sysctl -w
+        # net.ipv6.conf.br0.100.keep_addr_on_down=1` looks for
+        # `/proc/sys/net/ipv6/conf/br0/100/keep_addr_on_down` and answers
+        # "cannot stat" with exit 1 -- measured. A VLAN interface on the
+        # bridge is exactly the device this setting exists for, so the
+        # dotted form silently did nothing on the one case it was added
+        # for.
+        from software import nac_bypass
+
+        self.assertEqual(nac_bypass._keep_addr_path("br0.100"),
+                         "/proc/sys/net/ipv6/conf/br0.100/keep_addr_on_down")
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "keep_addr_on_down")
+        with patch.object(nac_bypass, "_keep_addr_path",
+                          lambda device: path):
+            self.assertIsNone(nac_bypass._keep_addr_read("br0.100"),
+                              "an unreadable setting is not a value")
+            self.assertTrue(nac_bypass._keep_addr_write("br0.100", "1"))
+            self.assertEqual(nac_bypass._keep_addr_read("br0.100"), "1")
+        # And a path nothing can write answers False rather than raising:
+        # this runs on a thread `stop()` can only ask to finish.
+        with patch.object(nac_bypass, "_keep_addr_path",
+                          lambda device: os.path.join(root, "no", "such")):
+            self.assertFalse(nac_bypass._keep_addr_write("br0.100", "1"))
+            self.assertIsNone(nac_bypass._keep_addr_read("br0.100"))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")

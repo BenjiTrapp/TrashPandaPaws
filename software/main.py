@@ -102,8 +102,8 @@ def _check_agent_beacon_conflict(config) -> None:
         "c2.sliver.enabled off.")
 
 
-def _stop_the_sequence(bypass) -> bool:
-    """Stop a running NAC bypass; did it have anything to tear down?
+def _stop_the_sequence(bypass) -> str:
+    """Stop a running NAC bypass; say which of three things happened.
 
     Two callers in rung 4 -- a restore that finds a different host on the
     port, and the deadline -- and both want the same two things in the
@@ -127,20 +127,46 @@ def _stop_the_sequence(bypass) -> bool:
     deadline finds it in every time. `_installed` is the present tense,
     cleared by `stop()`.
 
+    **Three answers and not two.** A boolean made "nothing was
+    installed" and "the teardown raised with nine rules and the host's
+    address still on the bridge" the same answer, and both callers print
+    a sentence from it -- one of them into `trigger.taken`'s `why`, which
+    is the one durable record of an irreversible move. `"nothing"`,
+    `"torn-down"`, `"failed"`.
+
     Never raises: both callers run on this process's own thread, and a
     teardown that cannot run must not cost the record of an irreversible
     move.
     """
     bypass._running = False
     if not getattr(bypass, "_installed", False):
-        return False
+        return "nothing"
     try:
         bypass.stop()
-        return True
+        return "torn-down"
     except Exception as exc:
         logging.getLogger("raccoon").error(
             "nac_bypass could not be stopped: %s", exc)
-        return False
+        return "failed"
+
+
+def _stopped_clause(stopped: str, attempted: bool) -> str:
+    """What to tell an operator about `_stop_the_sequence`'s answer.
+
+    `attempted` is `_rewrite_attempted`: a sequence that refused *had*
+    installed four DROP rules and has already put them back, so "had
+    installed nothing to tear down" denied the record written beside it
+    -- being asked for the address means `_go_silent` ran.
+    """
+    if stopped == "torn-down":
+        return "has been torn down"
+    if stopped == "failed":
+        return ("was stopped, and its teardown failed -- what it had "
+                "installed may still be on the bridge, and the log above "
+                "says what the error was")
+    if attempted:
+        return "was stopped, and had already torn itself down"
+    return "was stopped, and had installed nothing to tear down"
 
 
 def way_out_identity_poller(config):
@@ -291,8 +317,8 @@ def way_out_identity_poller(config):
                 "would be a second irreversible move the arithmetic never "
                 "priced. nac_bypass %s and the record is unchanged.",
                 attempt["was"], found,
-                "has been torn down" if stopped
-                else "was stopped, and had nothing installed to tear down")
+                _stopped_clause(stopped,
+                                getattr(bypass, "_rewrite_attempted", False)))
             return None
         taken = (getattr(bypass, "_phase", "") == "active" and bool(found))
         if taken:
@@ -347,18 +373,15 @@ def way_out_identity_poller(config):
         # this effective, and they are why clearing the flag is the half
         # that matters.
         stopped = _stop_the_sequence(bypass)
-        # Three states and three clauses, because the second and third
-        # read the same from `stopped` alone: a sequence that refused
-        # *had* installed four DROP rules and has already put them back,
-        # so "had installed nothing to tear down" denied the record
-        # written beside it -- being asked for the address means
-        # `_go_silent` ran.
-        if stopped:
-            did = "has been torn down"
-        elif getattr(bypass, "_rewrite_attempted", False):
-            did = "was stopped, and had already torn itself down"
-        else:
-            did = "was stopped, and had installed nothing to tear down"
+        # Four states and four clauses, because two of them read the same
+        # from a boolean: a sequence that refused *had* installed four
+        # DROP rules and has already put them back, so "had installed
+        # nothing to tear down" denied the record written beside it --
+        # being asked for the address means `_go_silent` ran -- and a
+        # teardown that *failed* is not the same as one with nothing to
+        # do. See `_stopped_clause`.
+        did = _stopped_clause(stopped,
+                              getattr(bypass, "_rewrite_attempted", False))
         logger.error(
             "nac_bypass did not take the host's identity within %d s (phase "
             "%r): %s. The sequence %s, so it cannot take the identity after "

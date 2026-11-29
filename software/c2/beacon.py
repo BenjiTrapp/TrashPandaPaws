@@ -2526,6 +2526,10 @@ _WAY_OUT_WHOLE = {
     "document_max_age_seconds": 30,
     "points_per_hour": 1,
     # Above the rows' own `points`, or the curve cannot move at all.
+    # **Not** the number that keeps the ladder reachable, which depends
+    # on the coefficient and the threshold as well:
+    # `_way_out_keeps_it_reachable` computes that and refuses with the
+    # arithmetic in the message. This floor only catches 0 and 1.
     "points_max": 21,
     "risk_coefficient": 10,
 }
@@ -2676,6 +2680,66 @@ def _way_out_keeps_a_ladder(policy: dict) -> None:
                    points * success - coefficient * detect, threshold,
                    _way_out_least_coefficient(threshold, reach),
                    ", and this model's estimate" if reach else ""))
+    _way_out_keeps_it_reachable(policy)
+
+
+def _way_out_keeps_it_reachable(policy: dict) -> None:
+    """Refuse a configuration under which no rung can ever open.
+
+    The mirror of the rule above, and it was missing: that one asks
+    whether a loud rung starts available and **nothing** asked whether
+    any rung can be reached at all. `points_max` caps the curve, and the
+    floor it was given -- 21 -- was computed against the rows' own
+    `points` (20) instead of against the quietest rung's crossing: rung
+    2 needs `points * 0.5 > 33 * 0.35`, which is 23.1 with the shipped
+    coefficient and threshold. So `points_max: 21`, the lowest number
+    this reader accepts, closed the gate for ever -- and with
+    `c2.way_out` on, *every* verb of the decider is priced, including the
+    ones that worked before this feature existed. That is the exact harm
+    the comment on `points_per_hour`'s floor describes, through its
+    sibling setting. `risk_coefficient` and `ev_threshold` have no upper
+    bound and do the same from the other side.
+
+    At `points_max`, with no evidence modifier, the **quietest priced
+    rung** must cross. That is the weakest statement that keeps the
+    ladder a ladder, and deliberately not "every rung must cross": a
+    configuration under which the radio and the identity stay out of
+    reach for ever is one an operator may mean, and refusing it would
+    turn a cautious choice into a feature switched on and silently off.
+    A configuration where *nothing* can ever cross is the one nobody
+    means.
+    """
+    coefficient = float(policy["risk_coefficient"])
+    threshold = float(policy["ev_threshold"])
+    points = float(policy["points_max"])
+    rung = min(_WAY_OUT_ROW_OF)
+    row = _WAY_OUT_ROW_OF[rung]
+    _points, prior, detect = _WAY_OUT_ROWS[row]
+    if points * prior - coefficient * detect <= threshold:
+        raise ValueError(
+            "c2.way_out's numbers never let rung %d (%s) past the gate: at "
+            "its own ceiling of %g points, %g * %.2f - %.0f * %.2f = %.1f, "
+            "which does not exceed ev_threshold %.1f. However long this "
+            "implant stays dark the decider would decline every cycle -- "
+            "including the verbs that worked before the way out existed. "
+            "Raise points_max (at least %d with these rows), or lower "
+            "risk_coefficient or ev_threshold"
+            % (rung, row, points, points, prior, coefficient, detect,
+               points * prior - coefficient * detect, threshold,
+               _way_out_least_points(coefficient, threshold)))
+
+
+def _way_out_least_points(coefficient: float, threshold: float) -> int:
+    """The smallest whole `points_max` that leaves the quietest rung open.
+
+    A closed form for the same reason `_way_out_least_coefficient` is
+    one: this runs on the startup path of three processes and must not
+    be able to hang instead of printing its refusal.
+    """
+    _points, prior, detect = _WAY_OUT_ROWS[_WAY_OUT_ROW_OF[
+        min(_WAY_OUT_ROW_OF)]]
+    need = (coefficient * detect + threshold) / prior
+    return max(1, int(math.floor(need)) + 1)
 
 
 def _way_out_least_coefficient(threshold: float, reach: float = 0.0) -> int:
@@ -6441,6 +6505,32 @@ _MIN_INTERVAL = 10
 # above it is refused rather than carried into arithmetic that cannot
 # hold it.
 _MAX_INTERVAL = 31536000
+
+
+def _interval_note(asked, honoured: float) -> str:
+    """Why the interval honoured is not the one asked for, in a clause.
+
+    Said rather than clamped in silence: clamping without saying so is
+    what made a healthy beacon look like a failing one for as long as
+    this project has existed -- it reported the number it was asked for
+    and honoured a different one. The ceiling re-opened that species in
+    the same sentence, because both messages named only the floor: an
+    operator who asked for thirty days was told the beacon kept a year
+    "because the floor is 10s".
+    """
+    if honoured == asked:
+        return ""
+    try:
+        number = float(asked)
+    except (TypeError, ValueError, OverflowError):
+        number = None
+    if number is None or number != number:
+        return (" (asked %r, which is not an interval; %gs was kept)"
+                % (asked, honoured))
+    if number > _MAX_INTERVAL:
+        return (" (asked %gs; the ceiling is %ds, which is a year)"
+                % (number, _MAX_INTERVAL))
+    return " (asked %gs; the floor is %ds)" % (number, _MIN_INTERVAL)
 
 
 def _clamp_interval(value) -> float:
@@ -11087,11 +11177,71 @@ class Beacon:
                             timeout=self._RADIO_TIMEOUT)
             self._radio_raised = False
         self._way_out_bind("")
+        # **What the kernel holds now, not what was attempted.** Six
+        # commands go out above and this method reported "every step the
+        # rung could have taken has been rolled back" without reading one
+        # exit status -- in the sentence that *is* the trail's `outcome`,
+        # and with the `True` that makes rung 4 say the radio rung went
+        # first. Its own comments agonise over exactly the case that
+        # breaks it: an `ip addr del` the kernel refuses leaves the leased
+        # address configured with its lease already released, which is a
+        # duplicate address on an open network from a device impersonating
+        # an IP phone.
+        #
+        # The exit status is the wrong question -- a delete of something
+        # that is not there is a non-zero exit and nothing else, which is
+        # why these commands are called idempotent two screens up. The
+        # right question is what the kernel has afterwards, and it is
+        # asked about **both** halves: the addresses this undo tried to
+        # remove, because a successful `ip rule del` with a refused `ip
+        # addr del` hides the address from the rule reader; and the rules,
+        # because the other order leaves one selecting a flushed table.
+        # The `bits is None` skip above lands here too.
+        #
+        # `nac_bypass.stop()`'s route replay was given this treatment one
+        # round earlier, and this was its sibling: the same promise, the
+        # same mechanism, the other file.
+        shown = self._radio_addresses(iface)
+        if shown is None:
+            logger.warning(
+                "way out: the radio rung ran every step of its rollback and "
+                "then could not ask the kernel what is left on %s, so it "
+                "cannot say the interface is clean (%s)", iface, problem)
+            return ("[error] Not using this implant's own radio: %s. Every "
+                    "step the rung could have taken was run, and the kernel "
+                    "could not then be asked what is left on %s -- so this "
+                    "answer cannot say that it is clean."
+                    % (problem, iface), False)
+        left = [candidate for candidate, _bits in candidates
+                if candidate and candidate in shown]
+        for rule in [found for found, _bits in self._radio_installed(iface)]:
+            if rule not in left:
+                left.append(rule)
+        if left:
+            logger.warning(
+                "way out: the radio rung's rollback ran every step and the "
+                "kernel still reports %s on %s. An address left there is "
+                "configured with its lease already released, so the server "
+                "may hand it to another client: a duplicate address on an "
+                "open network, from this device. Nothing here could take it "
+                "off (%s)", ", ".join(left), iface, problem)
+            return ("[error] Not using this implant's own radio: %s. The "
+                    "rollback ran every step it could and the kernel still "
+                    "reports %s on %s afterwards -- with the lease released, "
+                    "so that address is neither this implant's nor free. The "
+                    "warning log repeats it."
+                    % (problem, ", ".join(left), iface), False)
+        # **The interface's state read, and the reason told apart from
+        # it.** This said "is down" whenever the rung had *run* the down
+        # command, so a refused `ip link set down` was reported as a
+        # down interface -- and the two halves are two facts: what the
+        # kernel says now, and whether this rung touched it at all.
         return ("[error] Not using this implant's own radio: %s. Every step "
-                "the rung could have taken has been rolled back and %s %s."
+                "the rung could have taken has been rolled back, the kernel "
+                "reports nothing of this rung's left on %s, and it is %s%s."
                 % (problem, iface,
-                   "is down" if downed else "is left up, as this rung "
-                                            "found it"), True)
+                   "up" if self._radio_is_up(iface) else "down",
+                   "" if downed else ", as this rung found it"), True)
 
     def _way_out_bind(self, address: str) -> None:
         """Pin every socket this implant opens to `address`, or unpin them.
@@ -11340,6 +11490,29 @@ class Beacon:
                 "table", self._RADIO_TABLE,
                 "pref", self._RADIO_RULE_PREF]
 
+    def _radio_addresses(self, iface: str) -> Optional[Dict[str, int]]:
+        """`{address: prefix}` the kernel reports on `iface`, or None.
+
+        None means the question could not be asked -- which is not the
+        same answer as "none", and the rollback's sentence needs the
+        difference: a reading that failed must not be reported as a
+        clean interface.
+        """
+        code, output = self._radio_run(["ip", "-o", "addr", "show", "dev",
+                                        iface], timeout=self._RADIO_TIMEOUT)
+        if code != 0:
+            return None
+        found = {}                  # type: Dict[str, int]
+        for line in output.splitlines():
+            parts = line.split()
+            if "inet" not in parts:
+                continue
+            shown = parts[parts.index("inet") + 1]
+            address, _, bits = shown.partition("/")
+            if _is_ipv4(address) and bits.isdecimal():
+                found[address] = int(bits)
+        return found
+
     def _radio_installed(self, iface: str) -> List[Tuple[str, Optional[int]]]:
         """Every `(address, prefix)` this rung has on `iface`, per the kernel.
 
@@ -11396,18 +11569,7 @@ class Beacon:
                     rules.append(candidate)
         if not rules:
             return []
-        prefixes = {}               # type: Dict[str, int]
-        code, output = self._radio_run(["ip", "-o", "addr", "show", "dev",
-                                        iface], timeout=self._RADIO_TIMEOUT)
-        if code == 0:
-            for line in output.splitlines():
-                parts = line.split()
-                if "inet" not in parts:
-                    continue
-                shown = parts[parts.index("inet") + 1]
-                address, _, bits = shown.partition("/")
-                if _is_ipv4(address) and bits.isdecimal():
-                    prefixes[address] = int(bits)
+        prefixes = self._radio_addresses(iface) or {}
         return [(address, prefixes.get(address)) for address in rules]
 
     # ── Rung 4: take an identity, which this repository already does ──
@@ -13599,12 +13761,9 @@ class Beacon:
                     if reconf.get("sleeptime"):
                         asked = int(reconf["sleeptime"]) / 1000
                         self.interval = _clamp_interval(asked)
-                        if self.interval != asked:
-                            parts.append(f"interval={self.interval}s "
-                                         f"(asked {asked}s, floor is "
-                                         f"{_MIN_INTERVAL}s)")
-                        else:
-                            parts.append(f"interval={self.interval}s")
+                        parts.append("interval=%gs%s"
+                                     % (self.interval,
+                                        _interval_note(asked, self.interval)))
                     if reconf.get("jitter"):
                         self.jitter = max(0, min(100, int(reconf["jitter"]))) / 100.0
                         parts.append(f"jitter={int(self.jitter*100)}%")
@@ -13620,14 +13779,10 @@ class Beacon:
                 if len(parts) > 1:
                     self.jitter = max(0, min(100, float(parts[1]))) / 100.0
                 output = f"Sleep {self.interval}s jitter {int(self.jitter * 100)}%"
-                if self.interval != asked:
-                    # Said rather than clamped in silence. Clamping without
-                    # saying so is what made a healthy beacon look like a
-                    # failing one for as long as this project has existed:
-                    # it reported the number it was asked for and honoured
-                    # a different one.
-                    output += (f" (asked {asked:g}s; the floor is "
-                               f"{_MIN_INTERVAL}s)")
+                # Said rather than clamped in silence, and the clause
+                # names the bound that actually cut it: see
+                # `_interval_note`.
+                output += _interval_note(asked, self.interval)
                 logger.info(output)
 
             elif cmd == "kill":
@@ -14155,10 +14310,17 @@ class Beacon:
         # what made this wrong.
         if self._way_out_source:
             iface, _why = self._radio_iface()
-            if iface:
-                logger.info("Beacon stopping: rolling the radio rung back, "
-                            "because the bind that makes it useful does not "
-                            "outlive this process")
-                self._radio_rollback(iface, self._way_out_source,
-                                     "the beacon is stopping")
+            logger.info("Beacon stopping: rolling the radio rung back, "
+                        "because the bind that makes it useful does not "
+                        "outlive this process")
+            # **No `if iface:` here.** The refusal belongs to
+            # `_radio_rollback_report`, which is the ruling that method
+            # already made about the prefix and about the empty
+            # interface: two callers each deciding when a rollback is
+            # possible is how rung 4 came to claim one that had not
+            # happened. With the radio gone it drops the bind, logs what
+            # may be left on a device that is not there any more, and
+            # runs nothing.
+            self._radio_rollback(iface or "", self._way_out_source,
+                                 "the beacon is stopping")
         logger.info("Beacon stopped")

@@ -1107,6 +1107,40 @@ class TestTheReportedIntervalIsTheOneItHonours(unittest.TestCase):
         beacon._process_tasking({"cmd": "sleep", "args": "1e400"})
         self.assertEqual(beacon.interval, _MAX_INTERVAL)
 
+    def test_the_answer_names_the_bound_that_cut_the_value(self):
+        # The clamp is said rather than silent -- that is this class's
+        # whole subject -- and both messages named only the floor, so the
+        # ceiling added later re-opened the species in the same sentence:
+        # an operator who asked for thirty days was told the beacon kept
+        # a year "because the floor is 10s".
+        from software.c2.beacon import _MAX_INTERVAL, _interval_note
+
+        self.assertEqual(_interval_note(300, 300.0), "")
+        self.assertIn("the floor is 10s", _interval_note(5, 10.0))
+        self.assertIn("the ceiling is %ds" % _MAX_INTERVAL,
+                      _interval_note(10 ** 12, float(_MAX_INTERVAL)))
+        self.assertIn("not an interval",
+                      _interval_note(float("nan"), 300.0))
+        # And through the verb an operator types, which is where it is
+        # read.
+        beacon = self._beacon(300)
+        beacon.https_enabled = True
+        sent = []
+        with patch.object(beacon, "_send_result_https",
+                          side_effect=lambda *a, **k: sent.append(a)):
+            beacon._process_tasking({"cmd": "sleep", "args": "2592000",
+                                     "id": "t1"})
+            self.assertEqual(beacon.interval, 2592000,
+                             "thirty days is inside the ceiling and is the "
+                             "operator's own number")
+            beacon._process_tasking({"cmd": "sleep", "args": "1e12",
+                                     "id": "t2"})
+        said = " ".join(str(part) for call in sent for part in call)
+        self.assertIn("the ceiling is", said,
+                      "the answer blames the floor for a value the ceiling "
+                      "cut: %r" % (said,))
+        self.assertNotIn("the floor is", said)
+
     def test_what_it_reports_is_what_it_sleeps(self):
         # The property, stated once: the number in a check-in is the
         # number the server may size its windows from.

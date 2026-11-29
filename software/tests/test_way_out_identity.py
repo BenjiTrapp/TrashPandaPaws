@@ -489,12 +489,26 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         # "nac_bypass has been stopped" whatever came back from the stop
         # -- a sequence with nothing in the tables, and one whose
         # `stop()` raised, read the same. The deadline path reads that
-        # answer into three clauses; this one threw it away, which is the
-        # same species in one of two siblings.
+        # answer into its own clauses; this one threw it away, which is
+        # the same species in one of two siblings. And the answer itself
+        # was a boolean, so two of the three states it has to tell apart
+        # were one.
         from software import main as main_mod
         from software import nac_bypass as nac_mod
         self.beacon()._exec_egress("identity")
         log = []
+
+        def refuse_again(bypass, **state):
+            for key, value in state.items():
+                setattr(bypass, key, value)
+            restarted = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(restarted())
+            self.last.become_active_as("de:ad:be:ef:00:01")
+            for key, value in state.items():
+                setattr(self.last, key, value)
+            with self.assertLogs("raccoon", level="ERROR") as logs:
+                self.assertIsNone(restarted())
+            return "\n".join(logs.output)
 
         with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
             first = main_mod.way_out_identity_poller(self.config())
@@ -502,20 +516,38 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             self.last.become_active()
             self.assertIsNotNone(first())
 
-            restarted = main_mod.way_out_identity_poller(self.config())
-            self.assertIsNone(restarted())
-            self.last.become_active_as("de:ad:be:ef:00:01")
             # Nothing installed: the restore's sequence reached the
             # different host before the rewrite rules, which is where
             # this refusal happens in the field.
-            self.last._installed = False
-            with self.assertLogs("raccoon", level="ERROR") as logs:
-                self.assertIsNone(restarted())
-        said = "\n".join(logs.output)
-        self.assertIn("had nothing installed to tear down", said)
-        self.assertNotIn("has been torn down", said,
-                         "the line claims a teardown that did not run: %r"
-                         % (said,))
+            said = refuse_again(self.last, _installed=False,
+                                _rewrite_attempted=False)
+            self.assertIn("had installed nothing to tear down", said)
+            self.assertNotIn("has been torn down", said,
+                             "the line claims a teardown that did not run: "
+                             "%r" % (said,))
+
+            # Nothing installed *now* because the sequence already put
+            # its own rules back: a different sentence, and the one the
+            # deadline path was given three rounds ago.
+            said = refuse_again(self.last, _installed=False,
+                                _rewrite_attempted=True)
+            self.assertIn("had already torn itself down", said)
+
+            # Installed, and the teardown ran.
+            said = refuse_again(self.last, _installed=True,
+                                _rewrite_attempted=True)
+            self.assertIn("has been torn down", said)
+
+            # Installed, and the teardown refused: not the same answer,
+            # and the one an operator has to act on.
+            def raise_on_stop():
+                raise OSError("ebtables is not here")
+
+            self.last.stop = raise_on_stop
+            said = refuse_again(self.last, _installed=True,
+                                _rewrite_attempted=True, stop=raise_on_stop)
+        self.assertIn("teardown failed", said)
+        self.assertIn("may still be on the bridge", said)
 
     def test_a_restore_that_finds_a_different_host_mid_discovery_waits(self):
         # The same refusal one step earlier, which is where it happens in

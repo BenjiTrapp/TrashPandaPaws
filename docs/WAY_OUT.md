@@ -132,6 +132,22 @@ the design's own worst case for an outage is a week.
 format, rendered by the team server, and set by nothing. This is what makes
 them live, so a policy rule may finally name one.
 
+**What `dot1x_seen` can see, and when.** A Linux bridge consumes the 802.1X
+PAE group address `01:80:c2:00:00:03` and does not pass it up to the `br0`
+tap unless the bridge's `group_fwd_mask` has bit 3 set — measured: with the
+mask at `0x0` the scout's own filter captures none of those frames, and with
+it at `0x8` it captures all of them. The only things that set it are
+`nac_bypass`, which ships disabled, and `software/setup/nac_bypass.sh`. So
+on a default build this flag comes from **unicast** EAPOL — the
+authenticator's frames to the host once the switch has learned its MAC,
+which is most of what a re-authentication is — and not from the supplicant's
+own group-addressed EAPOL-Start. On a port with 802.1X the flag therefore
+appears at the next re-authentication rather than at the host's first frame,
+and on a quiet authenticated port it may not appear during a short outage at
+all. `dot1x_seen` unset is a statement about what was read, and the rung-4
+crossing it moves (hour 7 to hour 9) is the *more* cautious direction when it
+is set, not the other way round.
+
 ### 2. Borrow — what the host proves works
 
 | Verb | What it changes |
