@@ -15,15 +15,23 @@ answers:
   either a replay or an AES-GCM nonce reuse, and both deserve the same
   refusal.
 
-Neither half changes the wire, asks a beacon for anything, or needs a
-clock. That matters here: the implant is a Pi with no RTC, so a freshness
-window is not a thing this project can lean on, and a per-agent counter
-would need somewhere on the implant to persist it -- which a build that is
-a single pasted file does not have.
+Neither half changes the wire or asks a beacon for anything. Neither needs
+the *implant's* clock either, which is the one that does not exist: the Pi
+has no RTC, so a freshness window inside the message is not a thing this
+project can lean on, and a per-agent counter would need somewhere on the
+implant to persist it -- which a build that is a single pasted file does
+not have.
 
-What remains after both, and is recorded rather than hidden: the nonce
-cache is bounded, so a byte-identical check-in replayed after enough other
-traffic is accepted again.
+The **server's** clock is a different matter, and it is used: the nonce
+cache keeps an entry until it is both past a count and older than a
+retention window, with a ceiling on the memory that can cost. That came
+later than the rest of this file and it overturned a ruling -- see
+`TestTheCacheHoldsAWindowAndNotJustACount`, which is also where the claim
+that a clock could only weaken this is answered.
+
+What remains after all of it, and is recorded rather than hidden: the
+cache is bounded, so a byte-identical check-in replayed past that bound is
+accepted again.
 """
 
 import base64
@@ -31,8 +39,12 @@ import json
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -188,18 +200,23 @@ class TestACapturedEnvelopeIsRefused(ReplayCase):
             self.assertNotEqual(reply.get_json(), COVER)
 
     def test_the_record_does_not_grow_without_bound(self):
+        # The ceiling, not the count: past `SEEN_ENVELOPES_MAX` this now
+        # keeps entries that are still inside the retention window, which
+        # is the point of the window, so the bound that always holds is
+        # `SEEN_ENVELOPES_HARD_MAX`. Driving to *that* through Flask would
+        # be 65 537 requests; `TestTheCacheHoldsAWindowAndNotJustACount`
+        # reaches it with the ceiling patched down instead.
         agent_id = self.register()
         for _ in range(server_mod.SEEN_ENVELOPES_MAX + 50):
             self.post({"action": "beacon", "agent_id": agent_id,
                        "id": "implant-1"})
         self.assertLessEqual(len(self.crypto.seen_envelopes),
-                             server_mod.SEEN_ENVELOPES_MAX)
+                             server_mod.SEEN_ENVELOPES_HARD_MAX)
 
     def test_the_bound_is_what_the_known_limits_entry_says(self):
         # The residual this leaves, stated in one place and read here: a
-        # byte-identical envelope replayed after enough other traffic is
-        # accepted again, because nothing here has a clock to bound the
-        # cache by time instead of by count.
+        # byte-identical envelope replayed past the ceiling, or past the
+        # count once it is outside the window, is accepted again.
         limits = (REPO_ROOT / "docs" / "AGENT.md").read_text()
         self.assertIn(str(server_mod.SEEN_ENVELOPES_MAX), limits,
                       "Known limits does not state the cache's size, so the "
@@ -213,6 +230,185 @@ class TestACapturedEnvelopeIsRefused(ReplayCase):
         self.crypto.wrap({"ack": True})
         self.crypto.wrap({"ack": True})
         self.assertEqual(len(self.crypto.seen_envelopes), before)
+
+
+class TestTheCacheHoldsAWindowAndNotJustACount(unittest.TestCase):
+    """The residual's own shape: how long a nonce is remembered.
+
+    The count bound's defence, written into this file and into Known
+    limits, was that trimming oldest-first makes a count bound *an age
+    bound measured in traffic* -- 4096 envelopes at the shipped
+    300-second interval being "roughly a fortnight". That arithmetic is
+    one beacon's. The cache is per server, every agent feeds the same
+    one, and every result is an envelope too, so the time the cache
+    actually covers is that fortnight divided by the fleet and by how
+    busy it is. A sixteen-implant engagement where each check-in carries
+    a result back is remembering about ten hours, not a fortnight.
+
+    So the clock goes in -- but as a **floor and never as an expiry**,
+    which is the distinction the earlier reasoning missed. An entry is
+    trimmed when it is both older than the window *and* past the count,
+    or when the hard ceiling is reached. Age only ever protects an entry
+    here; it never evicts one. That makes the new policy a superset of
+    the old at every moment, which this file proves rather than asserts,
+    and it is why the quiet single-beacon server behaves exactly as it
+    did.
+    """
+
+    STEP = 0.001
+
+    def setUp(self):
+        self.crypto = server_mod.ServerCrypto(KEY)
+        self.addCleanup(self.crypto.seen_envelopes.clear)
+
+    def feed(self, count, crypto=None):
+        """`count` distinct envelopes through the real decrypt path.
+
+        Returns the first envelope's bytes *and* its nonce. Both, because
+        the first version of this returned only the envelope and two
+        tests then asked `assertNotIn(body[:12], seen_envelopes)` -- which
+        is twelve characters of base64 against a dict keyed by twelve raw
+        bytes, so it could never match and one of the two passed
+        vacuously. The caller gets the key it needs rather than slicing
+        the wrong thing.
+        """
+        crypto = crypto or self.crypto
+        first = None
+        for n in range(count):
+            body = crypto.encrypt({"n": n})
+            if first is None:
+                first = body
+            crypto.decrypt(body)
+        return first, base64.b64decode(first)[:12]
+
+    def age_everything(self, seconds):
+        """Push every entry that far into the past.
+
+        The timestamp is the dict's *value*, so a test moves the clock by
+        rewriting it -- no patching of `time`, and nothing here depends on
+        how long the test itself took.
+        """
+        for nonce in self.crypto.seen_envelopes:
+            self.crypto.seen_envelopes[nonce] -= seconds
+
+    # ── the gap, as behaviour ──
+
+    def test_a_nonce_younger_than_the_window_outlives_the_count(self):
+        # The fix, in one assertion. 4096 envelopes arrive in a burst --
+        # which is what a fleet does -- and the first one's bytes are
+        # still refused afterwards. Before this, the burst pushed it out
+        # and the replay was accepted.
+        first, _nonce = self.feed(server_mod.SEEN_ENVELOPES_MAX + 50)
+        with self.assertRaises(ValueError):
+            self.crypto.decrypt(first)
+
+    def test_a_quiet_server_still_trims_to_the_count(self):
+        # The other side of the same policy, and the reason this is not
+        # just "a bigger cache": once an entry is older than the window
+        # it is trimmed at the old bound, so the single-beacon server's
+        # memory is what it always was.
+        _first, nonce = self.feed(server_mod.SEEN_ENVELOPES_MAX + 50)
+        self.age_everything(server_mod.SEEN_ENVELOPES_MIN_SECONDS + 1)
+        self.feed(1)
+        self.assertLessEqual(len(self.crypto.seen_envelopes),
+                             server_mod.SEEN_ENVELOPES_MAX)
+        self.assertNotIn(nonce, self.crypto.seen_envelopes)
+
+    def test_the_hard_ceiling_wins_when_the_window_cannot_be_held(self):
+        # A fleet larger than the ceiling was sized for. The window is
+        # not honoured -- it cannot be -- so the memory bound holds and
+        # the server says so once, rather than growing quietly.
+        with mock.patch.object(server_mod, "SEEN_ENVELOPES_MAX", 10), \
+                mock.patch.object(server_mod, "SEEN_ENVELOPES_HARD_MAX", 40):
+            with self.assertLogs("raccoon.c2.server", "WARNING") as logs:
+                self.feed(200)
+        self.assertLessEqual(len(self.crypto.seen_envelopes), 40)
+        said = [line for line in logs.output if "replay" in line.lower()]
+        self.assertEqual(len(said), 1,
+                         "the ceiling overriding the window should be said "
+                         "once per server, not per envelope: %r" % logs.output)
+
+    def test_nothing_is_evicted_by_age_alone(self):
+        # The asymmetry spelled out: age is a floor, not an expiry. A
+        # cache under the count bound keeps everything however old it is,
+        # because evicting there is exactly the weakening the earlier
+        # version of this entry warned about.
+        first, nonce = self.feed(20)
+        self.age_everything(server_mod.SEEN_ENVELOPES_MIN_SECONDS * 100)
+        self.feed(1)
+        self.assertIn(nonce, self.crypto.seen_envelopes)
+        with self.assertRaises(ValueError):
+            self.crypto.decrypt(first)
+
+    # ── the property, against the policy it replaces ──
+
+    def test_the_new_policy_never_forgets_sooner_than_the_old_one(self):
+        """A superset at every step, which is the whole claim.
+
+        The objection to putting a clock in this cache was that it could
+        only make the guarantee weaker. That is true of an expiry and
+        false of a floor, and the difference is checkable: run both
+        policies over one trace and the clock's cache has to contain
+        everything the count's cache does, always.
+        """
+        old, new = {}, self.crypto.seen_envelopes
+        base = time.monotonic()
+        total = 300
+        with mock.patch.object(server_mod, "SEEN_ENVELOPES_MAX", 25), \
+                mock.patch.object(server_mod, "SEEN_ENVELOPES_HARD_MAX", 90), \
+                mock.patch.object(server_mod, "SEEN_ENVELOPES_MIN_SECONDS",
+                                  total * self.STEP / 2):
+            for n in range(total):
+                nonce = bytes([n // 256, n % 256]) + b"\x00" * 10
+                # The old policy, written out rather than remembered.
+                old[nonce] = None
+                while len(old) > 25:
+                    old.pop(next(iter(old)))
+                # The new one, through the code under test, with this
+                # step's clock reading.
+                new[nonce] = base - (total - n) * self.STEP
+                self.crypto._trim_seen()
+                missing = set(old) - set(new)
+                self.assertFalse(
+                    missing,
+                    "step %d: the clock-bounded cache forgot %d nonce(s) the "
+                    "count-bounded one still held, so this is a weakening"
+                    % (n, len(missing)))
+
+    # ── the numbers, derived rather than picked ──
+
+    def test_the_window_is_the_fortnight_the_entry_claimed(self):
+        # Not a chosen duration: it is the figure the count bound was
+        # believed to deliver, now actually delivered whatever the fleet
+        # size. Held against the shipped interval, so the two cannot
+        # drift apart in silence.
+        shipped = yaml.safe_load(
+            (REPO_ROOT / "configs" / "raccoon.yaml").read_text())
+        interval = shipped["c2"]["beacon_interval_seconds"]
+        self.assertEqual(interval, 300, "the shipped interval moved, so the "
+                                        "window's derivation has to move too")
+        self.assertEqual(server_mod.SEEN_ENVELOPES_MIN_SECONDS,
+                         server_mod.SEEN_ENVELOPES_MAX * interval)
+        self.assertGreater(server_mod.SEEN_ENVELOPES_MIN_SECONDS,
+                           13 * 86400, "that is not a fortnight")
+
+    def test_the_ceiling_is_sixteen_times_the_count_bound(self):
+        # Below the count bound, the ceiling would be the only bound that
+        # ever fired and the window would be decoration. The exact
+        # multiple is held because both the comment in `server.py` and
+        # Known limits say what it buys in those terms -- "never worse
+        # than sixteen times the old bound", and "the whole fortnight for
+        # sixteen beacons" -- and a changed ceiling has to take those
+        # sentences with it.
+        self.assertEqual(server_mod.SEEN_ENVELOPES_HARD_MAX,
+                         16 * server_mod.SEEN_ENVELOPES_MAX)
+
+    def test_the_known_limits_entry_states_both_bounds(self):
+        limits = (REPO_ROOT / "docs" / "AGENT.md").read_text()
+        for number in (str(server_mod.SEEN_ENVELOPES_HARD_MAX),):
+            self.assertIn(number, limits,
+                          "Known limits does not state %s, so the residual "
+                          "cannot be read off it" % number)
 
 
 class TestTheOldBehaviourIsGone(ReplayCase):

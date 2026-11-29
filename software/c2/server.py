@@ -147,7 +147,16 @@ class ServerCrypto:
         # Only what was decrypted: caching what this object *encrypts*
         # would make it refuse its own replies. The two directions do not
         # share it.
+        # nonce -> when it was first seen, by `time.monotonic`. Monotonic
+        # and not `time.time`, unlike `auth_failures` beside it, because
+        # this reading is only ever used as a duration: a wall clock
+        # stepped backwards by NTP would make entries look younger than
+        # they are, which is harmless, and stepped forward would evict
+        # inside the window, which is the one failure this bound exists to
+        # prevent.
         self.seen_envelopes: dict = {}
+        # Said once per server, not once per envelope.
+        self._ceiling_warned = False
 
     def encrypt(self, data: dict) -> str:
         plaintext = json.dumps(data, separators=(",", ":")).encode()
@@ -169,10 +178,36 @@ class ServerCrypto:
             # cover response. So a replay is answered exactly as noise is,
             # which is what keeps this from telling a prober anything.
             raise ValueError("this envelope has already been seen")
-        self.seen_envelopes[nonce] = None
-        while len(self.seen_envelopes) > SEEN_ENVELOPES_MAX:
-            self.seen_envelopes.pop(next(iter(self.seen_envelopes)))
+        self.seen_envelopes[nonce] = time.monotonic()
+        self._trim_seen()
         return json.loads(plaintext)
+
+    def _trim_seen(self) -> None:
+        """Past the count, but never inside the window -- see the constants.
+
+        Insertion order is age order, so the oldest entry is the first
+        key; a dict and not a set for exactly that reason.
+        """
+        now = time.monotonic()
+        while len(self.seen_envelopes) > SEEN_ENVELOPES_MAX:
+            oldest = next(iter(self.seen_envelopes))
+            inside_window = (now - self.seen_envelopes[oldest]
+                             < SEEN_ENVELOPES_MIN_SECONDS)
+            if inside_window:
+                if len(self.seen_envelopes) <= SEEN_ENVELOPES_HARD_MAX:
+                    return
+                if not self._ceiling_warned:
+                    self._ceiling_warned = True
+                    logger.warning(
+                        "replay cache at its %d-entry ceiling: nonces are "
+                        "being forgotten after %.1f h instead of the %.1f h "
+                        "window, so a captured envelope replayed past that "
+                        "is accepted again. More traffic than this ceiling "
+                        "was sized for -- see Known limits.",
+                        SEEN_ENVELOPES_HARD_MAX,
+                        (now - self.seen_envelopes[oldest]) / 3600.0,
+                        SEEN_ENVELOPES_MIN_SECONDS / 3600.0)
+            self.seen_envelopes.pop(oldest)
 
     def unwrap(self, body: dict) -> Optional[dict]:
         for field in _PAYLOAD_FIELDS:
@@ -254,11 +289,47 @@ AUTH_FAILURE_ADDRESSES = 1024
 # and not one this is going to add a second instance of.
 DISPATCHES_MAX = 500
 # How many decrypted envelopes are remembered, so a captured one cannot be
-# replayed. Bounded by count and not by time, because the only clock this
-# could use belongs to the implant and the implant is a Pi with no RTC --
-# so the residual is honest and stated in Known limits: a byte-identical
-# envelope replayed after this many others is accepted again.
+# replayed. Three numbers, because one was not enough to say what is
+# promised.
+#
+# `MAX` is the soft bound: below it nothing is trimmed at all. The old
+# defence of it on its own was that trimming oldest-first makes a count
+# bound an age bound measured in traffic -- 4096 envelopes at the shipped
+# 300-second interval being "roughly a fortnight". That is *one beacon's*
+# arithmetic. This cache is per server, every agent feeds the same one,
+# and every result is an envelope too, so the time it really covers is
+# that fortnight divided by the fleet and by how busy it is: sixteen
+# implants each carrying a result back are covered for about ten hours.
+#
+# So `MIN_SECONDS` is a retention **floor** -- derived, not picked: it is
+# the figure the count bound was believed to deliver, now delivered
+# whatever the fleet size. An entry past `MAX` is trimmed only once it is
+# also older than this.
+#
+# The direction matters more than the number. Age here only ever
+# *protects* an entry; it never evicts one. An expiry would have been the
+# weakening an earlier version of the Known limits entry rightly warned
+# about -- it would drop a nonce a quiet server was still holding -- while
+# a floor makes this cache a superset of the old one at every moment, for
+# every entry. `test_replay.py` proves that against the policy it
+# replaces rather than asserting it.
+#
+# `HARD_MAX` is the memory ceiling that keeps the floor from being a way to
+# grow a dict. Sixteen times the count bound, which is the number that
+# matters: it is what the window is worth when it cannot be held in full,
+# so the cover is never worse than sixteen times what the count bound gave
+# on its own. Filled the way `decrypt` fills it, that ceiling measured
+# 9.86 MiB resident -- 157 bytes an entry, three identical readings -- and
+# holds the whole fortnight for sixteen beacons that carry nothing back,
+# or eight whose every check-in brings a result. Past it the ceiling wins,
+# the window is not held, and the server says so once.
+#
+# An earlier version of this comment said 12 MiB, extrapolated from a
+# 200 000-entry reading at 185 bytes. Extrapolating across a dict's resize
+# steps is not measuring: at the ceiling itself it is 157.
 SEEN_ENVELOPES_MAX = 4096
+SEEN_ENVELOPES_MIN_SECONDS = SEEN_ENVELOPES_MAX * 300
+SEEN_ENVELOPES_HARD_MAX = 65536
 BATCH_MAX = 8
 TOOL_RUNS_MAX = 50
 TOOL_OUTPUT_MAX = 65536

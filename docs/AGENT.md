@@ -1118,43 +1118,66 @@ more.
 
 #### Would stop a deployment
 
-- **Replay is bounded by a count, not by a clock.** Both consequences the
-  audit named are closed: a task's result is written once, so resubmitting
-  a captured result no longer overwrites the recorded output or writes its
-  loot file again; and the server remembers the AES-GCM nonce of every
-  envelope it decrypts, so the captured bytes of a check-in cannot be sent
-  twice to take a second task off the queue. Neither needed the key, and
-  the second needed nothing but the bytes.
-
-  What is left is the cache's shape. It holds **4096** nonces per
-  `ServerCrypto` and is trimmed oldest-first, so a byte-identical envelope
-  replayed after that many others is accepted again. At the shipped
-  300-second interval one beacon spends roughly a fortnight of its own
-  traffic reaching that, and only an envelope the server could decrypt
-  enters the cache at all — so an attacker without the key cannot flush
-  it, only wait.
-
-  **An earlier version of this entry gave the wrong reason for leaving it
-  there, and the reason matters more than the number.** It said bounding
-  the cache by time would need a clock both ends agree on. That is false
-  for a cache: only the *server's* clock would be involved, and the server
-  has a reliable one. What a clock would buy, though, is nothing here —
-  the trim is already oldest-first, so a count bound *is* an age bound,
-  measured in traffic rather than in seconds, and adding a time bound
-  could only make the guarantee weaker, by evicting a nonce a quiet server
-  would otherwise still be holding.
-
-  What a clock cannot give without help is the thing that would close this
-  outright: refusing anything *older than a window*, which needs a
-  timestamp inside the message and therefore the implant's clock — and the
-  implant is a Pi with no RTC. The alternative is a per-agent counter,
-  which needs somewhere on the implant to persist it, which a build that is
-  a single pasted file does not have. That is the same decision as [the
-  implant id](#would-stop-a-release), and it is the operator's. The cache
-  is also per running server: a restart forgets it, as it forgets
-  `results`.
+None are left. Every entry that stood here has been fixed and deleted, and
+the last of them — the replay cache's bound — is now under **Would stop a
+release** instead, because what remains of it no longer matches the
+sentence above: the two consequences the audit named are closed, and
+reaching what is left needs 65536 envelopes of one server's own traffic or
+a restart of that server. Moving it is a claim about severity, so it is
+made here in writing rather than by quietly relabelling a bullet.
 
 #### Would stop a release
+
+- **Replay is bounded, and the bound is a window plus a ceiling.** Both
+  consequences the audit named are closed: a task's result is written once,
+  so resubmitting a captured result no longer overwrites the recorded
+  output or writes its loot file again; and the server remembers the
+  AES-GCM nonce of every envelope it decrypts, so the captured bytes of a
+  check-in cannot be sent twice to take a second task off the queue.
+  Neither needed the key, and the second needed nothing but the bytes.
+
+  What is left is the cache's shape, and it is a smaller residual than it
+  was. An entry is trimmed only once it is **both** past **4096** nonces
+  **and** older than a retention window of `4096 × 300 s`, about a
+  fortnight; and a hard ceiling of **65536** entries — sixteen times
+  the count bound, measured at 9.86 MiB resident and 157 bytes an entry —
+  stops the window from being a way to grow a dict. Past that ceiling the
+  window is not held and `raccoon.c2.server` says so once, naming the
+  hours it is actually keeping.
+
+  What that is worth, computed from the shipped interval: with one
+  envelope per check-in the cover goes from 21 h to the full fortnight at
+  sixteen implants, and from 1.3 h to 21 h at 256; with a result coming
+  back each time, from 10.7 h to 170 h at sixteen. Never worse than
+  sixteen times the old bound, and never better than the window.
+
+  **Two earlier versions of this entry gave wrong reasons, and the reasons
+  matter more than the numbers.** The first said bounding the cache by time
+  would need a clock both ends agree on; that is false for a cache, since
+  only the server's clock is involved and the server has a reliable one.
+  The second said a clock would buy nothing, because trimming oldest-first
+  already makes a count bound an age bound measured in traffic. That one is
+  true of *one beacon* and false of a server: this cache is per server,
+  every agent feeds it, and every result is an envelope too, so the time
+  4096 entries cover is that fortnight divided by the fleet — sixteen
+  implants each carrying a result back were covered for about ten hours,
+  not a fortnight.
+
+  What the second reason got right is the *direction*, and that is why the
+  clock went in as a **floor and not as an expiry**: age here only ever
+  protects an entry, never evicts one. An expiry would have been the
+  weakening it warned of. A floor makes this cache hold everything the old
+  one held, at every moment, and `test_replay.py` runs both policies over
+  one trace to show it rather than asserting it.
+
+  Closing it outright still needs what it always did: refusing anything
+  *older than a window*, which needs a timestamp inside the message and
+  therefore the implant's clock — and the implant is a Pi with no RTC. The
+  alternative is a per-agent counter, which needs somewhere on the implant
+  to persist it, which a build that is a single pasted file does not have.
+  That is the same decision as [the implant id](#would-stop-a-release), and
+  it is the operator's. The cache is also per running server: a restart
+  forgets it, as it forgets `results`.
 
 - **The four requirements files are not pinned.**
   `software/requirements.txt`, `software/agent/requirements.txt`,

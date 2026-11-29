@@ -503,13 +503,20 @@ def _the_replay_cache_is_bounded_by_count():
 
     `test_replay.py` drives the two that were named: a result is written
     once, and a decrypted envelope's nonce is refused a second time. Open
-    while the cache is bounded by a count rather than by a clock -- which
-    is what leaves a byte-identical envelope replayable after enough other
-    traffic, and which cannot change without a clock the implant does not
-    have or a counter it has nowhere to keep.
+    while the cache is bounded at all -- which still leaves a
+    byte-identical envelope replayable, and still cannot change without a
+    clock the implant does not have or a counter it has nowhere to keep.
 
-    Behavioural: the bound is reached, and the oldest nonce is accepted
-    again afterwards.
+    Behavioural, and at the shipped numbers: a quiet server's fortnight is
+    *aged* rather than waited for -- the timestamp is the cache's own
+    value, so moving it back is the same arithmetic the trim does -- and
+    then the first envelope's bytes are accepted a second time.
+
+    The earlier version of this probe drove `SEEN_ENVELOPES_MAX + 1`
+    envelopes and checked the oldest was gone. That is no longer the
+    residual: inside the retention window those entries are kept on
+    purpose, and the probe passing again would have meant the finding had
+    reopened rather than that it was still open.
     """
     def nonce_of(body):
         """The envelope's own nonce, past the decoy fields.
@@ -530,11 +537,24 @@ def _the_replay_cache_is_bounded_by_count():
         first = srv.wrap_once({"action": "register", "id": "probe",
                                "hostname": "h", "user": "u"})
         srv.send(first)
-        assert nonce_of(first) in srv.crypto.seen_envelopes
+        if nonce_of(first) not in srv.crypto.seen_envelopes:
+            return False
+        # Past the count bound, through the real decrypt path rather than
+        # through the route: it is the cache's policy under test here, and
+        # 4097 requests is a second this file does not need to spend.
         for n in range(c2_server.SEEN_ENVELOPES_MAX + 1):
-            srv.send(srv.wrap_once({"action": "beacon", "id": "probe-%d" % n}))
-        return (len(srv.crypto.seen_envelopes) <= c2_server.SEEN_ENVELOPES_MAX
-                and nonce_of(first) not in srv.crypto.seen_envelopes)
+            srv.crypto.decrypt(srv.crypto.encrypt({"n": n}))
+        # And past the window, by moving every entry back instead of
+        # waiting a fortnight for it.
+        for nonce in srv.crypto.seen_envelopes:
+            srv.crypto.seen_envelopes[nonce] -= (
+                c2_server.SEEN_ENVELOPES_MIN_SECONDS + 1)
+        srv.crypto.decrypt(srv.crypto.encrypt({"n": "one more"}))
+        if nonce_of(first) in srv.crypto.seen_envelopes:
+            return False
+        # Forgotten is only half of it: the captured bytes have to be
+        # *accepted*, which is the thing the finding is about.
+        return srv.crypto.unwrap(srv.send(first).get_json()) is not None
 
 
 def _the_requirements_files_are_not_pinned():
@@ -712,11 +732,13 @@ def _a_beacons_implant_id_is_one_per_host():
 
 
 _OPEN_FINDINGS = {
-    "Would stop a deployment": [
-        ("bounded by a count, not by a clock",
-         _the_replay_cache_is_bounded_by_count),
-    ],
+    # Empty, and the heading stays: the section's own text says so, and an
+    # empty group is a statement a reader can check rather than an absence
+    # they have to notice.
+    "Would stop a deployment": [],
     "Would stop a release": [
+        ("Replay is bounded, and the bound is a window plus a ceiling",
+         _the_replay_cache_is_bounded_by_count),
         ("four requirements files are not pinned",
          _the_requirements_files_are_not_pinned),
         ("`ldap3` is old", _ldap3_is_still_declared_by_impacket),

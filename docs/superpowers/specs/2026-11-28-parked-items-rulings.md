@@ -227,7 +227,7 @@ smaller honest fix than the first reading credited:
 | Finding | Outcome |
 |---|---|
 | The beacon cannot verify TLS at all | **fixed** — `verify_ssl` is read; cut down to *no pinning*, default off |
-| No replay protection | **fixed** — results write-once, envelope nonce cache; cut down to *bounded by count* |
+| No replay protection | **fixed** — results write-once, envelope nonce cache; cut down to *bounded by a window plus a ceiling*, and moved out of "would stop a deployment" |
 | The server image runs as root | **fixed** — non-root default, compose asks for root in one line |
 | `on*` handler-body injections | **fixed** — handlers attached in JS, five sites (the audit named four) |
 | Nothing is pinned | **half fixed** — the image is pinned; cut down to the four requirements files |
@@ -243,13 +243,26 @@ another pass:
   the operator's, which is a value and not a mechanism. What a pin does
   *not* give, and nothing here offers, is a configurable certificate
   authority.
-- **Replay refused by age rather than by traffic.** The cache's count
+- **Replay refused by age rather than by traffic.** ~~The cache's count
   bound already evicts oldest-first, so it *is* an age bound measured in
-  messages; a server-side clock would add nothing and could weaken it. What
-  would close this outright is refusing anything older than a window, which
-  needs a timestamp inside the message and therefore the implant's clock —
-  and the implant is a Pi with no RTC. The Known-limits entry carried the
-  wrong reason for a day and now carries this one.
+  messages; a server-side clock would add nothing and could weaken it.~~
+  **This ruling was wrong, and it was overturned by measuring it rather
+  than by rereading it.** The arithmetic behind "an age bound measured in
+  messages" is *one beacon's*: the cache is per server, every agent feeds
+  it, and every result is an envelope too, so 4096 entries cover the
+  fortnight divided by the fleet — sixteen implants each carrying a result
+  back were covered for about ten hours. What the ruling got right is the
+  *direction*: an expiry would indeed weaken it, by dropping a nonce a
+  quiet server was still holding. A **floor** does not, and that
+  distinction is the whole of the fix. The clock is in, as a retention
+  floor of `4096 × 300 s` with a ceiling of sixteen times the count bound,
+  and `test_replay.py` runs the old and new policies over one trace to
+  show the new cache is a superset of the old at every step. What is still
+  open, and still the operator's, is only what it always was: closing this
+  outright needs a timestamp *inside the message*, and therefore the
+  implant's clock, and the implant is a Pi with no RTC. That entry has now
+  carried two wrong reasons and this is the third; the difference is that
+  this one came with numbers.
 - **A per-implant identity.** `_generate_id` hashes the hostname and
   architecture, so two implants on one host are one agent. Fixing it means
   deciding where an implant keeps an identity that survives a restart —
