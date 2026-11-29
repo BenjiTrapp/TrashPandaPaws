@@ -2343,7 +2343,16 @@ _WAY_OUT_RADIO_LEASE_NAME = "way_out_radio.lease"
 # released *this* client and left its own renewing a lease taken under
 # the downstream host's identity. Under the state directory with the
 # lease, which is mode 0700 and the one place this design puts files.
-_WAY_OUT_RADIO_PID_NAME = "way_out_radio.pid"
+# **Not under the state directory**, which is `/opt/raccoon/state` and
+# survives a reboot. `dhclient -r` sends a signal to whatever pid the
+# file names, with no check of any kind -- measured -- and this rung
+# reads it at the *start* of every attempt now. An end of the beacon
+# that skips the rollback leaves the file naming a pid: SIGKILL after
+# `TimeoutStopSec`, an OOM kill, or a power cut on a drop box. After the
+# next boot that number belongs to something else. `/run` is tmpfs on
+# the images this ships on, which is the same reason `nac_bypass` keeps
+# its own there.
+_WAY_OUT_RADIO_PID = "/run/raccoon-radio.pid"
 # Where the kernel says what an interface is doing. A constant because
 # the rung's rollback has to tell a step it took from a state it found,
 # and a test cannot write under `/sys`.
@@ -10829,18 +10838,8 @@ class Beacon:
         # and the rollback's release could only ever end the last one.
         self._radio_release(iface)
         failure = step(["dhclient", "-1", "-sf", "/bin/true", "-lf", lease,
-                        "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
-                        iface])
-        # dhclient writes both of its files 0644, and this page's own
-        # footprint table says 0600 in a 0700 directory. The directory
-        # contains them either way, so the cost was the claim rather than
-        # the exposure -- and a claim about the forensic footprint is the
-        # one this design says has to be right.
-        for name in (_WAY_OUT_RADIO_LEASE_NAME, _WAY_OUT_RADIO_PID_NAME):
-            try:
-                os.chmod(self._way_out_path(name), 0o600)
-            except OSError:
-                pass
+                        "-pf", _WAY_OUT_RADIO_PID, iface])
+        self._radio_private()
         if failure:
             return self._radio_rollback(
                 iface, None, "DHCP on %s failed: %s" % (iface, failure))
@@ -10868,8 +10867,8 @@ class Beacon:
                         "dev", iface, "table", self._RADIO_TABLE])
         if failure:
             return self._radio_rollback(
-                iface, address, "the scoped route could not be installed: %s"
-                % failure, prefix=prefix)
+                iface, address,
+                "the scoped route could not be installed: %s" % failure)
         # `ip rule` has no `replace` and stacks silently, so the rule is
         # removed before it is added. A delete of a rule that is not there
         # is a non-zero exit and nothing else.
@@ -10879,8 +10878,8 @@ class Beacon:
                         self._RADIO_TABLE])
         if failure:
             return self._radio_rollback(
-                iface, address, "the source rule could not be installed: %s"
-                % failure, prefix=prefix)
+                iface, address,
+                "the source rule could not be installed: %s" % failure)
         # And the thing that makes the rule mean something: every socket
         # this implant opens from now on leaves by that address, so the
         # rule matches and the table-100 route is the one taken. Without
@@ -10898,7 +10897,7 @@ class Beacon:
                 % (ssid, iface, address, self._RADIO_TABLE, address))
 
     def _radio_rollback(self, iface: str, address: Optional[str],
-                        problem: str, prefix: int = 24) -> str:
+                        problem: str) -> str:
         """Undo the whole rung, not only this attempt's steps, and say why.
 
         Part of the rung and not a follow-up: a half-configured radio is
@@ -10922,6 +10921,16 @@ class Beacon:
         address it is releasing.
         """
         self._radio_release(iface)
+        # **The prefix out of the lease, not a parameter.** It was one,
+        # defaulting to 24, and a caller added later forgot it -- so the
+        # rollback ran `ip addr del <address>/24` against a /22 lease,
+        # which the kernel answers "Address not found" to, leaving the
+        # address on the interface after the sentence that says every
+        # step was rolled back. The lease is the file this rung keeps for
+        # exactly this question, and reading it here means no caller can
+        # get it wrong.
+        _leased, prefix, _router = _radio_lease(
+            self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
         self._radio_run(["ip", "route", "flush", "table", self._RADIO_TABLE],
                         timeout=self._RADIO_TIMEOUT)
         for candidate in [address] + self._radio_lease_address(address):
@@ -11162,10 +11171,31 @@ class Beacon:
         """
         if not iface:
             return
+        self._radio_private()
         self._radio_run(["dhclient", "-r", "-sf", "/bin/true",
                          "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
-                         "-pf", self._way_out_path(_WAY_OUT_RADIO_PID_NAME),
+                         "-pf", _WAY_OUT_RADIO_PID,
                          iface], timeout=self._RADIO_TIMEOUT)
+
+    def _radio_private(self) -> None:
+        """Take dhclient's 0644 off the two files it writes.
+
+        Called where they are *created*, which is both the acquire and
+        the release: the release is reached first when the interface
+        cannot be brought up or the association fails, and it creates an
+        empty lease file of its own. Four call sites otherwise, and the
+        first fix covered one of them.
+
+        The directory is 0700 either way, so the cost was this page's own
+        claim -- "0600 in a 0700 directory" -- and a claim about the
+        forensic footprint is the one this design says has to be right.
+        """
+        for path in (self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
+                     _WAY_OUT_RADIO_PID):
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
 
     def _radio_lease_address(self, already) -> List[str]:
         """The address a previous attempt's lease named, if it is still there.
@@ -11254,23 +11284,13 @@ class Beacon:
             # The lease's own prefix, not the /24 every other guess would
             # make: `ip addr del <address>/24` fails on a /22 guest
             # network and leaves the address on the interface. The lease
-            # file is where the rung recorded it.
-            prefix = 24
-            if self._way_out_state_dir:
-                # Guarded as `_radio_lease_address` is, though here it
-                # cannot fire and is recorded as such rather than removed:
-                # `_way_out_source` is set only by the radio rung, which
-                # refuses without a fresh document, which needs the state
-                # directory. The guard is what stops a later caller
-                # reading a relative path from the process's cwd if that
-                # chain ever changes.
-                _address, prefix, _router = _radio_lease(
-                    self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
+            # file is where the rung recorded it -- and the rollback now
+            # reads that file itself, because a caller added later forgot
+            # to pass the prefix and deleted a /22 lease at /24.
             self._radio_rollback(iface or "", self._way_out_source,
                                  "rung 4 takes the host's identity on the "
                                  "tapped port, so the radio rung's scoped "
-                                 "route and source bind cannot stay",
-                                 prefix=prefix)
+                                 "route and source bind cannot stay")
             rolled = (" The radio rung was rolled back first: this rung's "
                       "effect is on the tapped port, and a source bind to "
                       "the radio's lease would have sent every socket past "

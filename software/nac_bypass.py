@@ -597,11 +597,32 @@ class NACBypass:
             # `/etc/resolv.conf`, which the page had to list as a residue
             # nothing could undo; with no script there is nothing to
             # undo.
-            _run_quiet(
+            got = _run_quiet(
                 f"dhclient -1 -sf /bin/true -pf {_NAC_DHCP_PID} "
                 f"-lf {_NAC_DHCP_LEASE} {self.bridge}",
                 timeout=_NAC_DHCP_TIMEOUT,
             )
+            # **Gated on the client's own answer**, which this discarded.
+            # `-1` exits 2 having obtained nothing, and the lease file
+            # outlives a unit restart -- `/run` is cleared by a reboot and
+            # `raccoon-implant.service` restarts always, with the rung-4
+            # restore re-running this sequence at every start. So a failed
+            # acquire read the *previous* run's record, which `dhclient
+            # -r` leaves in place complete with its address and router,
+            # and installed an address the server believes is free onto an
+            # 802.1X port under the host's MAC -- then pointed the
+            # device's only default route at a gateway it had just spent
+            # sixty seconds proving it could not reach. `_egress_radio`
+            # gates the identical read on the identical exit code twenty
+            # lines of comment away.
+            if not got:
+                logger.error(
+                    "dhclient obtained no lease on %s, so nothing was "
+                    "configured: the identity is taken and nothing can "
+                    "leave under it. Any record left in %s is a previous "
+                    "run's and is not used",
+                    self.bridge, _NAC_DHCP_LEASE)
+                return
             self._lease_taken = True
             leased, prefix, router = _lease_fields(_NAC_DHCP_LEASE)
             if not leased or not router:

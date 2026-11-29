@@ -403,6 +403,19 @@ class RadioCase(RungCase):
              "  option subnet-mask 255.255.255.0;\n"
              "  option routers 192.168.9.1;\n}\n")
 
+    def setUp(self):
+        super().setUp()
+        # The rung's pid file is `/run/raccoon-radio.pid` -- out of the
+        # state directory on purpose, because a release signals whatever
+        # pid that file names and the state directory survives a reboot.
+        # A test may not write there, so the constant is this case's own
+        # path and the real one is pinned by `test_docs`.
+        self.pid_path = os.path.join(self.state, "radio.pid")
+        patcher = mock.patch.object(beacon_mod, "_WAY_OUT_RADIO_PID",
+                                    self.pid_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def radio(self, beacon, fail_at=None, lease=None):
         """Record every argv, and optionally fail one of them."""
         ran = []
@@ -416,6 +429,14 @@ class RadioCase(RungCase):
                     if token == "-lf":
                         Path(argv[index + 1]).write_text(
                             self.LEASE if lease is None else lease)
+                        os.chmod(argv[index + 1], 0o644)
+                    # As the real client does: the pid file is written
+                    # fresh, so it comes back 0644 however it was left --
+                    # which is why the chmod is at the acquire as well as
+                    # at the release.
+                    if token == "-pf" and "-1" in argv:
+                        Path(argv[index + 1]).write_text("4242\n")
+                        os.chmod(argv[index + 1], 0o644)
             return 0, ""
 
         patcher = mock.patch.object(beacon, "_radio_run", run)
@@ -602,7 +623,13 @@ class TestTheRadioVerb(RadioCase):
         for command in released:
             with self.subTest(command=command):
                 self.assertIn("-pf", command)
-                self.assertIn("way_out_radio.pid", command)
+                # In `/run` and not under the state directory, which
+                # survives a reboot: `dhclient -r` signals whatever pid
+                # the file names with no check of any kind, and an end of
+                # the beacon that skips the rollback -- SIGKILL, OOM, a
+                # power cut -- leaves the file naming a number that
+                # belongs to something else after the next boot.
+                self.assertIn("-pf " + self.pid_path, command)
                 self.assertIn("-sf /bin/true", command)
         self.assertLess(joined.index(released[-1]),
                         joined.index("iw dev wlan0 disconnect"),
@@ -675,21 +702,88 @@ class TestTheRadioVerb(RadioCase):
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
         self.radio(beacon)
-        for name in ("way_out_radio.lease", "way_out_radio.pid"):
-            path = os.path.join(beacon._way_out_state_dir, name)
+        paths = [os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.lease"), self.pid_path]
+        for path in paths:
             with open(path, "w") as handle:
                 handle.write("x")
             os.chmod(path, 0o644)
 
         self.assertNotIn("[error]", beacon._exec_egress("radio"))
 
-        for name in ("way_out_radio.lease", "way_out_radio.pid"):
-            with self.subTest(name=name):
-                path = os.path.join(beacon._way_out_state_dir, name)
+        for path in paths:
+            with self.subTest(path=os.path.basename(path)):
                 self.assertEqual(
                     oct(os.stat(path).st_mode & 0o777), oct(0o600),
-                    "%s is %s" % (name,
+                    "%s is %s" % (path,
                                   oct(os.stat(path).st_mode & 0o777)))
+
+    def test_every_rollback_deletes_the_lease_at_its_own_prefix(self):
+        # The prefix was a parameter of `_radio_rollback` with a default
+        # of 24, and a caller added later forgot it -- so on a /22 guest
+        # network the rollback ran `ip addr del <address>/24`, which the
+        # kernel answers "Address not found" to, and left the address on
+        # the interface after the sentence that says every step was
+        # rolled back. The lease is the file this rung keeps for exactly
+        # this question, so the rollback reads it itself and no caller
+        # can get it wrong. **Every** path that rolls back, because the
+        # one that forgot was the newest of four.
+        slash22 = ("lease {\n  fixed-address 192.168.9.42;\n"
+                   "  option subnet-mask 255.255.252.0;\n"
+                   "  option routers 192.168.9.1;\n}\n")
+
+        def deletes(ran):
+            return [" ".join(argv) for argv in ran
+                    if argv[:3] == ["ip", "addr", "del"]]
+
+        with self.subTest(path="a step of the rung failing"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, fail_at="ip rule add", lease=slash22)
+            beacon._exec_egress("radio")
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+        with self.subTest(path="rung 4 rolling it back first"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, lease=slash22)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            del ran[:]
+            beacon._exec_egress("identity")
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+        with self.subTest(path="the beacon stopping"):
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            ran = self.radio(beacon, lease=slash22)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            del ran[:]
+            beacon.stop()
+            self.assertEqual(deletes(ran),
+                             ["ip addr del 192.168.9.42/22 dev wlan0"])
+
+    def test_the_release_makes_them_private_too(self):
+        # The release is reached *before* the acquire when the interface
+        # cannot be brought up or the association fails, and it creates
+        # an empty lease file of its own -- 0644, measured. A chmod at
+        # the acquire covered one of four call sites.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        lease = os.path.join(beacon._way_out_state_dir, "way_out_radio.lease")
+        pid = self.pid_path
+        for path in (lease, pid):
+            with open(path, "w") as handle:
+                handle.write("x")
+            os.chmod(path, 0o644)
+
+        beacon._radio_release("wlan0")
+
+        for path in (lease, pid):
+            with self.subTest(path=os.path.basename(path)):
+                self.assertEqual(oct(os.stat(path).st_mode & 0o777),
+                                 oct(0o600))
 
     def test_stopping_the_beacon_rolls_the_rung_back(self):
         # What makes this rung useful is `_way_out_source` -- a socket
@@ -748,8 +842,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertTrue(asked, "the rung never ran a client")
         for command in asked:
             with self.subTest(command=command):
-                self.assertIn("-pf", command)
-                self.assertIn("way_out_radio.pid", command)
+                self.assertIn("-pf " + self.pid_path, command)
 
     def test_a_failure_to_associate_rolls_back_and_says_which_ssid(self):
         beacon = self.beacon(tap=self.open_ssid())

@@ -707,6 +707,49 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
+    def test_a_client_that_obtained_nothing_configures_nothing(
+            self, mock_rq, mock_run):
+        # The lease file outlives a unit restart -- `/run` is cleared by a
+        # reboot, and `raccoon-implant.service` restarts always with the
+        # rung-4 restore re-running this sequence at every start -- and
+        # `dhclient -r` leaves its record in place, address and router
+        # included. So a *failed* acquire read the previous run's lease
+        # and installed an address the server believes is free, on an
+        # 802.1X port, under the host's MAC; then pointed the device's
+        # only default route at a gateway it had just spent sixty seconds
+        # failing to reach.
+        import tempfile
+
+        mock_run.return_value = _completed()
+        lease = os.path.join(tempfile.mkdtemp(), "stale.leases")
+        with open(lease, "w") as handle:
+            handle.write("lease {\n  fixed-address 10.90.0.100;\n"
+                         "  option subnet-mask 255.255.252.0;\n"
+                         "  option routers 10.90.0.1;\n}\n")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = nac.gateway_ip = None
+        # What `dhclient -1` answers when it obtains nothing: exit 2,
+        # which `_run_quiet` reports as False.
+        mock_rq.return_value = False
+
+        with patch("software.nac_bypass._NAC_DHCP_LEASE", lease):
+            nac.configure_network()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertTrue([c for c in ran if c.startswith("dhclient -1")],
+                        "the acquire never ran: %r" % (ran,))
+        self.assertEqual([c for c in ran if "addr replace" in c
+                          or "route replace" in c], [],
+                         "a previous run's lease was installed: %r" % (ran,))
+        self.assertIsNone(nac._address_taken)
+        self.assertIsNone(nac._route_taken)
+        self.assertFalse(nac._lease_taken,
+                         "the teardown will release a lease this run never "
+                         "took")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
     def test_a_dhcp_arm_whose_lease_says_nothing_configures_nothing(
             self, mock_rq, mock_run):
         # And it says so: the identity is taken and nothing can leave

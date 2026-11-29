@@ -3472,6 +3472,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         # from its side either.
         import base64
 
+        from software import nac_bypass
+        from software.c2 import beacon as beacon_mod
         from software.c2.beacon import Beacon, read_way_out_policy
         from software.scout import handoff
         from software.tests import way_out_scratch as _scratch
@@ -3482,8 +3484,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                              line.strip())
             if found:
                 rows[found.group(1)] = found.group(2).strip().lower()
-        self.assertEqual(len(rows), 7,
-                         "the table has %d file rows, not seven: %r"
+        self.assertEqual(len(rows), 6,
+                         "the table has %d file rows, not six: %r"
                          % (len(rows), sorted(rows)))
 
         state = _scratch.scratch(self, "raccoon-doc-")
@@ -3530,11 +3532,21 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.assertIn("scout", rows[handoff.DOCUMENT_NAME])
         self.assertIn("scout", rows[handoff.BORROW_NAME])
         self.assertIn("dhclient", rows["way_out_radio.lease"])
-        # The pid file is the same client's, and it is in the table for
-        # the same reason the lease is: it is a file this feature puts on
-        # the implant's disk, and the footprint is the number this page
-        # says has to be right.
-        self.assertIn("dhclient", rows["way_out_radio.pid"])
+        # And the pid file is **not** in that table, because it is not in
+        # that directory: `dhclient -r` signals whatever pid its file
+        # names, and the state directory survives a reboot. The page says
+        # so among the things this leaves outside the directory, and the
+        # constant is held against what the page says -- a path in a
+        # comment is a path nobody checks.
+        self.assertNotIn("way_out_radio.pid", rows)
+        self.assertEqual(beacon_mod._WAY_OUT_RADIO_PID,
+                         "/run/raccoon-radio.pid")
+        self.assertIn("/run/raccoon-radio.pid", self.guide)
+        self.assertEqual(nac_bypass._NAC_DHCP_PID, "/run/raccoon-nac.pid")
+        self.assertIn("/run/raccoon-nac.pid", self.guide)
+        self.assertEqual(nac_bypass._NAC_DHCP_LEASE,
+                         "/run/raccoon-nac.leases")
+        self.assertIn("/run/raccoon-nac.leases", self.guide)
 
     def test_the_measurement_summary_matches_the_design_it_summarises(self):
         # Every number in the summary is a rounding of one in the design's

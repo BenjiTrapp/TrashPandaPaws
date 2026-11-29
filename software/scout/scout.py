@@ -157,6 +157,10 @@ class Scout(object):
         # wire fact rather than a guess about a frame. `configs/raccoon.yaml`
         # names it, because the bridge is built from it.
         self.downstream = network.get("downstream_iface") or "eth1"
+        # The switch-facing port, whose NIC keeps this implant's own
+        # address even while the *bridge* is wearing the host's. See
+        # `_own_mac`.
+        self.upstream = network.get("upstream_iface") or "eth0"
         # When the radio was last scanned, and what it saw. The scan is a
         # command per publish otherwise, and a device shaped like an IP
         # phone scanning for wireless networks four times a minute for
@@ -164,8 +168,7 @@ class Scout(object):
         self._scanned_at = 0.0
         self._ssids = []            # type: List[dict]
         self._scan_interval = float(_SCAN_EVERY)
-        self.evidence = Evidence(own_mac=self._own_mac(),
-                                 host_macs=self._host_macs())
+        self.evidence = self._fresh_evidence()
         # The `opened` stamp of the window this evidence belongs to, or
         # None before the first one is seen. `_window_turned` is where it
         # matters and why.
@@ -371,8 +374,7 @@ class Scout(object):
 
         Raises nothing: `handoff.remove` does not.
         """
-        self.evidence = Evidence(own_mac=self._own_mac(),
-                                 host_macs=self._host_macs())
+        self.evidence = self._fresh_evidence()
         handoff.remove(handoff.borrow_path(self.state_dir))
         handoff.remove(handoff.document_path(self.state_dir))
 
@@ -464,6 +466,19 @@ class Scout(object):
         self.evidence.host_macs = self.evidence.__class__(
             host_macs=self._host_macs()).host_macs
 
+    def _fresh_evidence(self) -> Evidence:
+        """An empty table, anchored to this port and this implant.
+
+        One place, because the order matters: the host's MACs are read
+        first and `_own_mac` is asked against them, so that a bridge
+        wearing the host's address -- which is what rung 4 leaves behind
+        -- does not make this implant's own address equal to the host's
+        and drop every frame from it.
+        """
+        host_macs = self._host_macs()
+        return Evidence(own_mac=self._own_mac(host_macs),
+                        host_macs=host_macs)
+
     def _host_macs(self) -> Optional[List[str]]:
         """The MACs the bridge learned on the downstream port, or None.
 
@@ -502,16 +517,46 @@ class Scout(object):
                 found.append(mac)
         return found or None
 
-    def _own_mac(self) -> Optional[str]:
-        """The bridge's own address, so the implant is not read as the host.
+    def _own_mac(self, host_macs=None) -> Optional[str]:
+        """This implant's own address, so it is not read as the host.
 
-        Read once from sysfs, and None when it cannot be: a scout that
-        refused to collect because it could not find its own MAC would be
-        worse than one that occasionally reads its own traffic.
+        The bridge's, and **the upstream NIC's when the bridge is wearing
+        the host's**. `nac_bypass` writes the downstream host's MAC onto
+        the bridge -- that is what rung 4 *is* -- and `Evidence` drops
+        every frame whose source equals this value as the implant's own.
+        So on a build with `nac_bypass.enabled: true`, and on any build
+        after rung 4 has fired, the two collided and the scout went blind
+        for the rest of the deployment: no flags, no resolvers, no
+        proxies, no credentials, and a document telling the operator the
+        host has none of them. Rung 2 depends entirely on that reading.
+        `ip link set dev <bridge> address` changes only the bridge, so
+        the switch-facing NIC still carries the real one.
+
+        The residual limit, which no L2 reading can close and the page
+        states: once the ebtables SNAT is in, this implant's own egress
+        frames really do leave as the host's MAC.
+
+        Read from sysfs, and None when it cannot be: a scout that refused
+        to collect because it could not find its own MAC would be worse
+        than one that occasionally reads its own traffic.
         """
+        mine = self._iface_mac(self.bridge)
+        if mine and host_macs and mine in host_macs:
+            upstream = self._iface_mac(self.upstream)
+            logger.info(
+                "scout: the bridge is wearing %s, which is an address it "
+                "learned on %s -- so nac_bypass has taken the host's "
+                "identity. This implant's own address is read from %s (%s) "
+                "instead, or every frame from the host would be dropped as "
+                "this implant's own",
+                mine, self.downstream, self.upstream, upstream or "unknown")
+            return upstream
+        return mine
+
+    def _iface_mac(self, iface: str) -> Optional[str]:
+        """One interface's address from sysfs, lowercased, or None."""
         try:
-            with open(os.path.join(_SYSFS_NET, self.bridge,
-                                   "address")) as handle:
+            with open(os.path.join(_SYSFS_NET, iface, "address")) as handle:
                 return handle.read().strip().lower() or None
         except OSError:
             return None

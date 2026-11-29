@@ -392,7 +392,7 @@ c2:
   way_out:
     enabled: false
     # The beacon and the scout meet here; the table further down says
-    # which seven files this puts on the disk. NOT under /tmp:
+    # which six files this puts on the disk. NOT under /tmp:
     # both implant units set PrivateTmp=true, so each process would get its
     # own and the handoff would silently never happen. The reader refuses a
     # /tmp path by name.
@@ -485,7 +485,7 @@ than the open window — is written precisely because that happens. If you
 pull a device for any reason, that file is the one to look for.
 
 **What this puts on the implant's disk**, under `state_dir`, 0600 in a 0700
-directory — seven files and not the "two" an earlier draft of this page
+directory — six files and not the "two" an earlier draft of this page
 claimed, because the forensic footprint of a device built to look like an IP
 phone is the one number that has to be right:
 
@@ -497,14 +497,17 @@ phone is the one number that has to be right:
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
 | `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads to undo a rule it did not install |
-| `way_out_radio.pid` | `dhclient` | rung 3's client, so that rung 4's teardown releases its own lease and not this one |
 
 **And what it leaves outside that directory**, which the list above does
 not cover and a reader pulling a device needs:
 
 - `/run/raccoon-nac.pid` and `/run/raccoon-nac.leases`, rung 4's own DHCP
-  client files. `/run` is tmpfs on the images this ships on, so both go
-  at the next boot; the default lease file would have been mode 0644
+  client files, and `/run/raccoon-radio.pid`, rung 3's. `/run` is tmpfs
+  on the images this ships on, so none of them survives a boot — which
+  is the point: `dhclient -r` signals whatever pid its file names, with
+  no check of any kind, and a beacon that is SIGKILLed or loses power
+  leaves that file behind. After the next boot the number belongs to
+  something else. The default lease file would also have been mode 0644
   under `/var/lib/dhcp`, naming the address this implant took as the
   host, its gateway and its resolver.
 - The bridge's `group_fwd_mask` (`0x0` to `0x8`) and one `ebtables`

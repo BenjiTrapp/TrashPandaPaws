@@ -535,6 +535,97 @@ class TestNothingItIsAskedToDoMayRaise(ScoutCase):
         self.assertIsNone(scout.publish_once()["tap"]["host_mac"])
 
 
+class TestARungFourBridgeDoesNotBlindTheScout(ScoutCase):
+    """`nac_bypass` writes the host's MAC onto the bridge. That is rung 4.
+
+    And `Evidence` drops every frame whose source is this implant's own
+    address -- read, until a review measured it, from the bridge. So the
+    two collided and the scout went blind: no flags, no resolvers, no
+    proxies, no credentials, and a document telling the operator the host
+    has none of them. Two configurations reach it and neither is a
+    corner: `nac_bypass.enabled: true` with the way out on, which the
+    design names by itself, and any build after rung 4 has fired, which
+    round 9 ruled must leave rung 3 working -- rung 2 silently could not.
+    """
+
+    FDB = "aa:bb:cc:dd:ee:ff dev eth1 master br0\n"
+    HEAD = (b"CONNECT corp.example:443 HTTP/1.1\r\n"
+            b"Host: proxy.lan:3128\r\n"
+            b"Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=\r\n\r\n")
+
+    def sysfs(self, bridge_mac, upstream_mac="de:ad:be:ef:00:01"):
+        root = tempfile.mkdtemp(prefix="raccoon-sysfs-")
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        for iface, mac in (("br0", bridge_mac), ("eth0", upstream_mac)):
+            os.makedirs(os.path.join(root, iface))
+            with open(os.path.join(root, iface, "address"), "w") as handle:
+                handle.write(mac + "\n")
+        return root
+
+    def built(self, bridge_mac, sysfs=None):
+        """A scout whose sysfs and bridge table stay patched afterwards.
+
+        Afterwards matters: `_forget` re-reads both facts, and it runs on
+        the first poll of a healthy scout as well as at every window
+        turn.
+        """
+        from software.scout import scout as scout_mod
+        for patcher in (
+                mock.patch.object(scout_mod, "_SYSFS_NET",
+                                  sysfs or self.sysfs(bridge_mac)),
+                mock.patch.object(scout_mod.Scout, "_run",
+                                  lambda *a, **k: (0, self.FDB))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return self.scout()
+
+    def seen(self, scout):
+        """One `CONNECT` from the host, as the tap would see it."""
+        scout.observe(Ether(src="aa:bb:cc:dd:ee:ff",
+                            dst="11:22:33:44:55:66")
+                      / IP(src="10.0.0.9", dst="10.0.0.1")
+                      / TCP(sport=44444, dport=3128) / Raw(self.HEAD))
+        self.stuck()
+        return scout.publish_once()
+
+    def test_the_bridges_own_address_is_still_the_implants_own(self):
+        scout = self.built("de:ad:be:ef:00:01")
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(document["tap"]["proxies"], ["10.0.0.1:3128"])
+
+    def test_a_bridge_wearing_the_hosts_address_reads_the_upstream_nic(self):
+        scout = self.built("aa:bb:cc:dd:ee:ff")
+        self.assertEqual(
+            scout.evidence.own_mac, "de:ad:be:ef:00:01",
+            "the scout took the host's address for its own, so every frame "
+            "from the host is dropped as this implant's")
+
+        document = self.seen(scout)
+        self.assertEqual(document["tap"]["host_mac"], "aa:bb:cc:dd:ee:ff",
+                         "the host's own frames were read as this "
+                         "implant's, so the tap is empty")
+        self.assertEqual(document["tap"]["proxies"], ["10.0.0.1:3128"])
+
+    def test_the_same_holds_after_a_window_turns(self):
+        scout = self.built("aa:bb:cc:dd:ee:ff")
+        scout._forget()
+        self.assertEqual(scout.evidence.own_mac, "de:ad:be:ef:00:01")
+        self.assertEqual(set(scout.evidence.host_macs),
+                         {"aa:bb:cc:dd:ee:ff"})
+
+    def test_an_unreadable_upstream_leaves_the_bridges_own_address(self):
+        # The safe direction: a scout that read no address at all would
+        # treat every frame as the host's, including its own queries on
+        # `br0`. With no upstream to fall back to, the collision is the
+        # lesser of the two -- and it is said out loud either way.
+        root = self.sysfs("aa:bb:cc:dd:ee:ff")
+        shutil.rmtree(os.path.join(root, "eth0"))
+        scout = self.built("aa:bb:cc:dd:ee:ff", sysfs=root)
+        self.assertIsNone(scout.evidence.own_mac)
+
+
 class TestWhichSideOfTheBridgeTheHostIsOn(ScoutCase):
     """The anchor for every piece of evidence a rung acts on.
 
