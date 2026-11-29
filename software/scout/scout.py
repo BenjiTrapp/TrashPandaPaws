@@ -377,7 +377,15 @@ class Scout(object):
         with no `touched`: reading an upgrade as a new window every cycle
         would throw the evidence away every cycle.
         """
-        if not isinstance(opened, (int, float)) or isinstance(opened, bool):
+        # Through `_stamp`, which is the one reader for this file's
+        # numbers: a bare `isinstance` let `NaN` through, and `NaN ==
+        # NaN` is False -- so every publish read a new window, called
+        # `_forget`, and published an empty document and an empty borrow
+        # file for the life of the window. The same outcome as a blind
+        # scout, by a third route. This was the third reader of `opened`
+        # and the only one that was not `_stamp`.
+        opened = _stamp(opened)
+        if opened is None:
             return
         if self._window is not None and self._window == opened:
             return

@@ -279,10 +279,16 @@ the state directory and `software/main.py` polls it.
   workstation's address under a second MAC, which is this page's own
   definition of a NAC violation; `ip link set <bridge> down` does not
   drop an IPv4 address. So the teardown deletes exactly what it added,
-  releases the lease it took, puts back the default route the take
-  displaced, and does **not** flush the bridge — a flush takes an
-  operator's own address with it, which is why neither client here runs
-  `dhclient`'s own script.
+  releases the lease it took, and does **not** flush the bridge — a
+  flush takes an operator's own address with it, which is why neither
+  client here runs `dhclient`'s own script. **And it puts back what the
+  bridge going down took**: `ip link set <bridge> down` deletes every
+  route whose device is the bridge, of either family, and drops its
+  global IPv6 addresses — so the sequence reads those routes before the
+  first bounce, raises `keep_addr_on_down` for its own length, and
+  restores both. Without that, a device managed over `br0` lost a static
+  IPv6 address or a static route at the first rung-4 attempt, including
+  the attempts that were *refused*, and again at every boot.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 

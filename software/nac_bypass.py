@@ -127,6 +127,22 @@ def _run(cmd: str, check: bool = True,
     )
 
 
+def _sysctl_value(name: str) -> Optional[str]:
+    """One sysctl's current value, or None if it cannot be read.
+
+    So that a setting this sequence raises is put back to what it was
+    rather than to the kernel's default: an operator who had already
+    turned it on is not asking for it to be turned off by a teardown.
+    """
+    try:
+        done = _run("sysctl -n %s" % name, check=False)
+    except Exception as exc:                        # pragma: no cover
+        logger.debug("%s could not be read: %s", name, exc)
+        return None
+    value = (done.stdout or "").strip()
+    return value if done.returncode == 0 and value else None
+
+
 def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     """One command, swallowing its exit status. Never raises.
 
@@ -147,21 +163,48 @@ def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     return r.returncode == 0
 
 
-def _default_routes():
-    """The main table's default routes, as `ip route` prints them.
+def _displaced_routes(bridge: str):
+    """Every route this sequence is about to destroy, as `ip` prints it.
 
-    Read so that `stop()` can put back what `ip route replace default`
-    deleted silently. Never raises: a missing `ip` or a kernel that
-    answers nothing leaves the list empty, and an empty list means the
-    teardown restores nothing -- which is the state the device was in.
+    Three readings and not one, because two different commands destroy
+    routes here and the first form of this read only the narrower one:
+
+      * `ip route replace default` deletes the main table's default
+        route silently -- the one `ip route show default` prints;
+      * `ip link set <bridge> down` deletes **every** route whose device
+        is the bridge, of either family. The ledger says so in its own
+        words and then read back the default ones, so a static route and
+        every global IPv6 address through the bridge were destroyed with
+        nothing able to put them back. A device managed over `br0` lost
+        its management route at the first rung-4 attempt -- including on
+        the *refusal* path, whose whole purpose is not to touch a host
+        the arithmetic never priced -- and again at every boot, because
+        the restore re-runs the sequence.
+
+    `proto kernel` entries are skipped: those are the connected routes
+    the kernel re-adds by itself when the address comes back.
+
+    Each entry is `(family_flag, spec)`, so the teardown can replay an
+    IPv6 route with `ip -6`. Never raises: a missing `ip` leaves the list
+    empty, and an empty list restores nothing -- which is the state the
+    device was in.
     """
-    try:
-        done = _run("ip route show default", check=False)
-    except Exception as exc:                        # pragma: no cover
-        logger.debug("the default route could not be read: %s", exc)
-        return []
-    return [line.strip() for line in (done.stdout or "").splitlines()
-            if line.strip()]
+    found = []
+    for flag, command in (("", "ip route show default"),
+                          ("", "ip route show dev %s" % bridge),
+                          ("-6", "ip -6 route show dev %s" % bridge)):
+        try:
+            done = _run(command, check=False)
+        except Exception as exc:                    # pragma: no cover
+            logger.debug("%s could not be read: %s", command, exc)
+            continue
+        for line in (done.stdout or "").splitlines():
+            spec = line.strip()
+            if not spec or "proto kernel" in spec:
+                continue
+            if (flag, spec) not in found:
+                found.append((flag, spec))
+    return found
 
 
 class NACBypass:
@@ -217,9 +260,14 @@ class NACBypass:
         self._address_taken = None
         self._route_taken = None
         self._lease_taken = False
-        # The default route `ip route replace` displaced, as `ip route
-        # show default` printed it, so that `stop()` can put it back.
+        # Every route this sequence destroys, as `ip` printed it, so
+        # that `stop()` can put each back with the right family. See
+        # `_displaced_routes`.
         self._route_displaced = []
+        # And what `net.ipv6.conf.<bridge>.keep_addr_on_down` was before
+        # the sequence raised it, so the teardown leaves the operator's
+        # own setting rather than the default.
+        self._keep_addr_was = None
         # And the address the bridge had before this sequence changed it,
         # read out of sysfs at the moment of the change. See `stop()`.
         self._mac_taken = None
@@ -467,7 +515,17 @@ class NACBypass:
         # one route it exists to put back: it caught an unrelated route
         # through another interface and left the device with no way off
         # the box on every path that does not install a replacement.
-        self._route_displaced = _default_routes()
+        self._route_displaced = _displaced_routes(self.bridge)
+        # **And the bridge's IPv6 addresses**, which `ip link set
+        # <bridge> down` drops: `keep_addr_on_down` defaults to 0, so a
+        # static IPv6 management address on the bridge was gone after one
+        # bounce with nothing able to put it back -- the same harm this
+        # page names for an `ip addr flush`. Set to 1 for the length of
+        # the sequence and put back to whatever it was by `stop()`.
+        self._keep_addr_was = _sysctl_value(
+            "net.ipv6.conf.%s.keep_addr_on_down" % self.bridge)
+        _run_quiet("sysctl -w net.ipv6.conf.%s.keep_addr_on_down=1"
+                   % self.bridge)
         _run_quiet(f"ip link set {self.bridge} down")
         _run_quiet(f"ip link set dev {self.bridge} address {self.victim_mac}")
         _run_quiet(f"ip link set {self.bridge} up")
@@ -653,7 +711,7 @@ class NACBypass:
         # in this project's own words, reached by the teardown. `add`
         # instead is not the answer either: it fails with "File exists"
         # and then nothing leaves under the identity this rung just took.
-        for route in _default_routes():
+        for route in _displaced_routes(self.bridge):
             if route not in self._route_displaced:
                 self._route_displaced.append(route)
 
@@ -828,9 +886,14 @@ class NACBypass:
         # it, because that bounce deletes them again: the first form of
         # this restored the right routes three commands too early and
         # measured as having done nothing.
-        for route in self._route_displaced:
-            _run_quiet("ip route replace %s" % route)
+        for flag, route in self._route_displaced:
+            _run_quiet("ip %sroute replace %s"
+                       % (flag + " " if flag else "", route))
         self._route_displaced = []
+        if self._keep_addr_was is not None:
+            _run_quiet("sysctl -w net.ipv6.conf.%s.keep_addr_on_down=%s"
+                       % (self.bridge, self._keep_addr_was))
+            self._keep_addr_was = None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
         self.enable_eapol_forwarding()

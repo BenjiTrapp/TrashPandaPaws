@@ -3683,9 +3683,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("and the beacon rolls this rung back when it stops",
                    "does not outlive the process",
                    "why stopping the beacon rolls the radio rung back")
-        self.claim("puts back the default route the take displaced",
-                   "deletes exactly what it added",
-                   "that the teardown restores the route it displaced")
+        self.claim("and it puts back what the bridge going down took",
+                   "every route whose device is the bridge",
+                   "that the teardown restores what the bounce destroyed")
+        self.claim("raises `keep_addr_on_down` for its own length",
+                   "drops its global ipv6 addresses",
+                   "why the bridge's IPv6 addresses survive")
         self.claim("`/etc/resolv.conf` is not on that list",
                    "-sf /bin/true",
                    "why the DHCP client's script never runs")

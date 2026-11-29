@@ -715,7 +715,10 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
         import json
 
         scout = self.scout()
-        for field in ("touched", "hours_dark"):
+        # **All three fields of this file**, not two: `opened` was read
+        # by `_window_turned` with a bare `isinstance`, and the sweep
+        # that proved the other two had left it out.
+        for field in ("touched", "hours_dark", "opened"):
             for value in (10 ** 400, -10 ** 400, float("nan"),
                           float("inf")):
                 with self.subTest(field=field, value=repr(value)):
@@ -730,6 +733,35 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
                         self.fail("`wanted()` raised %s: %s -- out of "
                                   "`run()`, which says nothing here does"
                                   % (type(exc).__name__, exc))
+
+    def test_a_window_stamped_nan_does_not_look_new_on_every_publish(self):
+        # `NaN == NaN` is False, so `_window_turned` read a new window
+        # every publish, called `_forget`, and published an empty
+        # document and an empty borrow file for the life of the window --
+        # the same outcome as a blind scout, by a third route.
+        import json
+
+        scout = self.scout()
+        self.stuck()
+        state = handoff.read_state(self.root)
+        state["opened"] = float("nan")
+        with open(handoff.state_path(self.root), "w") as handle:
+            json.dump(state, handle)
+        head = (b"CONNECT corp.example:443 HTTP/1.1\r\n"
+                b"Host: proxy.lan:3128\r\n"
+                b"Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=\r\n"
+                b"\r\n")
+
+        scout.observe(Ether(src="aa:bb:cc:dd:ee:ff",
+                            dst="11:22:33:44:55:66")
+                      / IP(src="10.0.0.9", dst="10.0.0.1")
+                      / TCP(sport=44444, dport=3128) / Raw(head))
+        first = scout.publish_once()
+        second = scout.publish_once()
+
+        self.assertEqual(first["tap"]["proxies"], ["10.0.0.1:3128"])
+        self.assertEqual(second["tap"]["proxies"], ["10.0.0.1:3128"],
+                         "the second publish threw the evidence away")
 
     def test_a_window_whose_touch_is_not_a_number_is_not_eternally_live(self):
         # The `NaN` half: `abs(now - touched) <= ceiling` is False for a

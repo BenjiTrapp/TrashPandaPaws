@@ -673,6 +673,88 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_every_route_through_the_bridge_is_kept_and_put_back(
+            self, mock_rq, mock_run):
+        # `ip link set <bridge> down` deletes **every** route whose
+        # device is the bridge, of either family -- not only the default
+        # one `ip route replace` takes. So a static route and every
+        # global IPv6 address through the bridge were destroyed by a
+        # rung-4 attempt, including on the refusal path, and again at
+        # every boot because the restore re-runs the sequence. A device
+        # managed over `br0` is what `configs/raccoon.yaml` describes.
+        answers = {
+            "ip route show default":
+                "default via 192.168.77.1 dev br0 metric 100\n",
+            "ip route show dev br0":
+                "10.88.0.0/16 via 192.168.77.254 dev br0\n"
+                "192.168.77.0/24 dev br0 proto kernel scope link "
+                "src 192.168.77.5\n",
+            "ip -6 route show dev br0":
+                "fd88::/32 via fd77::254 dev br0 metric 1024 pref medium\n",
+        }
+        mock_run.side_effect = lambda command, *a, **k: _completed(
+            stdout=answers.get(command, ""))
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.9"
+        nac.gateway_ip = "10.0.0.254"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+
+        # The connected route is **not** kept: the kernel re-adds it when
+        # the address comes back, and replaying it would be a second
+        # writer of something nothing deleted.
+        self.assertEqual(
+            nac._route_displaced,
+            [("", "default via 192.168.77.1 dev br0 metric 100"),
+             ("", "10.88.0.0/16 via 192.168.77.254 dev br0"),
+             ("-6", "fd88::/32 via fd77::254 dev br0 metric 1024 "
+                    "pref medium")])
+
+        nac.configure_network()
+        nac.stop()
+
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("ip route replace 10.88.0.0/16 via 192.168.77.254 "
+                      "dev br0", ran)
+        self.assertIn("ip -6 route replace fd88::/32 via fd77::254 dev br0 "
+                      "metric 1024 pref medium", ran,
+                      "an IPv6 route was replayed without `-6`, so it was "
+                      "not replayed: %r" % (ran,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_the_bridges_ipv6_addresses_survive_the_bounce(self, mock_rq,
+                                                           mock_run):
+        # `keep_addr_on_down` defaults to 0, so one `ip link set <bridge>
+        # down` drops every global IPv6 address on it -- measured on a
+        # real kernel. Raised for the length of the sequence and put back
+        # to **what it was**, not to the default: an operator who had
+        # already turned it on is not asking a teardown to turn it off.
+        mock_run.side_effect = lambda command, *a, **k: _completed(
+            stdout="2\n" if command.startswith("sysctl -n") else "")
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(type(nac), "_bridge_mac",
+                          lambda _self: "aa:bb:cc:dd:ee:ff"):
+            self.assertTrue(nac.apply_rewrite_rules())
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        raised = "sysctl -w net.ipv6.conf.br0.keep_addr_on_down=1"
+        self.assertIn(raised, ran)
+        self.assertLess(ran.index(raised), ran.index("ip link set br0 down"),
+                        "the addresses were already gone: %r" % (ran,))
+
+        nac.stop()
+        ran = [call[0][0] for call in mock_rq.call_args_list]
+        self.assertIn("sysctl -w net.ipv6.conf.br0.keep_addr_on_down=2", ran,
+                      "the teardown left its own setting behind: %r"
+                      % (ran,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
     def test_the_dhcp_arm_configures_what_the_lease_names(self, mock_rq,
                                                           mock_run):
         # With `-sf /bin/true` the client installs nothing -- that script
@@ -798,7 +880,10 @@ class TestTeardown(_TheBridgeAgrees):
 
         def ran_run(command, *_args, **_kwargs):
             # Keyed on the command, because `stop()` also runs
-            # `enable_eapol_forwarding` through `_run`.
+            # `enable_eapol_forwarding` through `_run`, and the read now
+            # asks three questions: the default route, every route
+            # through the bridge, and the same for IPv6. Only the first
+            # answers here, so the test says which route it is about.
             if command == "ip route show default":
                 return _completed(stdout=answers.pop(0) if answers else "")
             return _completed()
@@ -817,11 +902,11 @@ class TestTeardown(_TheBridgeAgrees):
         with patch.object(type(nac), "_bridge_mac",
                           lambda _self: "aa:bb:cc:dd:ee:ff"):
             self.assertTrue(nac.apply_rewrite_rules())
-        self.assertEqual(nac._route_displaced, [route],
+        self.assertEqual(nac._route_displaced, [("", route)],
                          "the route that was there was not read before the "
                          "bridge went down")
         nac.configure_network()
-        self.assertEqual(nac._route_displaced, [route, other],
+        self.assertEqual(nac._route_displaced, [("", route), ("", other)],
                          "the second read replaced the first instead of "
                          "adding to it")
         # Only the teardown's commands for the ordering below: the take

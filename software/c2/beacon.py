@@ -10917,6 +10917,27 @@ class Beacon:
         The release goes first, while the interface still has the
         address it is releasing.
         """
+        if not iface:
+            # **Refused here rather than at the caller**, which is the
+            # ruling this method already made about the prefix: rung 4
+            # called it as `_radio_rollback(iface or "", ...)` while
+            # `Beacon.stop()` guarded the identical call with `if
+            # iface:`, so with the radio gone from sysfs three commands
+            # went out with no device at all and the release returned
+            # early -- no `dhclient -r`, and an answer that said every
+            # step had been rolled back. The bind is still dropped,
+            # because that is this process's own and does not need a
+            # device.
+            self._way_out_bind("")
+            logger.warning(
+                "way out: the radio rung cannot be rolled back because "
+                "this host has no wireless interface any more (%s). The "
+                "source bind is dropped; an association, an address and a "
+                "DHCP client may be left on it", problem)
+            return ("[error] Not using this implant's own radio: %s. There "
+                    "is no wireless interface left to roll back, so the "
+                    "source bind was dropped and nothing else could be."
+                    % problem)
         self._radio_release(iface)
         # **The prefix out of the lease, not a parameter.** It was one,
         # defaulting to 24, and a caller added later forgot it -- so the
@@ -10942,13 +10963,23 @@ class Beacon:
         # address on an open network, from a device impersonating an IP
         # phone, with no rule and no route so nothing of this implant's
         # can even use it.
-        for candidate in [address] + self._radio_lease_address(address):
+        # **Every address the lease file has ever named**, each at its
+        # own prefix, and this attempt's whether or not it is in there
+        # yet. `ip addr replace B` does not remove `A` and `ip rule add
+        # from B` does not remove `from A`, so a repeat that landed
+        # elsewhere left the first address configured with its lease
+        # already released -- a duplicate address on an open network from
+        # a device impersonating an IP phone.
+        candidates = self._radio_lease_addresses()
+        if address and address not in [found for found, _ in candidates]:
+            candidates.append((address, prefix))
+        for candidate, bits in candidates:
             if candidate:
                 self._radio_run(["ip", "rule", "del", "from", candidate,
                                  "table", self._RADIO_TABLE],
                                 timeout=self._RADIO_TIMEOUT)
                 self._radio_run(["ip", "addr", "del",
-                                 "%s/%d" % (candidate, prefix),
+                                 "%s/%d" % (candidate, bits),
                                  "dev", iface], timeout=self._RADIO_TIMEOUT)
         self._radio_run(["iw", "dev", iface, "disconnect"],
                         timeout=self._RADIO_TIMEOUT)
@@ -11205,6 +11236,56 @@ class Beacon:
                 os.chmod(path, 0o600)
             except OSError:
                 pass
+
+    def _radio_lease_addresses(self) -> List[Tuple[str, int]]:
+        """Every `(address, prefix)` the lease file has ever named.
+
+        `dhclient` **appends**, so this file is the record of every
+        address this rung installed -- which is the question a rollback
+        has to answer and the one `_radio_lease` cannot: it returns the
+        newest block, and `ip addr replace B` does not remove `A`. So a
+        repeat of the rung that landed on a different address -- a
+        reassigning guest pool, or a second attempt naming a different
+        open SSID -- left the first address and its source rule on the
+        radio, with its lease already released to the server, under a
+        rollback whose sentence says every step was undone.
+
+        Newest last, de-duplicated, and bounded by nothing but the
+        attempts this rung has made -- which is what the file is.
+        """
+        if not self._way_out_state_dir:
+            return []
+        try:
+            with open(self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
+                      "r") as handle:
+                text = handle.read()
+        except OSError:
+            return []
+        found = []                  # type: List[Tuple[str, int]]
+        address = ""
+        prefix = 24
+        for line in text.splitlines():
+            line = line.strip().rstrip(";")
+            if line.startswith("lease ") or line == "lease":
+                address, prefix = "", 24
+            elif line.startswith("fixed-address "):
+                address = line.split(None, 1)[1].strip()
+            elif line.startswith("option subnet-mask "):
+                mask = line.split(None, 2)[2].strip()
+                try:
+                    bits = sum(bin(int(part)).count("1")
+                               for part in mask.split("."))
+                except ValueError:
+                    continue
+                if 0 < bits <= 32:
+                    prefix = bits
+            elif line == "}":
+                if _is_ipv4(address) and (address, prefix) not in found:
+                    found.append((address, prefix))
+                address, prefix = "", 24
+        if _is_ipv4(address) and (address, prefix) not in found:
+            found.append((address, prefix))
+        return found
 
     def _radio_lease_address(self, already) -> List[str]:
         """The address a previous attempt's lease named, if it is still there.

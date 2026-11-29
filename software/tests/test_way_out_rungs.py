@@ -426,7 +426,13 @@ class RadioCase(RungCase):
                 return 1, "it refused"
             if argv[0] == "dhclient":
                 for index, token in enumerate(argv):
-                    if token == "-lf":
+                    # The **acquire** writes the lease, and only it: the
+                    # release has no lease to record when the file is
+                    # gone, and a fake that wrote one on every call made
+                    # the file reappear under the rollback -- which hid
+                    # whether the rollback uses the address it was given
+                    # or only the file.
+                    if token == "-lf" and "-1" in argv:
                         Path(argv[index + 1]).write_text(
                             self.LEASE if lease is None else lease)
                         os.chmod(argv[index + 1], 0o644)
@@ -726,6 +732,42 @@ class TestTheRadioVerb(RadioCase):
                     "%s is %s" % (path,
                                   oct(os.stat(path).st_mode & 0o777)))
 
+    def test_a_repeat_on_a_different_address_takes_both_off(self):
+        # `ip addr replace B` does not remove `A`, and `ip rule add from
+        # B` does not remove `from A` -- so a repeat that landed on a
+        # different address left the first one configured, with its
+        # lease already released to the server: a duplicate address on an
+        # open network from a device impersonating an IP phone, under a
+        # rollback whose sentence says everything the rung could have
+        # installed was undone. `dhclient` appends, so the lease file is
+        # the record of every address this rung installed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        first = ("lease {\n  fixed-address 192.168.9.42;\n"
+                 "  option subnet-mask 255.255.255.0;\n"
+                 "  option routers 192.168.9.1;\n}\n")
+        second = first + ("lease {\n  fixed-address 192.168.9.99;\n"
+                          "  option subnet-mask 255.255.252.0;\n"
+                          "  option routers 192.168.9.1;\n}\n")
+
+        ran = self.radio(beacon, lease=first)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        ran = self.radio(beacon, lease=second)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        for address, prefix in (("192.168.9.42", 24), ("192.168.9.99", 22)):
+            with self.subTest(address=address):
+                self.assertIn("ip addr del %s/%d dev wlan0"
+                              % (address, prefix), joined,
+                              "%s was left on the radio: %r"
+                              % (address, joined))
+                self.assertIn("ip rule del from %s table 100" % address,
+                              joined)
+
     def test_a_repeat_attempt_takes_the_first_ones_address_off(self):
         # The DHCP arm, which is the ordinary case of a second attempt: a
         # guest network that stops answering. The rollback was called
@@ -753,6 +795,53 @@ class TestTheRadioVerb(RadioCase):
                       "the first attempt's address was left on the radio: "
                       "%r" % (joined,))
         self.assertIn("ip rule del from 192.168.9.42 table 100", joined)
+
+    def test_a_rollback_without_the_lease_still_removes_what_it_was_given(
+            self):
+        # The lease file is the record of every address this rung
+        # installed, and it is a file: an operator can delete it, and the
+        # page tells them to delete its neighbour. So the address the
+        # caller passes is removed whether or not the file still names it
+        # -- `Beacon.stop()` passes `_way_out_source`, which outlives the
+        # file.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        os.unlink(os.path.join(beacon._way_out_state_dir,
+                               "way_out_radio.lease"))
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip addr del 192.168.9.42/24 dev wlan0", joined,
+                      "the address the rung was holding was left on the "
+                      "radio once its lease file was gone: %r" % (joined,))
+
+    def test_a_rollback_with_no_radio_left_drops_the_bind_and_says_so(self):
+        # Rung 4 called this as `_radio_rollback(iface or "", ...)` while
+        # `Beacon.stop()` guarded the identical call -- so with the radio
+        # gone from sysfs between the association and rung 4, three
+        # commands went out with no device at all, the release returned
+        # early (no `dhclient -r`), and the answer still said every step
+        # had been rolled back. Refused in the method, which is the
+        # ruling it already made about the prefix: then no caller can get
+        # it wrong.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        del ran[:]
+
+        answer = beacon._radio_rollback("", "192.168.9.42", "the radio went")
+
+        self.assertEqual([" ".join(argv) for argv in ran], [],
+                         "commands went out with no device")
+        self.assertIn("no wireless interface left", answer)
+        self.assertEqual(beacon._way_out_source, "",
+                         "the source bind outlived the rung, so every "
+                         "socket still leaves by an address that is gone")
 
     def test_every_rollback_deletes_the_lease_at_its_own_prefix(self):
         # The prefix was a parameter of `_radio_rollback` with a default
