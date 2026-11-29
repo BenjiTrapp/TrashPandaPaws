@@ -1351,6 +1351,47 @@ class TestOpeningTheChannel(_RouteCase):
             self.assertEqual(tracebacks, [], repr(body))
             self.assertEqual(self.sm.task_queues, {}, repr(body))
 
+    def test_a_designation_file_of_null_or_broken_json_names_nothing(self):
+        # Two shapes `NOT_AN_OBJECT` cannot carry, both named by a ledger
+        # as "correct by reading" and tested by nothing: `null`, which
+        # parses to None and would meet `.get` on the old reader, and
+        # bytes that are not JSON at all, which only the `ValueError` half
+        # of `except (OSError, ValueError)` catches. A hand-editable file
+        # is exactly where both arrive.
+        for content in ("null", "{", "", "{\"agent\": }", "\x00\x01"):
+            (self.data_dir / "opshell-target.json").write_text(content)
+            with logged_tracebacks() as tracebacks:
+                opened = self.post(self.url("/api/opshell/open"), {})
+                state = self.get("/api/opshell/state")
+            self.assertEqual(opened.status_code, 400, repr(content))
+            self.assertEqual(opened.get_json()["error"],
+                             "choose a device first", repr(content))
+            self.assertEqual(state.status_code, 200, repr(content))
+            self.assertIsNone(state.get_json()["target"], repr(content))
+            self.assertEqual(tracebacks, [], repr(content))
+            self.assertEqual(self.sm.task_queues, {}, repr(content))
+
+    def test_a_dead_designation_is_kept_and_not_cleared_by_the_refusal(self):
+        # The other half of the dead-designation row, and the half a
+        # ledger recorded as pinned by no test: the `404` names the dead
+        # designation *and leaves it on disk*, so the device coming back
+        # finds the view still pointed at it. Clearing it on refusal would
+        # be an equally plausible reading of the code, which is why this
+        # is written down.
+        path = self.data_dir / "opshell-target.json"
+        path.write_text(json.dumps({"agent": "no-such-raccoon"}))
+        before = path.read_text()
+        answer = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(answer.status_code, 404)
+        self.assertTrue(path.exists(),
+                        "the refusal deleted the designation")
+        self.assertEqual(path.read_text(), before,
+                         "the refusal rewrote the designation")
+        # And the refusal is repeatable, which is what "kept" is for.
+        again = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(again.status_code, 404)
+        self.assertEqual(again.get_json()["refused"], "no-such-raccoon")
+
     def test_a_designation_file_that_is_not_an_object_names_nothing(self):
         # The file is hand-editable, and `(json.load(f) or {}).get` met a
         # `[1]` with `.get`: the reader raised instead of answering None.
