@@ -498,24 +498,6 @@ class _ProbeServer:
                                 content_type="application/json")
 
 
-def _the_beacon_cannot_pin_a_certificate():
-    """What is left of that finding once `verify_ssl` is read.
-
-    The switch works now: `test_beacon_tls.py` drives both halves through
-    the real opener and the real `ProxyDiscovery`. What a fix could not
-    reach without a decision is pinning -- an operator whose team server
-    carries a self-signed certificate, which `--ssl` with no arguments
-    produces here, still has only "any CA-signed certificate" or "none".
-    Open while nothing loads a CA file or compares a fingerprint, and
-    while the shipped default is off.
-    """
-    text = _read("software", "c2", "beacon.py")
-    pins = any(name in text for name in
-               ("load_verify_locations", "pinned_sha256", "ca_bundle"))
-    shipped = _config()["c2"]["fallback"]["https"]["verify_ssl"]
-    return not pins and shipped is False
-
-
 def _the_replay_cache_is_bounded_by_count():
     """What is left of that finding once both consequences are closed.
 
@@ -731,7 +713,6 @@ def _a_beacons_implant_id_is_one_per_host():
 
 _OPEN_FINDINGS = {
     "Would stop a deployment": [
-        ("it cannot pin", _the_beacon_cannot_pin_a_certificate),
         ("bounded by a count, not by a clock",
          _the_replay_cache_is_bounded_by_count),
     ],

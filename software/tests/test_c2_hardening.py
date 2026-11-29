@@ -1392,11 +1392,17 @@ class TestKeyMustBeSupplied(unittest.TestCase):
         # `gs-netcat` binary the carrier leg is about to exec and compares
         # it with the digest in the config block -- a deliberate copy of
         # `gsocket/carrier.binary_problem`, which this file may not import
-        # because it is served to a target as source text. None of the
-        # four has ever seen the callback URL.
+        # because it is served to a target as source text. `_check_pin`
+        # digests the certificate the **peer presented**, in DER, and
+        # compares it with `c2.fallback.https.pin_sha256` -- the one
+        # certificate this beacon will accept. It reads that off the
+        # socket after the handshake and derives nothing; the URL is not
+        # an input to it, and a pin is a value the operator wrote down
+        # rather than something computed here. None of the five has ever
+        # seen the callback URL.
         self.assertEqual(self._sha256_callers(beacon_mod.__file__),
                          {"_generate_id", "mix_hash", "_rescue_fingerprint",
-                          "_gsocket_binary_problem"})
+                          "_gsocket_binary_problem", "_check_pin"})
 
     # ── Beacon ──
 

@@ -202,13 +202,24 @@ class TestWhatIsStillOpenIsStatedNarrowly(unittest.TestCase):
                       "the shipped default changed, which is a trust "
                       "decision and not this change's to make")
 
-    def test_there_is_still_no_pinning(self):
-        # What the Known-limits entry is cut down to. A fingerprint or a CA
-        # bundle would close it; neither exists, and an operator with a
-        # self-signed certificate can still only choose "any" or "none".
+    def test_a_pin_is_the_third_choice_and_it_exists(self):
+        # This test used to assert that there was no pinning, which was
+        # the Known-limits entry this file was written against. The pin
+        # landed afterwards (`test_beacon_pin.py`), so asserting its
+        # absence would be a test keeping a fixed thing open.
         source = (REPO_ROOT / "software" / "c2" / "beacon.py").read_text()
-        for absent in ("load_verify_locations", "get_server_certificate",
-                       "pinned_sha256", "ca_bundle"):
+        self.assertIn("def read_pin_sha256", source)
+        self.assertIn("pin_sha256", source)
+
+    def test_no_certificate_authority_is_configurable(self):
+        # What a pin does *not* give: an operator cannot hand the beacon
+        # its own CA and have a chain verified against it. That is a
+        # different mechanism with a different trust statement, and
+        # nothing here offers it -- if one ever does, this test is where
+        # the decision shows up.
+        source = (REPO_ROOT / "software" / "c2" / "beacon.py").read_text()
+        for absent in ("load_verify_locations", "cafile", "ca_bundle",
+                       "capath"):
             self.assertNotIn(absent, source)
 
     def test_the_listeners_guide_no_longer_calls_the_key_dead(self):

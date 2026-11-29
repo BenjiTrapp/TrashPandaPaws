@@ -3257,19 +3257,40 @@ class _HttpSession:
         # class has five call sites and `_bound_session` is the one owner
         # of what a session carries; adding it there reaches all of them.
         self.verify: bool = False
+        # The SHA-256 of the one certificate this session will accept, or
+        # "" for "any". It is the third choice `verify` alone did not
+        # offer: a team server started with a plain `--ssl` carries a
+        # self-signed certificate, which no CA signed, so chain
+        # verification refuses exactly the deployment that needs it most.
+        # The fingerprint is then the whole trust statement -- no CA, no
+        # hostname, no expiry -- which is what pinning means.
+        self.pin_sha256: str = ""
         self._cookie_jar = urllib.request.HTTPCookieProcessor()
 
     def _build_opener(self):
         handlers = [self._cookie_jar]
         ssl_ctx = ssl.create_default_context()
-        if not self.verify:
+        if not self.verify or self.pin_sha256:
             # Both halves, because either alone is a hole: CERT_REQUIRED
             # with `check_hostname` off accepts a certificate that is valid
             # for somebody else's name. `create_default_context` has both
             # on, so verification needs no positive branch -- only this
             # one, and it says what it gives up.
+            #
+            # **A pin supersedes the chain**, which is the ruling in this
+            # line. Naming one certificate is the stronger statement: a
+            # chain says "somebody a CA trusts vouched for this name", a
+            # pin says "this certificate". Requiring both would make the
+            # two settings cancel, because the deployment a pin is for --
+            # a team server started with a plain `--ssl` -- carries a
+            # self-signed certificate that no chain can accept. So with a
+            # pin set, the chain is not asked and the fingerprint decides.
             ssl_ctx.check_hostname = False
             ssl_ctx.verify_mode = ssl.CERT_NONE
+            if self.verify and self.pin_sha256:
+                logger.debug("https: pin_sha256 is set, so the certificate "
+                             "chain is not checked -- the pin is the "
+                             "stronger statement")
         keylog = os.environ.get("SSLKEYLOGFILE")
         if keylog and hasattr(ssl_ctx, "keylog_filename"):
             ssl_ctx.keylog_filename = keylog
@@ -3278,10 +3299,11 @@ class _HttpSession:
             # `http.client`, so the two below are subclasses that do. See
             # `source_address` above for why this exists at all.
             handlers.append(_SourceBoundHttpsHandler(ssl_ctx,
-                                                     self.source_address))
+                                                     self.source_address,
+                                                     self.pin_sha256))
             handlers.append(_SourceBoundHttpHandler(self.source_address))
         else:
-            handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
+            handlers.append(_PinnedHttpsHandler(ssl_ctx, self.pin_sha256))
 
         if self.proxies:
             handlers.append(urllib.request.ProxyHandler(self.proxies))
@@ -3364,18 +3386,114 @@ class _SourceBoundHttpHandler(urllib.request.HTTPHandler):
         return self.do_open(connection, req)
 
 
-class _SourceBoundHttpsHandler(urllib.request.HTTPSHandler):
-    """The same for HTTPS, carrying the session's SSL context with it."""
+def read_pin_sha256(raw) -> str:
+    """`c2.fallback.https.pin_sha256`, normalised, or "" for absent.
 
-    def __init__(self, context, source_address):
+    An operator pastes this out of `openssl x509 -fingerprint -sha256`,
+    which prints upper case separated by colons, or out of `sha256sum`,
+    which prints lower case with a newline. All three are the same pin, so
+    all three are accepted.
+
+    Anything that is not a SHA-256 is **refused**, not ignored: a typo in
+    a pin that is silently dropped leaves an operator believing a channel
+    is pinned when it is not, which is worse than no pin at all.
+    """
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ValueError(
+            "c2.fallback.https.pin_sha256 is %r, which is not a string. It "
+            "is the SHA-256 of the team server's certificate in DER form, "
+            "64 hex characters" % (raw,))
+    text = raw.strip().replace(":", "").replace(" ", "").lower()
+    if not text:
+        return ""
+    if len(text) != 64 or any(c not in "0123456789abcdef" for c in text):
+        raise ValueError(
+            "c2.fallback.https.pin_sha256 is %r, which is not a SHA-256: it "
+            "has to be 64 hex characters, the digest of the team server's "
+            "certificate in DER form. Get it with: openssl x509 -in "
+            "cert.pem -outform DER | sha256sum" % (raw,))
+    return text
+
+
+class _PinnedCertificate(ssl.SSLError):
+    """The peer presented a certificate that is not the pinned one."""
+
+
+def _check_pin(sock, pin: str) -> None:
+    """Hold a connected TLS socket to `pin`, or close it and raise.
+
+    Read off the socket after the handshake, so what is judged is the
+    certificate the peer actually presented and not anything the server
+    says about itself. `binary_form=True` because the pin is over DER --
+    the form every tool that prints a certificate fingerprint uses, and
+    the only one that is unambiguous.
+    """
+    der = sock.getpeercert(binary_form=True)
+    if not der:
+        sock.close()
+        raise _PinnedCertificate(
+            "the peer presented no certificate, and a pin is configured")
+    seen = hashlib.sha256(der).hexdigest()
+    if not hmac.compare_digest(seen, pin):
+        sock.close()
+        raise _PinnedCertificate(
+            "certificate pin mismatch: the peer presented %s and "
+            "c2.fallback.https.pin_sha256 names %s" % (seen, pin))
+
+
+class _PinnedHttpsConnection(http_client.HTTPSConnection):
+    """An HTTPS connection that will not carry a request to a wrong peer.
+
+    The pin is judged in `connect`, before `http.client` writes a byte of
+    the request: a mismatch must not leak the envelope to whoever
+    answered, and the envelope is the request body.
+    """
+
+    pin_sha256 = ""
+
+    def connect(self):
+        http_client.HTTPSConnection.connect(self)
+        if self.pin_sha256:
+            _check_pin(self.sock, self.pin_sha256)
+
+
+class _PinnedHttpsHandler(urllib.request.HTTPSHandler):
+    """`_PinnedHttpsConnection`, optionally bound to a source address.
+
+    One handler rather than two, because the pin and the source bind are
+    independent and the combination is reachable: the way out's radio rung
+    binds a source, and a pinned beacon that takes that rung must still
+    pin.
+    """
+
+    def __init__(self, context, pin, source_address=None):
         urllib.request.HTTPSHandler.__init__(self, context=context)
+        self._pin = pin
         self._source_address = source_address
 
     def https_open(self, req):
+        pin, source = self._pin, self._source_address
+
         def connection(*args, **kwargs):
-            kwargs["source_address"] = self._source_address
-            return http_client.HTTPSConnection(*args, **kwargs)
+            if source is not None:
+                kwargs["source_address"] = source
+            conn = _PinnedHttpsConnection(*args, **kwargs)
+            conn.pin_sha256 = pin
+            return conn
         return self.do_open(connection, req, context=self._context)
+
+
+class _SourceBoundHttpsHandler(_PinnedHttpsHandler):
+    """The same for HTTPS, carrying the session's SSL context with it.
+
+    Kept as a name because the way out's tests and comments refer to it;
+    it is `_PinnedHttpsHandler` with no pin.
+    """
+
+    def __init__(self, context, source_address, pin=""):
+        _PinnedHttpsHandler.__init__(self, context, pin, source_address)
 
 
 class _HttpResponse:
@@ -6764,6 +6882,10 @@ class Beacon:
         # the shipped default rather than stopping an implant that is
         # already deployed.
         self.verify_ssl = https_cfg.get("verify_ssl", False) is True
+        # Refused rather than ignored when it is not a SHA-256; see
+        # `read_pin_sha256`. A beacon with a typo'd pin would otherwise run
+        # unpinned while the file says it is pinned.
+        self.pin_sha256 = read_pin_sha256(https_cfg.get("pin_sha256"))
 
         self.dns_enabled = dns_cfg.get("enabled", False)
         self.dns_domain = dns_cfg.get("domain", "")
@@ -11571,6 +11693,7 @@ class Beacon:
         """
         session = _HttpSession()
         session.verify = self.verify_ssl
+        session.pin_sha256 = self.pin_sha256
         if self._way_out_source:
             session.source_address = (self._way_out_source, 0)
         return session

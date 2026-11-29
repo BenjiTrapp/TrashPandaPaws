@@ -117,6 +117,30 @@ c2:
       # is read as false here rather than as true, which is the direction
       # that cannot surprise anyone.
       verify_ssl: false
+      # The third choice, and the one a self-signed team server can use.
+      # Set it to the SHA-256 of the server's certificate in DER form and
+      # this beacon accepts that certificate and nothing else -- no CA, no
+      # hostname, no expiry; the fingerprint is the whole trust statement.
+      # That is what verify_ssl above cannot do for a `--ssl` server, whose
+      # certificate no CA signed.
+      #
+      #   openssl x509 -in cert.pem -outform DER | sha256sum
+      #
+      # Upper case, colons and a trailing newline are all accepted, so a
+      # fingerprint pasted out of `openssl x509 -fingerprint -sha256` works
+      # as it is. Anything that is not a SHA-256 is REFUSED at startup
+      # rather than ignored: a typo that was dropped would leave this
+      # implant unpinned while this file says it is pinned.
+      #
+      # With BOTH this and verify_ssl set, the pin decides and the chain is
+      # not asked: naming one certificate is the stronger statement, and
+      # requiring both would make the two settings cancel for exactly the
+      # self-signed server a pin is for. The beacon says so in its debug
+      # log rather than leaving it to be discovered.
+      #
+      # Empty, as it ships. Which fingerprint to pin is the operator's, and
+      # it travels the way the encryption key and the gsocket secret do.
+      pin_sha256: ""
     dns:
       # Tasking only. Nothing registers over DNS and no result ever comes
       # back over it, so a task delivered this way is fire-and-forget: it
