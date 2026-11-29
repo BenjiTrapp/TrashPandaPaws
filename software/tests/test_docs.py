@@ -3662,6 +3662,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")
+        self.claim("one direction is answered", "libpcap for `inbound`",
+                   "how this implant's own traffic is kept out of the "
+                   "host's evidence")
         self.claim("the `permanent` entries are not devices",
                    "a port's own address is in that table",
                    "why a port's own entries are not read as the host's")

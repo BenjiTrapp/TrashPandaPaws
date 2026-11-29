@@ -824,22 +824,27 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertEqual(nac._route_displaced, [route, other],
                          "the second read replaced the first instead of "
                          "adding to it")
+        # Only the teardown's commands for the ordering below: the take
+        # ran `ip link set br0 up` of its own, so an `index()` over the
+        # whole list found *that* one and the ordering assertion was
+        # vacuous -- a review mutated the restore back to before the
+        # bounce and this test stayed green.
+        before_stop = len(mock_rq.call_args_list)
         nac.stop()
 
+        teardown = [call[0][0] for call in
+                    mock_rq.call_args_list[before_stop:]]
+        self.assertLess(teardown.index("ip link set br0 up"),
+                        teardown.index("ip route replace " + route),
+                        "the route was restored before the teardown's own "
+                        "bridge bounce, which deletes every route through "
+                        "the bridge: %r" % (teardown,))
         ran = [call[0][0] for call in mock_rq.call_args_list]
         self.assertIn("ip route del default via 10.0.0.254 dev br0", ran)
         self.assertIn("ip route replace " + other, ran)
         self.assertIn("ip route replace " + route, ran,
                       "the displaced default route was not put back: %r"
                       % (ran,))
-        # After the teardown's own bridge bounce, which deletes every
-        # route through the bridge again -- the first form of this
-        # restored the right route three commands too early and measured
-        # as having done nothing.
-        self.assertLess(ran.index("ip link set br0 up"),
-                        ran.index("ip route replace " + route),
-                        "the route was restored before the bounce that "
-                        "deletes it: %r" % (ran,))
         self.assertLess(ran.index("ip route del default via 10.0.0.254 "
                                   "dev br0"),
                         ran.index("ip route replace " + route),

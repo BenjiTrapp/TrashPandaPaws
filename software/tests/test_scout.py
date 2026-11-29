@@ -702,6 +702,44 @@ de:ad:be:ef:00:02 dev eth1 master br0
 ff:ff:ff:ff:ff:ff dev eth1 self permanent
 """
 
+    def test_the_capture_refuses_this_implants_own_frames(self):
+        # The capture and not the address check, because after rung 4 the
+        # two cannot be told apart by address: the bridge wears the
+        # host's MAC, so the implant's own frames carry it too. Round
+        # 20's fix made `_taken_identity` fire for the first time, which
+        # turned the scout from blind into a *leak* -- measured against a
+        # real bridge: its own proxy password into `way_out_borrow.json`
+        # and the team server's SNI into `way_out_scout.json`, on a
+        # device built to be recovered.
+        #
+        # `inbound` is the kernel's own `PACKET_OUTGOING`, which libpcap
+        # can filter on. Asserted as the filter the capture asks for,
+        # because the thing itself needs a bridge and two namespaces;
+        # the suite has no kernel to ask.
+        from software.scout import evidence as evidence_mod
+
+        scout = self.scout()
+        asked = {}
+
+        def sniff(**kwargs):
+            asked.update(kwargs)
+
+        import sys
+        module = type(sys)("scapy.all")
+        module.sniff = sniff
+        with mock.patch.dict(sys.modules, {"scapy.all": module}):
+            scout.capture_slice(seconds=0)
+
+        self.assertTrue(asked, "the capture never ran")
+        self.assertTrue(
+            asked["filter"].startswith("inbound and ("),
+            "the capture keeps this implant's own frames: %r"
+            % (asked["filter"],))
+        self.assertIn(evidence_mod.BPF_FILTER, asked["filter"],
+                      "the five protocols the evidence table needs are no "
+                      "longer captured")
+        self.assertEqual(asked["iface"], scout.bridge)
+
     def test_a_ports_own_permanent_entry_is_not_a_device_on_it(self):
         # Measured against a real bridge: `bridge fdb show br br0 dev
         # <port>` lists the port's **own** unicast address as

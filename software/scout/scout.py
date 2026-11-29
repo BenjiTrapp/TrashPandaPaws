@@ -554,7 +554,14 @@ class Scout(object):
         one, so it could never fire.
 
         Nothing else writes the bridge's address: `network.bridge_mac`
-        has no reader anywhere in the tree.
+        has no reader anywhere in the tree. One state can say "taken"
+        falsely all the same -- `stop()` restores the address explicitly,
+        which sets `addr_assign_type` and stops the kernel tracking the
+        ports for the rest of the boot, so a port's address changing
+        afterwards leaves the bridge wearing neither port's. What that
+        costs is bounded by the capture: with `inbound` filtering, a
+        wrongly-added address is one nothing can arrive from, and no
+        learned address is ever removed.
         """
         mine = self._iface_mac(self.bridge)
         if not mine:
@@ -598,9 +605,13 @@ class Scout(object):
         the lowest of its two ports' addresses, so one that matches
         neither is one somebody wrote.
 
-        The residual limit, which no L2 reading can close and the page
-        states: once the ebtables SNAT is in, this implant's own egress
-        frames really do leave as the host's MAC.
+        Once rung 4 is active this implant's own frames carry the host's
+        address too, so this value cannot separate them and an earlier
+        version of this docstring called that an unclosable limit. It is
+        closed, one layer down: `capture_slice` filters on `inbound`, so
+        a locally-originated frame never reaches `Evidence` at all. This
+        is the second line, for a platform whose libpcap ignores the
+        keyword.
 
         Read from sysfs, and None when it cannot be: a scout that refused
         to collect because it could not find its own MAC would be worse
@@ -663,10 +674,27 @@ class Scout(object):
 
         Its own narrow capture with `BPF_FILTER`, not the sniffer's pcaps
         and not a callback into `BridgeTap`: see the module docstring.
+
+        **`inbound and ...`, which is what keeps this implant's own
+        traffic out of the host's evidence.** `conf.L2listen` keeps
+        locally-originated frames, and after rung 4 the bridge wears the
+        host's address -- so the implant's own frames and the host's
+        carry the *same* source MAC and no reading of an address can
+        separate them. Two comments in this package said that limit
+        could not be closed; it closes here, because libpcap can filter
+        on the kernel's own `PACKET_OUTGOING`. Without it, taking the
+        identity turned the scout from blind into a leak: measured, its
+        own proxy password into `way_out_borrow.json` and the team
+        server's SNI into `way_out_scout.json`, on a device built to be
+        recovered.
+
+        `Evidence.own_mac` stays as the second line, for a platform or a
+        libpcap that ignores the keyword.
         """
         from scapy.all import sniff
         try:
-            sniff(iface=self.bridge, filter=BPF_FILTER, store=False,
+            sniff(iface=self.bridge, filter="inbound and (%s)" % BPF_FILTER,
+                  store=False,
                   prn=self.observe, timeout=seconds,
                   stop_filter=lambda _packet: not self._running)
         except Exception as exc:

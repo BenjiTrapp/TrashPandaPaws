@@ -11860,7 +11860,13 @@ class Beacon:
         """
         try:
             value = float(proposed)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # `OverflowError` because a JSON integer has no bound and
+            # `float(10**400)` raises it -- neither of the other two --
+            # on a path outside the `try` that `_egress_act` wraps
+            # `_exec_egress` in, which is the beacon's own loop. The same
+            # species as the argument that raised there two rounds ago,
+            # through the sibling field of the same document.
             return prior
         if value != value:          # NaN, without importing math
             return prior

@@ -94,11 +94,17 @@ it is larger than an earlier version of this page admitted. Asking the
 bridge narrows **which MAC counts** — a stranger's address is refused
 however many frames it sends, so the implant can no longer be made to
 anchor on the first thing that speaks. It does **not** narrow **who may
-send that MAC**: the scout is handed frames captured on the bridge,
-nothing in that pipeline knows which interface a frame arrived on, so
-anybody who copies the host's source address off the wire still passes,
-from either side of the tap. Answering that would need a direction-aware
-capture on the downstream interface, which this does not do. And a portal
+send that MAC**: the scout is handed frames captured on the bridge, and
+nothing in a frame says which interface it arrived on, so anybody who
+copies the host's source address off the wire still passes, from either
+side of the tap. Answering that would need a capture on the downstream
+interface, which this does not do. **One direction is answered**, and it
+has to be: the capture asks libpcap for `inbound` frames only, so this
+implant's own traffic on the bridge is not collected — which matters
+because once rung 4 is active the bridge wears the host's address and
+nothing about a frame's *address* can tell the two apart. Without it,
+taking the identity made the implant's own proxy password and the team
+server's own name the host's evidence. And a portal
 **named rather than addressed** cannot be checked by an implant that
 cannot resolve names, so a forger who names their canary `portal.example`
 and plants all three frames on one flow gets one replayed POST — and sets

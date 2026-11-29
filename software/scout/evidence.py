@@ -458,9 +458,14 @@ class Evidence(object):
         the comment on `host_macs` for the limit, which is stated in
         `docs/WAY_OUT.md` too.
 
-        The implant's own frames are never the host's, whichever way the
-        question is answered: the scout sniffs `br0`, which carries the
-        beacon's own traffic.
+        **The implant's own frames are kept out by the capture, not by
+        this.** `Scout.capture_slice` filters on `inbound`, because after
+        rung 4 the bridge wears the host's address and this implant's own
+        frames carry it too -- so no reading of a source address can tell
+        them apart, and an earlier version of this comment claimed the
+        opposite of what a real bridge does. The `own_mac` check below is
+        the second line, for a platform whose libpcap ignores the
+        keyword.
 
         **Asked of requests only.** A response comes from the other side
         of the conversation by definition, and it can only settle

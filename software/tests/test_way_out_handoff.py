@@ -640,6 +640,36 @@ class TestWhoDecides(WayOutCase):
             "nothing said the estimate was dropped: %r"
             % (self.logged.warnings,))
 
+    def test_an_estimate_no_float_can_hold_is_dropped(self):
+        # A JSON integer has no bound, and `float(10**400)` raises
+        # `OverflowError` -- which `_way_out_clamp` did not catch, on the
+        # path outside the `try` that `_egress_act` wraps `_exec_egress`
+        # in. `_beacon_loop` is a bare thread target, so the implant went
+        # dark with `_running` still true and every component reporting
+        # healthy: the same species as the argument that raised there two
+        # rounds ago, through the sibling field of the same document.
+        beacon = self.beacon(
+            way_out={"enabled": True, "state_dir": self.root,
+                     "model": {"enabled": True, "name": "qwen2.5:0.5b"}},
+            policy=self.POLICY)
+        beacon._stuck_cycles = 24 * 12
+        beacon._exec_egress = lambda task: "recorded"
+        for enormous in (10 ** 400, -10 ** 400):
+            with self.subTest(p_success=enormous):
+                self.publish(evidence=beacon._egress_state(),
+                             recommendation={"verb": "radio",
+                                             "chose": "model",
+                                             "p_success": enormous})
+                self.assertEqual(
+                    beacon._way_out_clamp(0.4, enormous), 0.4,
+                    "the estimate was not discarded in favour of the prior")
+                try:
+                    beacon._egress_act()
+                except Exception as exc:
+                    self.fail("`_egress_act` raised %s: %s -- the beacon "
+                              "thread would have ended here"
+                              % (type(exc).__name__, exc))
+
     def test_an_estimate_is_honoured_when_the_model_is_on(self):
         beacon = self.beacon(
             way_out={"enabled": True, "state_dir": self.root,
