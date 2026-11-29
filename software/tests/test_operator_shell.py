@@ -4430,9 +4430,17 @@ class TestTheViewSuiteIsNotSilentlyEmpty(unittest.TestCase):
         # four for the shell's own buttons and picker and the file
         # browser's button fenced off. The floor had already slid to 117
         # against 124 before that, five tests landing without it being
-        # raised, which is the slack this floor exists to refuse --
+        # raised, which is the slack this floor exists to refuse -- and it
+        # slid again: a ledger recorded 137 against 138, "one test of
+        # slack, where its own comment argues against slack", and by the
+        # time that was read the class held **155** against a floor of
+        # 138. Seventeen. A floor seventeen under the real count would
+        # have let this class lose sixteen tests in silence, which is the
+        # exact failure it was written after. Measured and raised to 153,
+        # two under 155, the distance every earlier step in this comment
+        # kept --
         self.assertGreaterEqual(
-            len(names), 138,
+            len(names), 153,
             "only %d behavioural view tests remain; a named safety test was "
             "once deleted while the total went up" % len(names))
         # -- and the properties that each cost this branch a Critical are

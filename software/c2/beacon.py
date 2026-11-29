@@ -7997,6 +7997,14 @@ class Beacon:
         name = self._rescue_name()
         if name is None:
             return None
+        # Set **before** the query, not after it, so a lost UDP packet
+        # costs this episode's rescue rather than producing a retry. That
+        # is the point: a retry is a rate, and a rate is what a resolver's
+        # logs notice. The cost is real and bounded -- one dropped packet
+        # means no rescue until an upstream leg recovers and clears the
+        # latch -- and it is the trade this channel is built on. The
+        # review that found this asked for the reason to sit here rather
+        # than only in a ledger, which is why it does.
         self._rescue_sent = True
         try:
             results = _dns_query(name, "TXT", self.dns_resolver, timeout=10,
