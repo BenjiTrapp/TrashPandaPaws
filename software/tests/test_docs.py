@@ -2957,6 +2957,37 @@ class TestTheReadmeCountsTheTiedLimits(unittest.TestCase):
     limit is sent to the sentence by this test failing.
     """
 
+    def test_the_readme_says_no_licence_is_granted_while_none_is(self):
+        """While there is no LICENSE file, the README has to say so.
+
+        The *Known limits* entry records the absence for a reader of that
+        register. The README is where someone who found this repository
+        looks, and "nothing says what you may do with the code" is a
+        different thing from "a licence was chosen and it is permissive":
+        a reader cannot tell those apart from silence.
+
+        Written as a conditional on purpose -- the moment a LICENSE lands,
+        this test demands the sentence **go**, so it cannot outlive the
+        thing it describes.
+        """
+        legal = README.read_text().split("## Legal", 1)
+        self.assertEqual(len(legal), 2, "README has no Legal section")
+        said = " ".join(legal[1].split()).lower()
+        if _there_is_no_licence_file():
+            for phrase in ("no licence", "all rights", "not grant"):
+                if phrase in said:
+                    break
+            else:
+                self.fail(
+                    "there is no LICENSE file and the README's Legal "
+                    "section does not say that no licence is granted, so "
+                    "its silence reads as a permissive one")
+        else:
+            self.assertNotIn(
+                "no licence is granted", said,
+                "a LICENSE file exists and the README still says none is "
+                "granted")
+
     def test_the_sentence_states_how_many_entries_are_tied(self):
         tied = (sum(1 for entries in _OPEN_FINDINGS.values()
                     for _, still_open in entries if still_open is not None)

@@ -1247,3 +1247,13 @@ graph LR
 This tool is intended for use in **authorized red team engagements only**.
 Unauthorized use against networks you do not own or have explicit written
 permission to test is illegal. The authors assume no liability for misuse.
+
+**No licence is granted.** There is no `LICENSE` file in this repository,
+and that means all rights are reserved — not that the terms are permissive
+and unwritten. You may read the code; nothing here gives you permission to
+use, copy, modify or distribute it. Which licence to add is an open
+decision, recorded in
+[`docs/AGENT.md` § Known limits](docs/AGENT.md#known-limits), and this
+paragraph exists so the absence is a statement rather than an oversight a
+reader has to guess at. A test holds the two together: the moment a
+`LICENSE` lands, it asks for this paragraph to go.
