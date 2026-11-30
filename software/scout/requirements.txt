@@ -15,8 +15,11 @@
 #     /opt/raccoon/venv/bin/pip install -r software/scout/requirements.txt
 #
 # Nothing new is listed, and that is the point rather than an oversight. Both
-# floors are software/requirements.txt's, copied so this file stands alone;
-# software/tests/test_requirements_floors.py fails if the copies drift. The
+# versions are software/requirements.txt's, copied so this file stands alone;
+# software/tests/test_requirements_floors.py fails if the copies drift -- and
+# they are **exact pins** now, like the file they are copied from, measured on
+# the interpreter and architecture the device has. A copy of a pin has to move
+# when the pin does, which is what that test is for. The
 # model client adds nothing: it speaks JSON over HTTP to 127.0.0.1 and uses
 # urllib, because an inference client is one `urlopen` and a dependency on the
 # drop box is a package to install on a device nobody can reach.
@@ -24,9 +27,9 @@
 # The narrow second capture: EAPOL, DNS, the HTTP slice and TLS ClientHello,
 # with its own BPF filter. The sniffer beside it already uses scapy, and a
 # hand-rolled pcap reader on a 13 W device is not the place to save a package.
-scapy>=2.5.0
+scapy==2.5.0
 
 # configs/raccoon.yaml, which the scout reads for c2.way_out, the bridge name
 # and nac_bypass.enabled -- the last of which is how rung 4 knows it is
 # pre-spent.
-pyyaml>=6.0
+pyyaml==6.0.3

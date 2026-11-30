@@ -86,18 +86,74 @@ def declared(text):
     return found
 
 
+def _version_tuple(text):
+    """A dotted numeric version as a tuple, or None if it is not one.
+
+    `packaging` is not installed in this repository's venv and is not
+    worth adding for five comparisons; anything this cannot read is
+    reported as a disagreement rather than silently accepted.
+    """
+    parts = []
+    for piece in text.strip().split("."):
+        if not piece.isdigit():
+            return None
+        parts.append(int(piece))
+    return tuple(parts) or None
+
+
 def disagreements(files):
-    """{package: {specifier: [files]}} for every package whose files differ.
+    """{package: {specifier: [files]}} for every package whose files *conflict*.
 
     `files` maps a file name to its text. A package declared in only one file
     can never appear here.
+
+    **A floor an exact pin satisfies is not a conflict**, and that is a
+    refinement rather than a loosening. The rule exists so that a reader
+    who meets one package in two files does not have to work out which
+    version applies. Two shipped files pin `cryptography==50.0.2` and
+    `scapy==2.5.0`; `software/tests/requirements.txt` carries
+    `cryptography>=41.0.0` and `scapy>=2.5.0`, because the development
+    files float on purpose -- that is how an upstream break is found here
+    and not on a device. `50.0.2` is not a second answer to `>=41.0.0`; it
+    is the answer.
+
+    What still counts, and is proved by mutation in
+    `TestTheRuleStillCatchesARealConflict`:
+
+    * two different exact pins -- two files naming two versions;
+    * an exact pin **below** a floor, which is unsatisfiable;
+    * any difference where no exact pin is present at all, so the
+      copied-floor arrangement in `software/scout/requirements.txt` keeps
+      the guard it was given;
+    * anything this cannot parse, which is reported rather than waved
+      through.
     """
     by_package = {}
     for filename, text in files.items():
         for name, spec in declared(text).items():
             by_package.setdefault(name, {}).setdefault(spec, []).append(filename)
-    return {name: specs for name, specs in by_package.items()
-            if len(specs) > 1}
+
+    out = {}
+    for name, specs in by_package.items():
+        if len(specs) <= 1:
+            continue
+        pins, floors, other = set(), set(), False
+        for spec in specs:
+            if spec.startswith("=="):
+                pins.add(spec[2:].strip())
+            elif spec.startswith(">="):
+                floors.add(spec[2:].strip())
+            else:
+                other = True
+        settled = (not other and len(pins) == 1 and
+                   all(_version_tuple(f) is not None for f in floors))
+        if settled:
+            pin = _version_tuple(next(iter(pins)))
+            if pin is not None and all(pin >= _version_tuple(f)
+                                       for f in floors):
+                continue
+        out[name] = specs
+    return out
 
 
 def _tracked(root):
@@ -283,6 +339,52 @@ class TestTheRepositoryFiles(unittest.TestCase):
 
     def test_a_package_in_more_than_one_file_has_one_specifier(self):
         self.assertEqual(disagreements(self.files), {})
+
+
+class TestTheRuleStillCatchesARealConflict(unittest.TestCase):
+    """`disagreements` against made-up files, one shape per test.
+
+    The refinement that lets a floor stand beside the pin that satisfies
+    it is the kind that is easy to over-apply, so each shape it must keep
+    catching is written out here rather than left to the repository's own
+    files happening to contain one.
+    """
+
+    def ask(self, **files):
+        return disagreements({name: text for name, text in files.items()})
+
+    def test_a_floor_the_pin_satisfies_is_not_a_conflict(self):
+        self.assertEqual(
+            self.ask(shipped="cryptography==50.0.2\n",
+                     dev="cryptography>=41.0.0\n"), {})
+
+    def test_two_different_pins_are_a_conflict(self):
+        self.assertIn("requests",
+                      self.ask(a="requests==2.32.5\n", b="requests==2.34.2\n"))
+
+    def test_a_pin_below_a_floor_is_a_conflict(self):
+        # Unsatisfiable: one file asks for at least 50 and another installs
+        # 41. Before the refinement this was caught by being *different*;
+        # it has to stay caught for being wrong.
+        self.assertIn("cryptography",
+                      self.ask(shipped="cryptography==41.0.0\n",
+                               dev="cryptography>=50.0.2\n"))
+
+    def test_two_different_floors_with_no_pin_are_a_conflict(self):
+        # The arrangement `software/scout/requirements.txt` relies on: its
+        # versions are copies, and a copy that drifts has to be caught even
+        # when neither side is exact.
+        self.assertIn("pyyaml",
+                      self.ask(a="pyyaml>=6.0\n", b="pyyaml>=6.0.3\n"))
+
+    def test_a_specifier_this_cannot_read_is_reported_not_waved_through(self):
+        for exotic in ("pyyaml~=6.0\n", "pyyaml>6.0\n", "pyyaml==6.0.post1\n"):
+            with self.subTest(exotic=exotic.strip()):
+                self.assertIn("pyyaml",
+                              self.ask(a="pyyaml==6.0.3\n", b=exotic))
+
+    def test_identical_specifiers_in_two_files_are_fine(self):
+        self.assertEqual(self.ask(a="scapy==2.5.0\n", b="scapy==2.5.0\n"), {})
 
 
 class TestNetifacesIsGone(unittest.TestCase):

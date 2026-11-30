@@ -557,24 +557,6 @@ def _the_replay_cache_is_bounded_by_count():
         return srv.crypto.unwrap(srv.send(first).get_json()) is not None
 
 
-def _the_requirements_files_are_not_pinned():
-    """What is left of that finding once the image is pinned.
-
-    The image half is closed and `test_shipped_image.py` holds it: exact
-    versions for every pip package, and a named commit for each of the
-    three source builds. The four requirements files are the half that is
-    a decision -- an exact pin there is a statement about what the suite
-    and the implant may run against -- so this watches only them.
-
-    `==` anywhere in one of them, outside a comment, closes it.
-    """
-    reqs = [_read("software", "requirements.txt"),
-            _read("software", "agent", "requirements.txt"),
-            _read("tools", "requirements.txt"),
-            _read("software", "tests", "requirements.txt")]
-    return not any("==" in line for text in reqs
-                   for line in text.splitlines()
-                   if not line.lstrip().startswith("#"))
 def _ldap3_is_still_declared_by_impacket():
     """Only the half of that finding that a fix could not reach.
 
@@ -743,8 +725,6 @@ _OPEN_FINDINGS = {
     "Would stop a release": [
         ("Replay is bounded, and the bound is a window plus a ceiling",
          _the_replay_cache_is_bounded_by_count),
-        ("four requirements files are not pinned",
-         _the_requirements_files_are_not_pinned),
         ("`ldap3` is old", _ldap3_is_still_declared_by_impacket),
         ("implant id is one per build",
          _a_beacons_implant_id_is_one_per_host),

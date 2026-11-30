@@ -1,8 +1,38 @@
-scapy>=2.5.0
-pyaudio>=0.2.14
-numpy>=1.24.0
-pyyaml>=6.0
-requests>=2.31.0
-colorama>=0.4.6
-dnspython>=2.4.0
-cryptography>=41.0.0
+# The implant's whole Python surface, pinned exactly.
+#
+# Eight distributions and no more -- the count is held by
+# software/tests/test_requirements_pins.py and by the provisioning tests,
+# because a device impersonating an IP phone pays for every one of them.
+#
+# **Pinned, and the versions are measured rather than chosen.** This file
+# is installed on a device that is planted and then left alone, so "what
+# is it running" has to be answerable from the repository and not from the
+# day the SD card was written. These are what pip resolves on the
+# interpreter and architecture the device actually has -- Python 3.11.2 on
+# aarch64 -- read out of a native container built from
+# tools/implant_probe.Dockerfile. Pinning to the newest on PyPI would have
+# been a guess about a platform this repository is not developed on.
+#
+# The cost, stated because it is real: a pin stops security updates
+# arriving on their own. Raising one is a deliberate act, and the
+# provisioning probe above is how it is re-measured.
+#
+# scapy resolved to its old floor rather than to 2.7.x on that
+# interpreter, which is itself the reason to write the number down: the
+# floor and what the floor gets are not the same thing.
+#
+# `requests` and `pyyaml` carry the **agent's** numbers rather than the
+# ones this container resolved (2.34.2 and 6.0.4). They appear in more than
+# one requirements file, and test_requirements_floors.py requires one
+# specifier per package across all of them -- a reader who sees two
+# versions of one package in one repository has to work out which applies
+# where. The agent's are the stricter pair, because they are what Python
+# 3.9 can take, and both install on 3.11 as the probe re-measures.
+scapy==2.5.0
+pyaudio==0.2.14
+numpy==2.4.6
+pyyaml==6.0.3
+requests==2.32.5
+colorama==0.4.6
+dnspython==2.9.2
+cryptography==50.0.2
