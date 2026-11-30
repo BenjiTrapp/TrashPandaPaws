@@ -1,5 +1,17 @@
 # The agent layer's dependencies, pinned exactly.
 #
+# **Separate from the C2's list on purpose, and it stays separate.**
+# software/requirements.txt is the C2's and the implant's and must not
+# grow: the project's hard promise is that the existing C2 and beacon keep
+# working with nothing new installed. Rewriting this file for the pins
+# dropped that sentence, and `test_agent_deployment.py` caught it -- which
+# is what that test is for, since somebody will be tempted to merge the two
+# lists.
+#
+# No vendor LLM SDK is declared either: every provider is JSON over HTTPS
+# through `requests`, so an SDK would be a second install step and a second
+# supply chain for no capability.
+#
 # Also what CI installs: software/tests/requirements.txt pulls this file in
 # with `-r`, so these versions are the ones the suite runs against on
 # Python 3.9. They are measured for that reason -- each is the version this
