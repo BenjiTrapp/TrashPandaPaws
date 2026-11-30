@@ -3810,7 +3810,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("without the first, a later process",
                    "tell its own route from an operator's",
                    "why that record has two fields")
-        self.claim("the two branches that **refuse** to act",
+        self.claim("the three branches that **refuse** to act",
                    "still say what is in the table",
                    "what a refusing sweep reports")
         self.claim("and one thing the record **does** survive",
@@ -3831,10 +3831,15 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("what counts as \"a route this rung would displace\"",
                    "the kernel's key, not the spelling",
                    "what the rung treats as a route it may displace")
-        self.claim("and a **non-unicast** default shares the key exactly",
-                   "a reader looking for `default` at the start of the line "
-                   "misses them",
-                   "why a fail-closed default needs naming")
+        self.claim("and a **typed** route shares the key exactly",
+                   "misses every one of the eight",
+                   "why a typed default needs naming")
+        self.claim("canonical TPROXY recipe",
+                   "fail-closed `blackhole default`",
+                   "which typed defaults an operator is likeliest to hold")
+        self.claim("a route held through an `ip nexthop` object",
+                   "refuses the two together",
+                   "the one route shape that cannot be put back")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",
