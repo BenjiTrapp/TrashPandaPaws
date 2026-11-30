@@ -28,8 +28,12 @@ loop.py files every interaction row and token count under
 `client.provider` and `client.model`.
 """
 
+import logging
 import time
 from typing import Callable, List, NamedTuple, Optional
+
+logger = logging.getLogger(__name__)
+
 
 from software.agent.llm import provider as _provider
 from software.agent.llm.provider import Completion, LlmClient, ProviderError
@@ -68,6 +72,11 @@ class FailoverClient(LlmClient):
         self._cooldown = float(cooldown)
         self._now = now or time.monotonic
         self._active = self._links[0]
+        # Which link last *answered*, as opposed to `_active`, which is
+        # whichever one is being tried. The difference is the point: a
+        # link that is attempted and fails is not news, and a change in
+        # who answers is.
+        self._answered_by = None
         # A chain that claimed tools and then fell through to a link
         # without them would describe tools the model cannot call.
         self.supports_tools = all(
@@ -113,6 +122,54 @@ class FailoverClient(LlmClient):
             return False
         return True
 
+    def _say_who_answered(self, link) -> None:
+        """Which link answered, once per *change* of link.
+
+        Said here because every other place that names a weak link says
+        it **before** the run: the note in `/api/ai/status`, the startup
+        log and the campaign form. At the moment the chain actually falls
+        over -- the moment the limitation in *Known limits* bites, since
+        the run keeps the primary's turns, output and tools whichever link
+        answers -- this module said nothing, and had no logger to say it
+        with.
+
+        Once per change, not once per call: a chain that has fallen over
+        answers one call per orchestrator turn, and a line per turn is a
+        line nobody reads. A return to the primary is a change too; a run
+        that only hears the first one reads as though it never recovered.
+        """
+        previous = self._answered_by
+        if previous is link:
+            return
+        self._answered_by = link
+        primary = self._links[0]
+        if previous is None and link is primary:
+            # The ordinary case, and the only quiet one: the chain
+            # answered on the link it was configured to prefer.
+            logger.debug("the chain is answering on %s / %s",
+                         link.client.provider, link.client.model)
+            return
+        # Everything else is a change worth a line, including the *first*
+        # answer when it is not the primary's -- a primary that fails on
+        # the opening call has fallen over, and the first version of this
+        # logged that at debug because it had nobody to compare against.
+        # The primary is what it compares against now.
+        if link is not primary:
+            logger.warning(
+                "the chain fell over: %s / %s is answering, not the "
+                "primary %s / %s. This run keeps its own tier's turns, "
+                "output and tool set whichever link answers -- see Known "
+                "limits -- while the highest phase is the chain's and was "
+                "fixed when the campaign was built.",
+                link.client.provider, link.client.model,
+                primary.client.provider, primary.client.model)
+        else:
+            logger.warning(
+                "the chain is back on its primary: %s / %s is answering "
+                "again, after %s / %s.",
+                link.client.provider, link.client.model,
+                previous.client.provider, previous.client.model)
+
     async def complete(self, system, messages, tools, max_tokens, temperature):
         now = self._now()
         problems = []
@@ -133,6 +190,7 @@ class FailoverClient(LlmClient):
                 continue
             link.failures = 0
             link.tripped_at = None
+            self._say_who_answered(link)
             return answer
 
         detail = "; ".join(problems) if problems else "none were tried"

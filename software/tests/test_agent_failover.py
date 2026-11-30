@@ -201,6 +201,63 @@ class TestADeadLinkIsNotPaidForEveryTurn(unittest.TestCase):
         self.assertIn("cooling", str(caught.exception).lower())
 
 
+class TestAFailoverSaysSoInTheRunsOwnLog(unittest.TestCase):
+    """The moment the chain actually falls over, said once.
+
+    *Known limits* records that a run keeps the primary's budgets on every
+    link and claims it "is not silent": the note naming the weak link is
+    in `/api/ai/status`, the startup log and the campaign form. All three
+    are **before the run**. At the moment the chain falls over -- which is
+    the moment the limitation bites -- this module logged nothing at all;
+    it had no logger.
+
+    So a change of answering link is a WARNING, once per change rather
+    than once per call, because a chain that has fallen over makes one
+    call per turn and a line per turn is a line nobody reads.
+    """
+
+    def test_falling_over_names_the_link_that_answered(self):
+        chain = failover.FailoverClient(
+            [_Stub("primary", fails=1), _Stub("spare")])
+        with self.assertLogs("software.agent.llm.failover", "WARNING") as logs:
+            _complete(chain)
+        said = "\n".join(logs.output)
+        self.assertIn("spare", said)
+        self.assertIn("primary", said)
+
+    def test_it_is_said_once_per_change_and_not_once_per_call(self):
+        # Three calls after one switch: one line, not three.
+        chain = failover.FailoverClient(
+            [_Stub("primary", fails=9), _Stub("spare")])
+        with self.assertLogs("software.agent.llm.failover", "WARNING") as logs:
+            for _ in range(3):
+                _complete(chain)
+        self.assertEqual(
+            len(logs.output), 1,
+            "a line per call rather than per change: %r" % logs.output)
+
+    def test_coming_back_to_the_primary_is_said_too(self):
+        # The spare answering is news; the primary answering again is
+        # equally news, and a run that only hears the first reads as
+        # though it never recovered.
+        chain = failover.FailoverClient(
+            [_Stub("primary", pattern=[True, False]), _Stub("spare")])
+        with self.assertLogs("software.agent.llm.failover", "WARNING") as logs:
+            _complete(chain)   # primary fails -> spare
+            _complete(chain)   # primary answers again
+        self.assertEqual(len(logs.output), 2, logs.output)
+        self.assertIn("primary", logs.output[-1])
+
+    def test_a_chain_that_never_falls_over_says_nothing(self):
+        chain = failover.FailoverClient([_Stub("primary"), _Stub("spare")])
+        with self.assertLogs("software.agent.llm.failover", "DEBUG") as logs:
+            _complete(chain)
+            _complete(chain)
+        self.assertEqual(
+            [line for line in logs.output if "WARNING" in line], [],
+            "a healthy chain logged a failover: %r" % logs.output)
+
+
 class TestTheHealthOfTheChainIsReadable(unittest.TestCase):
     """The status endpoint should be able to say which link is serving."""
 

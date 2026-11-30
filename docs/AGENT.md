@@ -983,8 +983,15 @@ have to be distinguishable.
   are fixed at launch — the limits when the campaign is built, the truncation
   when it starts, the prompt, the tools and the turn limit when each loop is
   begun — so a failover partway through a run would also need the loop to read
-  them again. It is not silent in the meantime: the note names the link, its
-  tier, and what the run keeps. The test that ties this entry watches the turn
+  them again. It is not silent, and that now includes the moment it
+  bites rather than only the moment before it: the note in
+  `/api/ai/status`, the startup log and the campaign form name the link,
+  its tier and what the run keeps — all three *before* a run — and
+  `software/agent/llm/failover.py` logs a warning when the chain actually
+  falls over, naming the link that is answering instead of the primary and
+  saying that the budgets do not move with it. Once per change of
+  answering link, not once per call, because a fallen-over chain answers
+  one call per orchestrator turn. A return to the primary is logged too. The test that ties this entry watches the turn
   limit, with the tier taken from `config.load` and the run driven through a
   failover, so a fix there turns it red. Until then,
   `AGENT_CAPABILITY_TIER=<weakest>` holds the whole run — the primary too — to
