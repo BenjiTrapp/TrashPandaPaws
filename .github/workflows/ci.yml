@@ -88,11 +88,37 @@ jobs:
       # 231 tests and pass, so this is four real checks rather than four
       # silent skips. Delete one and the run goes red for a reason that
       # looks like a product fault. That is why each is named here.
+      # ── System packages the suite shells out to ──
+      #
+      # Retried, and the reason is measured rather than defensive: this
+      # step failed twice in a row on 2026-11-30 with
+      #
+      #   E: Failed to fetch .../libyara10_4.5.0-1build2_amd64.deb
+      #      503  Service Unavailable
+      #
+      # on two different mirror IPs -- `security.ubuntu.com` was having an
+      # outage, and a thirteen-minute suite was lost to it before it had
+      # run a single test. The packages are unchanged, so the suite's skip
+      # count cannot move; what changes is that one mirror's bad minute no
+      # longer costs the run. Three attempts with a pause, and `update`
+      # inside the loop because a stale index is the other half of this
+      # failure.
+      #
+      # It still fails the job if all three fail: these packages are not
+      # optional. `yara`, `nmap` and `bash-completion` each back tests
+      # that would otherwise skip, and a skip that appears because a
+      # mirror was down is a test nobody notices they lost.
       - name: System packages the suite shells out to
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends \
-            git ffmpeg procps bash-completion util-linux yara nmap
+          for attempt in 1 2 3; do
+            sudo apt-get update -qq && \
+            sudo apt-get install -y -qq --no-install-recommends \
+              git ffmpeg procps bash-completion util-linux yara nmap && \
+              break
+            echo "apt attempt ${attempt} failed"
+            [ "${attempt}" = 3 ] && exit 1
+            sleep 20
+          done
 
       # ── node is not optional ──
       #
