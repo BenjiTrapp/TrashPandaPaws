@@ -3754,6 +3754,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("a replay the kernel refuses",
                    "given up on",
                    "how long the displaced-route record lives")
+        self.claim("giving up drops the *displacement*",
+                   "keeps what the rung installed",
+                   "what giving up on a replay leaves behind")
         self.claim("every branch of the sweep that *acts* replays it",
                    "took the last chance to use the record",
                    "which branches of the sweep replay the record")

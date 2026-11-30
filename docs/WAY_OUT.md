@@ -327,11 +327,13 @@ records — an open network can make that command fail by handing an
 off-subnet router, and the record would otherwise outlive a
 displacement that never happened. It names a route, in the shape this
 rung writes one, on a device that still exists; anything else is dropped
-rather than handed to `ip route replace`. A replay the kernel refuses is
-retried at the next two starts and then given up on, because a record
-that cannot come true otherwise adds a `rolled: false` line to the trail
-at every start for the life of the deployment — and the trail is what
-you read to decide whether the box is clean.
+rather than handed to `ip route replace`. A replay the kernel refuses — or one the sweep
+refuses to make, because the table has moved on — is retried at the next
+two starts and then given up on, because a record that cannot come true
+otherwise adds a `rolled: false` line to the trail at every start for
+the life of the deployment, and the trail is what you read to decide
+whether the box is clean. Giving up drops the *displacement* and keeps
+what the rung installed.
 
 Every branch of the sweep that *acts* replays it, including the one that
 finds no address left to remove: that branch deletes the marks, so a
@@ -705,7 +707,7 @@ number that has to be right:
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
 | `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads for the prefix of an address the kernel has no rule for |
-| `way_out_radio.route` | the beacon | what rung 3's own `ip route replace` put in table 100 and what it displaced there, so that a *later* process can tell its own route from an operator's and put theirs back: the in-memory record died with the process that took it. Removed when the route is restored, when the rung's own route is confirmed out of the table with nothing to put back, or after three starts that could not — and **kept** when the kernel refuses the delete, when the table has moved on, or when it cannot be read |
+| `way_out_radio.route` | the beacon | what rung 3's own `ip route replace` put in table 100 and what it displaced there, so that a *later* process can tell its own route from an operator's and put theirs back: the in-memory record died with the process that took it. Removed when the route is restored, or when the rung's own route is confirmed out of the table with nothing left to put back. **Kept** when the kernel refuses the delete, when the table has moved on, or when it cannot be read — and after three starts that could not put the route back, the displacement is given up on while *what this rung installed* stays on record, because that is the half which stops a later attempt reading its own leftover route as an operator's |
 
 **And what it leaves outside that directory**, which the list above does
 not cover and a reader pulling a device needs:
