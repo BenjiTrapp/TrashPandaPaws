@@ -404,6 +404,20 @@ def way_out_identity_poller(config):
     return poll
 
 
+class _BeaconGuard(object):
+    """The pid file this process holds, dropped like any other component.
+
+    A component rather than an `atexit` hook, because `main()` already
+    stops its components in reverse on the way out and a guard that
+    outlived the process would disable the beacon until the next reboot
+    -- `/run` survives a unit restart where a private `/tmp` did not.
+    """
+
+    def stop(self):
+        from software.c2 import beacon_standalone
+        beacon_standalone.remove_pid()
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="Raccoon Implant")
@@ -459,10 +473,22 @@ def main():
         components.append(("cover", cover))
 
     if config["c2"]["enabled"]:
-        from software.c2.beacon_standalone import already_running as beacon_already_running
-        if beacon_already_running():
-            logger.info("Standalone beacon already running — skipping embedded C2")
+        # **Take the guard, do not only read it.** This asked
+        # `already_running()` and wrote nothing, so it never held
+        # anything: `raccoon-beacon.service` carries
+        # `ExecStartPre=/bin/sleep 30` and this unit has no delay, so on
+        # every boot this process asked first, was told "no beacon",
+        # started an embedded one and left no trace -- and thirty
+        # seconds later the standalone asked the same question and got
+        # the same answer. Two beacons on every shipped install that can
+        # use the way out, each one's startup sweep tearing down the
+        # other's live radio rung, both writing one window's `spent`.
+        from software.c2 import beacon_standalone
+        if not beacon_standalone.write_pid():
+            logger.info("Another beacon process holds %s — skipping "
+                        "embedded C2", beacon_standalone.PID_FILE)
         else:
+            components.append(("beacon guard", _BeaconGuard()))
             c2_cfg = config["c2"]
             sliver_cfg = c2_cfg.get("sliver", {})
             fallback_cfg = c2_cfg.get("fallback", {})

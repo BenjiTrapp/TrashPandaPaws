@@ -457,7 +457,7 @@ graph TD
     NET --> RC["Layer 3: rc.local<br/>(60s delay)"]
     NET --> UDEV["Layer 4: udev<br/>on eth0 up<br/>(30s delay)"]
 
-    SVC --> PID{"PID Lock<br/>/tmp/.raccoon_beacon.pid"}
+    SVC --> PID{"PID Lock<br/>/run/raccoon-beacon.pid"}
     CRON --> PID
     RC --> PID
     UDEV --> PID

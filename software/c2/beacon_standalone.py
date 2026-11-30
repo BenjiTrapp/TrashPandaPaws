@@ -39,23 +39,105 @@ PID_FILE = Path("/run/raccoon-beacon.pid")
 
 
 def already_running() -> bool:
-    """Prevent duplicate beacon instances."""
-    if PID_FILE.exists():
+    """Whether another live process holds the guard. Raises nothing.
+
+    **One rule: the file names a pid that is alive.** A first version of
+    this also asked `/proc/<pid>/cmdline` whether that process looked
+    like a beacon, so that a reused pid could not disable the beacon for
+    a whole boot -- and that made the guard *stealable*: one wrong
+    answer from the heuristic and the holder's file is unlinked and
+    taken, which is the two-beacon defect this guard exists to stop.
+    Measured: a process whose cmdline the check did not recognise took a
+    guard a live beacon held. The failure directions are not
+    symmetrical, so the check is gone.
+
+    What that costs: a SIGKILLed holder whose pid is reused by anything
+    at all before either unit restarts leaves this answering True, and
+    that unit runs without a beacon until the file goes. `/run` is a
+    tmpfs, so a reboot clears it; `remove_pid` clears it on every clean
+    stop. Linux pids increment, so reuse inside the 10-60 s before a
+    restart needs ~32k intervening spawns.
+    """
+    return _holder_is_alive()
+
+
+def _holder_is_alive() -> bool:
+    """Whether the guard file names a living process. Raises nothing."""
+    try:
+        pid = int(PID_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # Alive, and not ours to signal. Still alive.
+        return True
+    return True
+
+
+def write_pid() -> bool:
+    """Take the guard. False when another live process holds it.
+
+    **Taking it is the test**, and the answer has to be read.
+    `write_text` overwrote whatever was there, so two starters could
+    each believe they held it -- and `main.py` took no guard at all,
+    which is why that mattered: it asked `already_running()`, was told
+    no, started an embedded beacon and wrote nothing, so the
+    standalone's own check thirty seconds later
+    (`ExecStartPre=/bin/sleep 30`) also said no. Two beacons, on every
+    shipped install that can use the way out, each one's startup sweep
+    tearing down the other's live radio rung.
+
+    A file whose pid is **dead** is a guard nobody holds, and it is
+    replaced. A file whose pid is alive is never stolen.
+    """
+    for attempt in (1, 2):
         try:
-            pid = int(PID_FILE.read_text().strip())
-            os.kill(pid, 0)
-            return True
-        except (ProcessLookupError, ValueError):
-            PID_FILE.unlink(missing_ok=True)
+            descriptor = os.open(str(PID_FILE),
+                                 os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            if attempt == 2 or _holder_is_alive():
+                return False
+            # Stale: its writer is gone. `unlink` then `O_EXCL` again,
+            # so the loser of a race between two starters fails the
+            # second attempt rather than overwriting the winner.
+            try:
+                PID_FILE.unlink()
+            except OSError:
+                return False
+            continue
+        except OSError:
+            return False
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(str(os.getpid()))
+        except OSError:
+            return False
+        return True
     return False
 
 
-def write_pid():
-    PID_FILE.write_text(str(os.getpid()))
+def holds_the_guard() -> bool:
+    """Whether this process is the one named in the guard file."""
+    try:
+        return int(PID_FILE.read_text().strip()) == os.getpid()
+    except (OSError, ValueError):
+        return False
 
 
 def remove_pid():
-    PID_FILE.unlink(missing_ok=True)
+    """Drop the guard, but only when it is this process's.
+
+    `/run` outlives a unit restart where a private `/tmp` did not, so a
+    file removed by a process that does not hold it would hand the
+    guard to a third starter while the holder is still running.
+    """
+    if holds_the_guard():
+        PID_FILE.unlink(missing_ok=True)
 
 
 def load_config() -> dict:
@@ -85,12 +167,16 @@ def setup_logging():
 
 
 def main():
-    if already_running():
-        sys.exit(0)
-
     setup_logging()
     logger = logging.getLogger("raccoon.beacon.standalone")
-    write_pid()
+    # **Taking the guard *is* the check.** It was `already_running()` and
+    # then an unconditional write, which is two decisions about one
+    # question with a window between them -- and `raccoon-implant.service`
+    # starts `software.main` with no delay while this unit waits 30
+    # seconds, so the other process always asked first and never wrote.
+    if not write_pid():
+        logger.info("another beacon process holds %s — exiting", PID_FILE)
+        sys.exit(0)
 
     config = load_config()
     if not config or not config.get("c2", {}).get("enabled"):

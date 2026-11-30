@@ -299,12 +299,25 @@ What the sweep does **not** do: it leaves the interface up, because
 nothing records whether the dead process raised it and downing an
 operator's radio is worse; it refuses to act at all when the marked
 address is on one device and this host's radio is another, and says so;
-and it deletes no route. That last one is the install's ruling one
-process later — a default in this table may be an operator's, worded
-exactly as this rung words its own — so the kernel settles it: deleting
-the address a gateway was reachable through takes the route with it, and
-when it does not, what is left is named in the log and on the trail
-instead of guessed at.
+and it deletes no route by guesswork. That last one is the install's
+ruling one process later — a default in this table may be an operator's,
+worded exactly as this rung words its own — so what the sweep *does* put
+back is what the install **recorded**: the route its own `ip route
+replace` displaced is written beside the lease now, because the ledger
+used to live in this process's memory and this process is what dies. A
+measured consequence of it not being written down: an operator's
+`default via 10.77.0.1 dev wlan0 table 100` stayed replaced by the guest
+gateway after a SIGKILL, with their own rule still selecting it and
+their traffic leaving by the guest SSID. Anything left in that table
+beyond the ledger is named in the log and on the trail rather than
+deleted.
+
+The kernel's own cleanup is **per device and per last address**, which
+is worth knowing before reading a table after a teardown: a device left
+with no IPv4 address loses every route through it, in every table; a
+device left with any other address keeps them, whatever subnet that
+address is in and whether the gateway is still reachable through it.
+Measured both ways.
 
 Both teardowns write a line on the trail, with whether they finished —
 the startup one especially, because nobody watched the process that left
@@ -600,12 +613,18 @@ standalone unit is the one running them*: `install.sh` enables
 when that unit is running, and the standalone beacon logs to a file of
 its own. When it is **not** running, `main.py`'s embedded beacon makes
 the attempts and `main.py` attaches its handler to the *root* logger, so
-they land in `raccoon.log` beside rung 4's poller. Read both. (The skip
-itself was broken until a review measured it: the guard is a pid file,
-it lived in `/tmp`, and both units set `PrivateTmp=true` — so each saw
-its own empty `/tmp`, two beacons ran, and with this feature on each
-one's startup sweep tore down the other's live radio rung. It lives in
-`/run` now.)
+they land in `raccoon.log` beside rung 4's poller. Read both. (The skip itself was
+broken until two reviews measured it. The guard is a pid file; it lived
+in `/tmp`, and both units set `PrivateTmp=true`, so each saw its own
+empty `/tmp`. Moving it to `/run` was not enough either: only the
+standalone beacon ever *wrote* it, `main.py` merely read it, and
+`raccoon-beacon.service` carries `ExecStartPre=/bin/sleep 30` while the
+implant unit has no delay — so on every boot `main.py` asked first, was
+told "no beacon", started one and left no trace. Two beacons ran, each
+one's startup sweep tearing down the other's live radio rung and both
+writing one window's `spent`. Now taking the guard **is** the check:
+one `O_EXCL` create whose answer is read, never stolen from a live
+holder, and dropped by the holder alone.)
 
 The trail holds no password: a line names the verb, its argument, the rung
 and the gate's numbers. The one file that *does* hold one — a proxy

@@ -22,7 +22,13 @@ import requests
 logger = logging.getLogger("raccoon.c2.sliver")
 
 DEFAULT_IMPLANT_PATH = "/opt/raccoon/bin/implant"
-PID_FILE = Path("/tmp/.raccoon_sliver.pid")
+# **In `/run`, not in `/tmp`**, for the reason the beacon's own guard
+# moved: `raccoon-beacon.service` and `raccoon-implant.service` both set
+# `PrivateTmp=true`, so a pid written in one unit's private `/tmp` is
+# invisible in the other's -- and both units can start a `SliverManager`.
+# This file is a record rather than a lock, so the cost was a stale
+# record rather than two implants; it is the same species one file over.
+PID_FILE = Path("/run/raccoon-sliver.pid")
 
 
 class SliverManager:

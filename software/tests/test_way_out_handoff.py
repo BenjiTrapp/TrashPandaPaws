@@ -32,6 +32,7 @@ now, the beacon ORs them into the record, and a policy may name them.
 import base64
 import json
 import os
+import pathlib
 import re
 import shutil
 import stat
@@ -2187,17 +2188,123 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
                 "them and two beacons run, each sweeping the other's live "
                 "radio rung" % (guard, directory))
 
-    def test_mainpy_asks_that_guard_before_starting_its_own(self):
-        # The other half: a guard nothing reads is a guard that does not
-        # exist. Read from the source, because the alternative is
-        # standing up two processes.
+    def guard_at(self, path):
+        """The guard file somewhere this test may write."""
+        from software.c2 import beacon_standalone
+
+        patcher = mock.patch.object(beacon_standalone, "PID_FILE",
+                                    pathlib.Path(path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return beacon_standalone
+
+    def test_the_second_starter_in_the_shipped_order_is_refused(self):
+        # Driven rather than scraped: the first version of this test
+        # read `main.py`'s source for the string `already_running`, and
+        # a `main.py` that asks the guard and ignores the answer passes
+        # that -- which is exactly what it did. The shipped order is
+        # `raccoon-implant.service` (no delay) and then
+        # `raccoon-beacon.service` (`ExecStartPre=/bin/sleep 30`), so
+        # the process that asked first was the one that wrote nothing.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+
+        self.assertFalse(guard.already_running(),
+                         "a fresh device reports a beacon already running")
+        self.assertTrue(guard.write_pid(), "the first starter was refused")
+        self.assertTrue(guard.already_running())
+        self.assertFalse(guard.write_pid(),
+                         "a second beacon took a guard a live process "
+                         "holds -- two beacons, each sweeping the other's "
+                         "live radio rung")
+
+        guard.remove_pid()
+        self.assertFalse(guard.already_running(),
+                         "the guard outlived the process holding it, so no "
+                         "beacon starts until the next reboot")
+        self.assertTrue(guard.write_pid())
+
+    def test_a_dead_holder_does_not_keep_the_guard(self):
+        # `/run` survives a unit restart where a private `/tmp` did not,
+        # so a SIGKILLed holder's file is still there when the unit
+        # comes back: a guard that answered "held" on a dead pid would
+        # leave the device with no beacon at all.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        with open(guard.PID_FILE, "w") as handle:
+            handle.write("999999")
+
+        self.assertFalse(guard.already_running())
+        self.assertTrue(guard.write_pid(), "a dead holder kept the guard")
+        with open(guard.PID_FILE, "r") as handle:
+            self.assertEqual(handle.read().strip(), str(os.getpid()))
+
+    def test_a_live_holder_is_never_stolen_from(self):
+        # The direction this has to fail in. A first version asked
+        # `/proc/<pid>/cmdline` whether the holder looked like a beacon,
+        # so that a reused pid could not disable the beacon for a boot
+        # -- and one wrong answer from that heuristic unlinked a live
+        # holder's file and took it, which is the two-beacon defect the
+        # guard exists to stop. Measured. The cost of the other
+        # direction is one unit without a beacon until `/run` is
+        # cleared, and it is written down where the code is.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        with open(guard.PID_FILE, "w") as handle:
+            handle.write("1")           # alive, and nothing like a beacon
+
+        self.assertTrue(guard.already_running())
+        self.assertFalse(guard.write_pid(),
+                         "the guard was taken from a live process")
+
+    def test_only_the_holder_drops_the_guard(self):
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        with open(guard.PID_FILE, "w") as handle:
+            handle.write("1")           # somebody else's
+
+        guard.remove_pid()
+        self.assertTrue(os.path.exists(guard.PID_FILE),
+                        "a process that does not hold the guard dropped it, "
+                        "which hands it to a third starter while the holder "
+                        "is still running")
+
+    def test_the_guard_main_registers_drops_it_when_stopped(self):
+        # Driven, because the source check above can only see that
+        # something is registered. `/run` outlives a unit restart where
+        # a private `/tmp` did not, so a guard nobody drops is a device
+        # with no beacon until the next reboot.
+        from software import main as main_mod
+
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        self.assertTrue(guard.write_pid())
+
+        main_mod._BeaconGuard().stop()
+
+        self.assertFalse(os.path.exists(guard.PID_FILE),
+                         "the guard outlived the process that took it")
+
+    def test_mainpy_takes_the_guard_rather_than_only_reading_it(self):
+        # The half a driven test cannot reach without two processes:
+        # that `main.py` is wired to the same two calls. `write_pid`
+        # before the beacon, `remove_pid` on the way out.
         source = (REPO_ROOT / "software/main.py").read_text()
-        self.assertIn("already_running", source,
-                      "main.py does not ask whether a beacon is already "
-                      "running before starting one")
-        where = source.index("already_running")
-        self.assertIn("skipping embedded C2", source[where:where + 400],
-                      "main.py asks and then starts one anyway")
+        self.assertIn("beacon_standalone.write_pid()", source,
+                      "main.py reads the guard without taking it, which is "
+                      "how two beacons ran")
+        self.assertIn('components.append(("beacon guard", _BeaconGuard())',
+                      source,
+                      "main.py takes the guard without registering anything "
+                      "that drops it, so the guard outlives the process and "
+                      "no beacon starts until `/run` is cleared")
+        where = source.index("beacon_standalone.write_pid()")
+        # Whitespace and string continuations flattened, so a reflow of
+        # that log line does not fail a test about control flow.
+        window = re.sub(r'"\s*"', "",
+                        " ".join(source[where:where + 400].split()))
+        self.assertIn("skipping embedded C2", window,
+                      "main.py takes the guard and starts a beacon anyway")
 
 
 class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
@@ -2241,12 +2348,13 @@ class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):
     # Where the base image keeps each of them, measured with `command -v`
     # on `debian:bookworm-slim`: all eight are in `/usr/sbin`, and seven
     # of them are **only** there -- a PATH of `.../usr/bin:/bin` finds
-    # none of those seven. `ip` is the exception and the comment here
-    # used to get it wrong: the image also carries `/usr/bin/ip`, a
-    # compat symlink, so `ip` alone would have been found on the PATH
-    # the units used to declare. It stays in the list because it is a
-    # `/usr/sbin` tool and an image without that symlink farm is the
-    # ordinary case; it is simply not what makes this check bite.
+    # none of those seven. `ip` is the exception, and this comment has
+    # been wrong about it twice: measured, `/usr/bin/ip` is the
+    # **binary** and `/usr/sbin/ip` is the symlink to it, so `ip` alone
+    # would have been found on the PATH the units used to declare. It
+    # stays in the list because it is reached as a `/usr/sbin` tool and
+    # an image without that compat link is the ordinary case; it is
+    # simply not what makes this check bite.
     # `tcpdump` is `/usr/bin/tcpdump` and is deliberately **not** in
     # this list: it would pass on either PATH and would make the check
     # look wider than it is.

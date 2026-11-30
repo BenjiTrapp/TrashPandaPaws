@@ -289,7 +289,10 @@ those two units, so `main.py` always started its embedded beacon beside
 the standalone one. Harmless before this feature; with the way out on,
 each process's startup sweep tears down the other's live radio rung, and
 the two share one window's `spent` count. The pid file now lives in
-`/run`, which is not private.
+`/run`, which is not private — and that alone was still not enough: only
+`beacon_standalone` wrote it, `main.py` read it, and the beacon unit
+sleeps 30 s while the implant unit does not, so the process that asked
+first never wrote. Taking the guard is the check now.
 
 A document older than the scout's publishing interval is ignored, so a dead
 scout degrades to today's five lines instead of to a stale decision. The two

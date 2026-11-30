@@ -3643,6 +3643,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "attaches its handler to the *root* logger",
                    "where the attempts are when the embedded beacon makes "
                    "them")
+        self.claim("now taking the guard **is** the check",
+                   "never stolen from a live holder",
+                   "how one beacon at a time is enforced")
         self.claim("and neither does a move this host has nothing for",
                    "declined before the attempt",
                    "that a guaranteed refusal is declined and not made")
@@ -3741,8 +3744,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "guard had to move out of a private `/tmp`",
                    "why only one beacon may run with this on")
         self.claim("what the sweep does **not** do",
-                   "deletes no route",
+                   "deletes no route by guesswork",
                    "what the startup sweep leaves alone")
+        self.claim("the kernel's own cleanup is **per device and per last "
+                   "address**",
+                   "loses every route through it",
+                   "when the kernel removes a device's routes itself")
         self.claim("and a `del` takes more than it names",
                    "promote_secondaries",
                    "why the rollback raises a kernel flag for one command")

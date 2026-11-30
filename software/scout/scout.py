@@ -469,7 +469,12 @@ class Scout(object):
         which is the one artefact this design means to outlive an
         outage, and `dhclient`'s lease.
 
-        Raises nothing: `handoff.remove` does not.
+        Raises nothing: `handoff.remove` does not, and
+        `_fresh_evidence` -- which is the first statement and does run a
+        `bridge fdb show` and a sysfs read -- guards both itself. Said
+        in full because the one-reader version of this sentence named
+        only the removals, and the subprocess is the part a reader would
+        doubt.
         """
         self.evidence = self._fresh_evidence()
         handoff.remove(handoff.borrow_path(self.state_dir))
