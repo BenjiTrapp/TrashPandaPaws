@@ -1327,7 +1327,11 @@ made here in writing rather than by quietly relabelling a bullet.
 
 Nineteen minor findings were deferred, each by a reviewer who judged it not
 worth holding the change for. Two say nearly the same thing and are one entry
-below, so eighteen entries stand for nineteen findings. None is dropped. The
+below; **one has since been fixed and its entry deleted** — the claim in
+`beacon.decode_key`'s docstring that the launchers share it, which they
+cannot, being PowerShell. So seventeen entries stand for nineteen findings:
+seventeen listed, one merged into another, one fixed. None is dropped, and
+the arithmetic is held by `test_docs.py` rather than by this sentence. The
 first five are the ones that are traps for a later change.
 
 - **`_handle_result` still does bookkeeping for an unregistered agent.** It
@@ -1375,7 +1379,6 @@ first five are the ones that are traps for a later change.
   on a systemd line continuation: the listener units of November 2026 used
   one, which took the root-ownership guard down with a raw `ValueError`, so
   continuations are joined now and a test holds it. The wrapper half stands.
-- **`beacon.decode_key`'s docstring claims the launchers share it.** None do.
 - **`server.py`'s `except ImportError` around the beacon import** would also
   catch an `ImportError` raised from inside `beacon`, re-raising something
   less specific. It cannot happen today.

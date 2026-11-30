@@ -746,7 +746,6 @@ _OPEN_FINDINGS = {
         ("`OSError`", None),
         ("do not normalise `..`", None),
         ("line continuation", None),
-        ("`beacon.decode_key`'s docstring", None),
         ("`except ImportError`", None),
         ("loopback-equivalent", None),
         ("Settings panel", None),
@@ -762,6 +761,13 @@ _OPEN_FINDINGS = {
 # entry, so eighteen entries stand for nineteen. The section says both.
 _DEFERRED_FINDINGS = 19
 _DEFERRED_MERGED = 1
+# Deferred findings that have since been *fixed*, so their entry is gone from
+# the register while the nineteen stay accounted for. One: the claim in
+# `beacon.decode_key`'s docstring that the launchers share it, which they
+# cannot, being PowerShell -- `test_c2_hardening.py` holds the corrected
+# sentence against the callers it names and against the launchers staying out
+# of the key's rule.
+_DEFERRED_FIXED = 1
 
 
 class TestTheListenersGuide(_DocCase):
@@ -2864,8 +2870,13 @@ class TestTheKnownLimitsRecordTheOpenFindings(_DocCase):
         deferred = " ".join(groups["Minor, deferred"].split()).lower()
         self.assertIn("nineteen", deferred)
         self.assertEqual(
-            len(_OPEN_FINDINGS["Minor, deferred"]) + _DEFERRED_MERGED,
-            _DEFERRED_FINDINGS, "the merge count and the entry count differ")
+            len(_OPEN_FINDINGS["Minor, deferred"]) + _DEFERRED_MERGED
+            + _DEFERRED_FIXED,
+            _DEFERRED_FINDINGS,
+            "the nineteen deferred findings are no longer accounted for: "
+            "%d entries + %d merged + %d fixed"
+            % (len(_OPEN_FINDINGS["Minor, deferred"]), _DEFERRED_MERGED,
+               _DEFERRED_FIXED))
 
 
 # The entries under "The agent layer" that the code can answer for. They are

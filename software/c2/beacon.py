@@ -52,8 +52,18 @@ KEY_GENERATOR = ('python3 -c "import os,base64; '
 def decode_key(value, field: str = "encryption_key") -> bytes:
     """The AES-256-GCM key in `value`, or a ValueError naming what is wrong.
 
-    Shared by the beacon, the team server and the launchers, so the rule and
-    the wording cannot drift between them. There is no derivation and no default: a key that both ends can compute
+    Shared by the beacon and the team server -- the two ends of the wire --
+    and by the `test_add_agent` helper beside them, so the rule and the
+    wording cannot drift between them. **Not by the launchers**, and that
+    sentence used to say otherwise: `start_server.ps1` and
+    `test_add_agent.ps1` are PowerShell and cannot import a Python
+    function at all. They hand the key on without judging it, which is
+    better than sharing this one -- the rule is applied once, where the
+    key is actually used, and a launcher that grew its own length or
+    base64 check would be the second copy the first version of this
+    sentence was worried about while pointing at the wrong files.
+
+    There is no derivation and no default: a key that both ends can compute
     from the callback URL is a key anyone who sees one message can compute.
     The messages name the field and the problem and never the value or any
     part of it, and are raised outside the except block so the decoder's

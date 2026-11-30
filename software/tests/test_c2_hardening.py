@@ -1442,6 +1442,89 @@ class TestKeyMustBeSupplied(unittest.TestCase):
 
     # ── Beacon ──
 
+    def test_decode_keys_docstring_names_who_really_shares_it(self):
+        """The docstring said "and the launchers". None do.
+
+        A *Known limits* minor recorded exactly that, and a false sentence
+        in a docstring is worse than a missing one: it tells the next
+        reader that a rule is enforced in a place where nothing enforces
+        it. Measured by AST across every tracked Python file: `beacon.py`,
+        `server.py` and the `test_add_agent` helper beside them call it,
+        and the launchers are PowerShell -- `start_server.ps1` and
+        `test_add_agent.ps1` -- which cannot import a Python function at
+        all.
+
+        So the claim is held both ways: the docstring may not say the
+        launchers share it, and it must name the two ends that do.
+        """
+        said = " ".join(beacon_mod.decode_key.__doc__.split())
+        self.assertNotIn(
+            "launchers share", said,
+            "the docstring claims the launchers share decode_key")
+        self.assertNotRegex(
+            said, r"[Ss]hared by[^.]*launcher",
+            "the docstring still lists the launchers as sharers: %r"
+            % said[:160])
+        for who in ("beacon", "team server"):
+            self.assertIn(who, said,
+                          "the docstring does not name %r, which does "
+                          "share it" % who)
+
+    def test_the_callers_are_the_ones_the_docstring_names(self):
+        # Measured rather than asserted from memory, so a third caller
+        # appearing makes this fail instead of making the docstring stale.
+        import ast as _ast
+        import subprocess as _sp
+
+        listed = _sp.run(["git", "-C", str(Path(beacon_mod.__file__).parent
+                                           .parent.parent), "ls-files"],
+                         capture_output=True, text=True)
+        self.assertEqual(listed.returncode, 0)
+        root = Path(beacon_mod.__file__).parent.parent.parent
+        callers = set()
+        names = [n for n in listed.stdout.split("\n") if n.endswith(".py")]
+        self.assertTrue(names, "read no python files, so this said nothing")
+        for name in names:
+            if name.startswith("vendor/") or name.startswith("software/tests/"):
+                continue
+            try:
+                tree = _ast.parse((root / name).read_text())
+            except (OSError, SyntaxError):
+                continue
+            for node in _ast.walk(tree):
+                if isinstance(node, _ast.Call) and (
+                        getattr(node.func, "id", "") == "decode_key"
+                        or getattr(node.func, "attr", "") == "decode_key"):
+                    callers.add(name)
+                    break
+        self.assertEqual(
+            callers,
+            {"software/c2/beacon.py", "software/c2/server.py",
+             "software/c2/test_add_agent.py"},
+            "the set of decode_key callers changed; the docstring names "
+            "them and has to move with it")
+
+    def test_no_launcher_re_implements_the_rule(self):
+        # The claim the corrected docstring makes: the rule is applied
+        # once, in Python, because the launchers hand the key on without
+        # judging it. A launcher that grew its own length or base64 check
+        # would be a second place for the rule to drift, which is what the
+        # original sentence was worried about and pointed at the wrong
+        # files to prevent.
+        root = Path(beacon_mod.__file__).parent.parent.parent
+        for name in ("software/c2/start_server.ps1",
+                     "software/c2/test_add_agent.ps1",
+                     "software/c2/start_server.sh"):
+            text = (root / name).read_text().lower()
+            with self.subTest(launcher=name):
+                for rule in ("frombase64string", "base64 -d", "-eq 32",
+                             "== 32", "length -ne 32"):
+                    self.assertNotIn(
+                        rule, text,
+                        "%s judges the key itself (%r); the rule lives in "
+                        "decode_key and a second copy is what drifts"
+                        % (name, rule))
+
     def test_beacon_refuses_an_empty_encryption_key(self):
         missing = _config()
         del missing["c2"]["encryption_key"]
