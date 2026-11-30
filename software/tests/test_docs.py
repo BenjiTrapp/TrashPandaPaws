@@ -3552,13 +3552,37 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         # the **call**, not by its name: both modules define every name,
         # because the beacon reads the scout's files, so a name proves
         # nothing about who writes it.
-        source = (REPO / "software" / "c2" / "beacon.py").read_text()
+        # **The calls, from the parsed source.** This searched the
+        # file's *text* for `_way_out_write(<CONSTANT>`, and a comment
+        # quoting that call satisfies it -- proved by mutation: with the
+        # only real call commented out, the test stayed green because
+        # the text had moved into the comment. And `constants.get(name,
+        # "?")` made a removed constant flip the assertion to its
+        # opposite instead of failing. This is the sixth reader in this
+        # suite moved off a text scrape.
+        import ast
+
+        tree = ast.parse((REPO / "software" / "c2" / "beacon.py").read_text())
         constants = {value: key for key, value in vars(beacon_mod).items()
                      if isinstance(value, str) and key.startswith("_WAY_OUT")}
+        written_by_name = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "_way_out_write"
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)):
+                written_by_name.add(node.args[0].id)
         for name, writer in sorted(rows.items()):
             with self.subTest(name=name):
-                written_here = "_way_out_write(%s" % constants.get(name, "?")
-                if name in written or written_here in source:
+                constant = constants.get(name)
+                self.assertTrue(
+                    constant or name in written
+                    or "scout" in writer or "dhclient" in writer,
+                    "the page's table names %r and no constant in beacon.py "
+                    "holds that name, so this test cannot tell who writes "
+                    "it" % name)
+                if name in written or constant in written_by_name:
                     self.assertIn("beacon", writer,
                                   "the beacon writes %s and the table says "
                                   "%r" % (name, writer))
@@ -3805,6 +3829,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("that is safe now and was not",
                    "over the route **this rung installed**",
                    "what the replay will and will not overwrite")
+        self.claim("a table the kernel will not read",
+                   "does not exist at all is empty",
+                   "how an unreadable and an absent table differ")
         self.claim("a custom `state_dir` is also outside",
                    "only knows `/opt/raccoon/state`",
                    "what uninstall.sh does not reach")

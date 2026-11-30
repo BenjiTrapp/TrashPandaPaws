@@ -348,10 +348,13 @@ this paragraph had backwards: switching `c2.way_out.enabled` off. The
 state directory is then not read or written at all, so the file stays
 and an operator's displaced route stays displaced — and turning the
 block back on, later or on the next deployment, finds that record
-waiting. That is safe now and was not: the replay puts a route back only
-over the route **this rung installed**, or over an empty table, so a
-default somebody else has put there since is named rather than
-overwritten. Roll the rung back before you turn the block off, or accept
+waiting. That is safe now and was not: **both** replays — the
+teardown's and the startup sweep's — put a route back only over the
+route **this rung installed**, or over an empty table, so a default
+somebody else has put there since is named rather than overwritten. A
+table the kernel will not read is treated the same way; a table it says
+does not exist at all is empty, which is the first deployment of every
+box. Roll the rung back before you turn the block off, or accept
 that the route comes back whenever the block does.
 
 A custom `state_dir` is also outside what `uninstall.sh` removes, which
@@ -702,7 +705,7 @@ number that has to be right:
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
 | `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads for the prefix of an address the kernel has no rule for |
-| `way_out_radio.route` | the beacon | the route rung 3's own `ip route replace` displaced in table 100, so that a *later* process can put an operator's route back: the in-memory record died with the process that took it. Removed when the route is restored, or given up on after three starts that could not |
+| `way_out_radio.route` | the beacon | what rung 3's own `ip route replace` put in table 100 and what it displaced there, so that a *later* process can tell its own route from an operator's and put theirs back: the in-memory record died with the process that took it. Removed when the route is restored, when the rung's own route is confirmed out of the table with nothing to put back, or after three starts that could not — and **kept** when the kernel refuses the delete, when the table has moved on, or when it cannot be read |
 
 **And what it leaves outside that directory**, which the list above does
 not cover and a reader pulling a device needs:
