@@ -360,11 +360,23 @@ plainer reason: it is somebody else's code.
 
 Six are about the ledger's and README's own prose — process noise in a
 project document, a brittle `~line 8743` reference, a selftest path under
-`.superpowers/` that does not persist, absolute `/Users/derbenji` paths in
-committed JSON. The last of those is the only one with a consequence
-outside `hardware/`: a committed file naming a developer's home directory.
-It is in `hardware/`, so it stays, and it is written down here so that
-whoever may touch that tree knows it is there.
+`.superpowers/` that does not persist, absolute home-directory paths in
+committed JSON.
+
+**The last of those was the one item here with a consequence outside that
+tree, and measuring it overturned what this section first said about it.**
+It said the file was in `hardware/`, so it stays. It is not: every tracked
+file under `hardware/` was read, and **none** names a home directory —
+that half had already been fixed before this sweep looked. Seven
+occurrences were in `docs/`, which is in bounds, and one of the seven was
+in *this document*, in the sentence complaining about the others. All
+seven are gone: `~/Downloads/...` for the artwork, a repository-relative
+command instead of an absolute venv path, "the host's home directory"
+instead of a name. `test_docs.py`'s
+`test_no_tracked_file_names_a_developers_home_directory` holds every
+tracked file outside `vendor/` against it, allowing `~/`, `/Users/<you>`
+and `/Users/$USER` — a placeholder says the same thing without saying
+whose machine it was.
 
 **Ruled: all thirty-two stay, as out of bounds.** Cost if wrong: a board
 nobody has fabricated carries documentation that overstates what was
@@ -576,6 +588,45 @@ already called past the threshold, so the honest fix is the split that
 same ledger's nineteenth item asks for and not four more special cases in
 a file that is already too large to reason about. That split is a plan,
 not a minor, and naming it here is this document's whole purpose.
+
+## 21. The failover tier, after the phase ceiling closed
+
+Not a parked item when this document was written, and one by the time it
+was read: the agent-layer entry *A failover does not re-derive the
+capability tier* lost its safety half and kept its other one, so what
+remains needed a ruling rather than a plan.
+
+`TIER_LIMITS` holds four things. `max_phase` is a **boundary** -- phase 5
+is exploitation and `provider.py` says beside its own allowlist that "a
+model that cannot be relied on to follow the rules must not" get it -- and
+it is the chain's now, taken from the weakest link `config.phase_tier` can
+reach. `orchestrator_turns`, `truncate_chars` and `tool_set` are
+**budgets**, and they are still the primary's whichever link answers.
+
+**Ruled: the budgets stay as they are, and this is a decision rather than
+a deferral.** Three things could be done at the moment of failover and
+each is worse than leaving it:
+
+| Option | What it costs |
+|---|---|
+| Shrink the budgets mid-run | the tool set is the problem: the model has already been *told* which tools exist, in a conversation it is still in, so removing one mid-flight produces a call to a tool that no longer answers — a failure mode invented by the fix |
+| Abort the run on a weaker link | a fallback exists so a run survives an outage; aborting on the thing that was configured to save it makes the chain decoration |
+| Lower the whole run to the weakest link up front | `AGENT_CAPABILITY_TIER` already does exactly this, per deployment, and `_failover_tier_note` records it being decided against as a *default* because it quietly changes what an existing chain may spend |
+
+What is left is a **quality** consequence, not a safety one: a small model
+gets 20 orchestrator turns and 4000 characters of context it will use
+less well than a large one. The approval gate and the scope still stand
+between it and every action, and the phase ceiling no longer trusts it
+with exploitation.
+
+Cost if this ruling is wrong: a run that falls over to a small local model
+spends a large model's budget on it and produces a worse campaign, with
+nobody misled about it — `failover.py` logs a warning the moment the chain
+falls over, naming the link and saying the budgets do not move, and
+`/api/ai/status`, the startup log and the campaign form say it before the
+run. The entry stays in *Known limits* for that reason: it is a property
+of an arrangement, in the sense §13 gives that phrase, and not something
+left undone.
 
 ---
 

@@ -977,7 +977,14 @@ have to be distinguishable.
   weak link has the honest levers: take the link out, or give it a model the
   tier system trusts.
 
-  **What is left, and what closing it would take.** The budgets. Re-deriving
+  **What is left is ruled rather than deferred**, in
+  [`docs/superpowers/specs/2026-11-28-parked-items-rulings.md`](superpowers/specs/2026-11-28-parked-items-rulings.md)
+  § 21: the three options at the moment of failover are each worse than
+  leaving it — shrinking the budgets mid-run removes tools the model has
+  already been told about, aborting makes the fallback decoration, and
+  lowering the whole run up front is what `AGENT_CAPABILITY_TIER` is for
+  and was decided against as a *default*. What remains is a quality
+  consequence, not a safety one. The budgets. Re-deriving
   them per active link would reach the turn limit, the truncation, the tool
   set and the prompt, but only together with a change to the loop: all four
   are fixed at launch — the limits when the campaign is built, the truncation
