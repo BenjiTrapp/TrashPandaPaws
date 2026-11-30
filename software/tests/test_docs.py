@@ -589,16 +589,6 @@ def _ldap3_is_still_declared_by_impacket():
             and "netifaces" not in _read("software", "requirements.txt"))
 
 
-def _the_shipped_config_carries_a_vnc_password():
-    def walk(node):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key == "vnc_password":
-                    yield value
-                yield from walk(value)
-    return "raccoon" in list(walk(_config()))
-
-
 def _there_is_no_licence_file():
     return not any(p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING"))
                    for p in REPO.iterdir() if p.is_file())
@@ -756,7 +746,6 @@ _OPEN_FINDINGS = {
         ("four requirements files are not pinned",
          _the_requirements_files_are_not_pinned),
         ("`ldap3` is old", _ldap3_is_still_declared_by_impacket),
-        ("`vnc_password`", _the_shipped_config_carries_a_vnc_password),
         ("implant id is one per build",
          _a_beacons_implant_id_is_one_per_host),
     ],

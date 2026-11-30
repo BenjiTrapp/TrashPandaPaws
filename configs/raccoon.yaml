@@ -624,7 +624,12 @@ remote_access:
     vnc_enabled: false
     # VNC binds to 127.0.0.1 only — access via SSH tunnel
     vnc_port: 5900
-    vnc_password: "raccoon"
+    # No default, and none derived -- the same rule as c2.encryption_key,
+    # for the same reason: this file is in git. `install` refuses to set up
+    # VNC with this empty while vnc_enabled is true, and says so. Make one
+    # with:
+    #   openssl rand -base64 18
+    vnc_password: ""
     vnc_resolution: "1024x768"
 
 notifications:

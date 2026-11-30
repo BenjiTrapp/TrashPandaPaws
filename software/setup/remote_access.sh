@@ -82,7 +82,9 @@ load_config() {
     SSH_LOCAL_PORT="${SSH_LOCAL_PORT:-22}"
     SSH_KEY_TYPE="${SSH_KEY_TYPE:-ed25519}"
     VNC_PORT="${VNC_PORT:-5900}"
-    VNC_PASSWORD="${VNC_PASSWORD:-raccoon}"
+    # No default. The shipped config carries an empty value and
+    # `install_vnc` refuses rather than inventing one -- a default nobody
+    # has to choose is a default everybody keeps.
     VNC_RESOLUTION="${VNC_RESOLUTION:-1024x768}"
 }
 
@@ -209,6 +211,15 @@ install_vnc() {
     if [ "$VNC_ENABLED" != "1" ]; then
         warn "VNC disabled in config — skipping"
         return
+    fi
+
+    if [ -z "${VNC_PASSWORD:-}" ]; then
+        err "vnc_enabled is true and vnc_password is empty"
+        err "  There is no default VNC password and no default is derived,"
+        err "  the same rule c2.encryption_key follows: this config is in git."
+        err "  Set remote_access.vnc.vnc_password in ${CONFIG_FILE}."
+        err "  Make one with:  openssl rand -base64 18"
+        return 1
     fi
 
     info "Installing VNC server"

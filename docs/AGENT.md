@@ -1280,11 +1280,6 @@ made here in writing rather than by quietly relabelling a bullet.
   installed implant — but it is behind `c2.way_out.enabled`, so it is not
   a place a build can count on.
 
-- **`vnc_password` is a literal `raccoon`** in `configs/raccoon.yaml`, in a
-  file that says, in its agent section, "Secrets never go in this file,
-  because this file is in git". VNC ships disabled and binds to loopback, so
-  this is a default someone will copy rather than an open door.
-
 #### Housekeeping, but visible
 
 - **There is no `LICENSE` file.** The README carries a badge, but nothing in
