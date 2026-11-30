@@ -105,15 +105,41 @@ class TestExtraction(unittest.TestCase):
         self.assertEqual((found, unknown), (["10.0.1.5"], []))
 
     def test_never_raises_on_hostile_input(self):
+        # `assertIsInstance(result, (str, type(None)))` was the only thing
+        # said about the answer here, and `check` returns a refusal string
+        # or None by construction -- so it could not fail, and the one
+        # assertion that could (`if unknown`) ran for whichever inputs
+        # happened to produce an unknown. A ledger recorded it as
+        # "a tautological assertion that only tests half its inputs".
+        #
+        # What is said instead: a refusal is a *non-empty* string, because
+        # an empty one is falsy and every caller reads a falsy answer as
+        # "allowed"; and the `unknown` branch is asserted to have run at
+        # all, so this cannot go back to half-testing in silence.
+        refused_for_unknown = 0
         for cmd in ("", " ", "'", "nmap 'unterminated", "\x00", "nmap \udcff", "a" * 10000,
                     None, 5, b"nmap 10.0.1.5", "nmap http://[::1", "nmap 10.0.1.1-"):
-            found, unknown = scope.extract_targets(cmd)
-            self.assertIsInstance(found, list)
-            self.assertIsInstance(unknown, list)
-            result = _scope().check(cmd, _none)
-            self.assertIsInstance(result, (str, type(None)))
-            if unknown:
-                self.assertIsInstance(result, str)
+            with self.subTest(cmd=repr(cmd)[:40]):
+                found, unknown = scope.extract_targets(cmd)
+                self.assertIsInstance(found, list)
+                self.assertIsInstance(unknown, list)
+                result = _scope().check(cmd, _none)
+                if result is not None:
+                    self.assertIsInstance(result, str)
+                    self.assertTrue(
+                        result.strip(),
+                        "an empty refusal is falsy, and every caller reads "
+                        "a falsy answer as permission")
+                if unknown:
+                    self.assertTrue(
+                        result and result.strip(),
+                        "%r has targets the scope cannot read (%r) and was "
+                        "not refused" % (cmd, unknown))
+                    refused_for_unknown += 1
+        self.assertGreater(
+            refused_for_unknown, 0,
+            "no input in this list produced an unresolvable target, so the "
+            "half of this test that checks refusals never ran")
 
 
 class TestUnresolvable(unittest.TestCase):

@@ -485,11 +485,17 @@ Section 9 ruled the parked items. Six deferred minors remained:
   It matches the module's own `wait_for`, which is the consistency worth
   more than the tightness. Cost if wrong: a test that would fail takes
   20 s to say so.
-- **Ruled: the falsy-equivalence test covers 6 of the 12 routes.**
-  `from-burp`, `avenum`, `rdp` and `beacon-gen` could join it. Cost if
-  wrong: a falsy-coercion regression on one of the four uncovered routes
-  is caught by nothing. This is the one item in this section that a future
-  session should prefer to fix over re-ruling.
+- **Fixed: the falsy-equivalence test covers ten of the twelve routes.**
+  It covered six, and this entry said `from-burp`, `avenum`, `rdp` and
+  `beacon-gen` "could join it" and that a future session should prefer
+  fixing it to re-ruling it. They have joined. Nothing made them unfit --
+  each refuses an empty body before acting -- they were only untested. The
+  two that stay out have reasons: `push`, where an empty body means the
+  whole fleet, and `beacon-gist`, which asks `gh` before it reads the
+  body; the shell's three are covered in their own module. Held by
+  mutation: `_json_object` refusing a falsy body instead of reading it as
+  empty fails all ten routes, forty subtests, the four new ones among
+  them.
 - **Ruled: `test_operator_shell.py` imports helpers from
   `test_c2_server`**, coupling two modules' import side effects. Cost if
   wrong: a change to one module's import-time behaviour breaks the other
@@ -517,15 +523,37 @@ a reader meets prose that is slightly less precise than the code. Two of
 the thirteen were checked against the code and are no longer true, which
 is why they are not individually argued here.
 
-**Group B — nine test-rigour observations.** A tautological assertion that
-tests half its inputs, a search test that asserts only that nothing was
-raised, a helper that pins both ends of a range but leaves `\u007e` and
-`\u2010` untested, a timing assertion that could flake on a loaded
-machine, reversals that add a contradicting sentence rather than swap
-words. **Ruled: they stay, and they are the group a future session should
-spend its time on first**, because each one is a test that may already be
-weaker than it reads. Cost if wrong: a regression in exactly those places
-passes.
+**Group B — nine test-rigour observations, and the three that were read
+against the code.** This group was ruled "the one a future session should
+spend its time on first, because each one is a test that may already be
+weaker than it reads". Read against the code, three of the nine were
+about tests that cannot fail, and they did not all survive the reading:
+
+- `test_search_survives_fts_syntax_in_query` "asserts only that no
+  exception is raised" — **no longer true**: it saves a memory, runs five
+  hostile queries and then asserts the exact hit list.
+- `test_gemini_requires_a_key` asserted `assertNotIn(_KEY, ...)` "while
+  passing `api_key=None`, so that assertion is vacuous" — **no longer
+  true**: it asserts the refusal names what is missing.
+- `test_never_raises_on_hostile_input` "has a tautological assertion that
+  only tests half its inputs" — **true, and fixed.** `check` returns a
+  refusal string or None by construction, so `assertIsInstance(result,
+  (str, type(None)))` could not fail, and the one assertion that could
+  ran for whichever of the twelve inputs happened to produce an unknown
+  target. It now asserts a refusal is *non-empty* — an empty one is
+  falsy and every caller reads a falsy answer as permission — and that
+  the refusal branch ran at all. Both held by mutation: the unresolvable
+  refusal replaced with `""` fails nine subtests on the first, and
+  `extract_targets` returning no unknowns fails the second with "the half
+  of this test that checks refusals never ran".
+
+**Ruled: the remaining six stay.** A helper that pins both ends of a
+range but leaves `\u007e` and `\u2010` untested, a timing assertion that
+could flake on a loaded machine, reversals that add a contradicting
+sentence rather than swap words, and three notes on mutation evidence.
+Cost if wrong: a regression in exactly those places passes. None of the
+six is a test that *cannot* fail, which is what moved the three above to
+the front of the queue.
 
 **Group C — four edges of the agent layer's safety allow-list, named
 individually because they are the only ones with a security consequence.**

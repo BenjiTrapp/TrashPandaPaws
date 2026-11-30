@@ -762,9 +762,19 @@ class TestHowNineRoutesReadABodyThatIsNotAnObject(unittest.TestCase):
         # `0`, `""` and `false` as an empty body, and they keep that
         # meaning. Each answers exactly what an absent body answers. `push`
         # is left out on purpose: an empty body there means the whole fleet.
+        #
+        # Ten routes, not six. A ledger recorded that this covered 6 of the
+        # 12 and that `from-burp`, `avenum`, `rdp` and `beacon-gen` "could
+        # join it" -- they refuse an empty body before acting, so there is
+        # nothing about them that made them unfit, only untested. The six
+        # that remain outside are `push` (an empty body is the whole
+        # fleet), `beacon-gist` (it asks `gh` before reading the body),
+        # and the three the shell's own module covers.
         routes = ("/api/server/exec", "/api/server/c2-profile/lint",
                   "/api/server/c2-profile/save", "/api/opshell/open",
-                  "/api/opshell/close", "/api/opshell/keys")
+                  "/api/opshell/close", "/api/opshell/keys",
+                  "/api/server/c2-profile/from-burp", "/api/server/avenum",
+                  "/api/server/rdp", "/api/server/beacon-gen")
         headers = {"Authorization": "Bearer %s" % TEST_TOKEN}
         for route in routes:
             absent = self.client.post(route, headers=headers)
