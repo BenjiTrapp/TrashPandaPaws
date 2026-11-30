@@ -1196,14 +1196,23 @@ made here in writing rather than by quietly relabelling a bullet.
   one held, at every moment, and `test_replay.py` runs both policies over
   one trace to show it rather than asserting it.
 
-  Closing it outright still needs what it always did: refusing anything
-  *older than a window*, which needs a timestamp inside the message and
-  therefore the implant's clock — and the implant is a Pi with no RTC. The
-  alternative is a per-agent counter, which needs somewhere on the implant
-  to persist it, which a build that is a single pasted file does not have.
-  That is the same decision as [the implant id](#would-stop-a-release), and
-  it is the operator's. The cache is also per running server: a restart
-  forgets it, as it forgets `results`.
+  **What closing it outright needs, and what changed about that.** One
+  route is refusing anything *older than a window*, which needs a
+  timestamp inside the message and therefore the implant's clock — and the
+  implant is a Pi with no RTC, so that route is still shut. The other is a
+  per-agent counter, and this entry used to say it had "nowhere on the
+  implant to persist it, which a build that is a single pasted file does
+  not have". **That is no longer true**: `c2.implant_identity_file` names
+  a place, created at mode 0600 and refused under `/tmp` for the reason a
+  per-process `/tmp` would make it useless. So what is missing is no
+  longer a *place* but the counter itself — a field inside the envelope and
+  a highest-seen value per agent on the server, which is a change to the
+  wire and not a change to a cache, and it would be opt-in on the same key
+  for the same reason that key is opt-in. Named here rather than implied,
+  so the next reader does not re-derive the dead end.
+
+  The cache is also per running server: a restart forgets it, as it forgets
+  `results`.
 
 - **`ldap3` is old, and cannot be removed from the image.** Its last stable
   release is 2.9.1 (July 2021), with only release candidates of 2.10.2 since,
