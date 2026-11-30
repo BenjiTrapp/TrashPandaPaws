@@ -2897,6 +2897,56 @@ def _way_out_least_coefficient(threshold: float, reach: float = 0.0) -> int:
     return least
 
 
+def _implant_identity_path(raw) -> str:
+    """Where this implant keeps its own identity, or "" for none.
+
+    The operator's half of the implant-id finding, and what they decide is
+    **where**, because naming the place is naming the cost: an identity
+    that survives a restart is a file on a host, which is a forensic
+    artifact a build that is a single pasted file does not otherwise
+    leave. Empty -- the default, and what `configs/raccoon.yaml` ships --
+    means the derived id and nothing on disk.
+
+    Refused rather than defaulted, and the two refusals are the two ways
+    to get it silently wrong:
+
+    * **Under `/tmp`.** `raccoon-beacon.service` and
+      `raccoon-implant.service` both set `PrivateTmp=true`, so each
+      process gets its own `/tmp` and the file would be invisible to the
+      other unit and gone on the next boot. The symptom is not an error:
+      it is a new agent appearing in the fleet every restart, which reads
+      as a redeployed device. `_way_out_state_dir` refuses the same place
+      for the same reason.
+    * **Relative.** The working directory of a unit is whatever systemd
+      gave it, so a relative path names a different file depending on who
+      started the beacon.
+    """
+    if raw is None or raw == "":
+        return ""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(
+            "c2.implant_identity_file is %r. Leave it out for the derived "
+            "id and nothing on disk, or name an absolute path where this "
+            "implant may keep an identity that survives a restart"
+            % (raw,))
+    path = raw.strip()
+    if path == "/tmp" or path.startswith("/tmp/"):
+        raise ValueError(
+            "c2.implant_identity_file is %r, which is under /tmp: "
+            "raccoon-beacon.service and raccoon-implant.service both set "
+            "PrivateTmp=true, so each process would get its own private "
+            "/tmp -- the identity would be invisible to the other unit and "
+            "gone on the next boot, and the fleet would gain a new agent "
+            "every restart" % (raw,))
+    if not path.startswith("/"):
+        raise ValueError(
+            "c2.implant_identity_file is %r, which is not absolute. A "
+            "unit's working directory is whatever systemd gave it, so a "
+            "relative path names a different file depending on who started "
+            "the beacon" % (raw,))
+    return path
+
+
 def _way_out_state_dir(raw, enabled: bool) -> str:
     """Where the two files live, which may not be under `/tmp`.
 
@@ -7108,6 +7158,10 @@ class Beacon:
 
         self._c2_profile = c2.get("c2_profile", {})
 
+        # Validated here rather than at first use: a bad value has to
+        # refuse at startup, like every other block in this config.
+        self._identity_path = _implant_identity_path(
+            c2.get("implant_identity_file"))
         self._implant_id = self._generate_id()
         self._agent_id: Optional[str] = None
         self._running = False
@@ -7297,6 +7351,54 @@ class Beacon:
 
     # ── Identity ──
 
+    def _persisted_identity(self, path: str) -> Optional[str]:
+        """The identity at `path`, minted on first run, or None on failure.
+
+        None rather than an exception on purpose: an implant that cannot
+        write its identity must still check in, so the caller falls back
+        to the derived id. It is logged either way, because a silent
+        fallback is a silent re-registration -- the fleet would gain an
+        agent and nobody would know why.
+        """
+        try:
+            with open(path) as handle:
+                found = handle.read().strip()
+            if len(found) == 16:
+                int(found, 16)
+                return found
+            logger.warning(
+                "implant identity at %s is not sixteen hex characters "
+                "(%d read); minting a new one, which registers this "
+                "implant again", path, len(found))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "implant identity at %s could not be read (%s); minting a "
+                "new one, which registers this implant again", path, exc)
+        minted = os.urandom(8).hex()
+        try:
+            directory = os.path.dirname(path)
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            # Mode before content: a file that exists for a moment at the
+            # umask's permissions is a file something else could read.
+            handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                             0o600)
+            try:
+                os.write(handle, (minted + "\n").encode())
+            finally:
+                os.close(handle)
+            os.chmod(path, 0o600)
+        except OSError as exc:
+            logger.warning(
+                "implant identity could not be written to %s (%s); this "
+                "run uses the derived id and the next one will too, so two "
+                "copies of this build on this host remain one agent",
+                path, exc)
+            return None
+        return minted
+
     def _generate_id(self) -> str:
         """This implant's name, under this build's key.
 
@@ -7328,6 +7430,10 @@ class Beacon:
         forensic artifact and therefore the operator's call rather than
         this function's.
         """
+        if self._identity_path:
+            kept = self._persisted_identity(self._identity_path)
+            if kept:
+                return kept
         raw = f"{platform.node()}:{platform.machine()}"
         try:
             raw += f":{open('/sys/class/net/eth0/address').read().strip()}"

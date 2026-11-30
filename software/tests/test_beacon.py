@@ -529,6 +529,157 @@ class TestImplantId(unittest.TestCase):
                                     rendering[start:start + 16].lower())
 
 
+class TestAPersistedImplantIdentity(unittest.TestCase):
+    """`c2.implant_identity_file`, which is the operator's half of the id.
+
+    `TestImplantId` above closed the half that needed no decision: the id
+    is an HMAC under the build's key, so a hostname no longer computes it.
+    The half that was left -- two copies of **one** build on one host
+    deriving the same id -- cannot be closed by anything either copy can
+    compute. It needs something that differs between them and survives a
+    restart, and the only place to keep that is a file on the host, which
+    is a forensic artifact and therefore the operator's call.
+
+    So it is a decision the operator writes down, and what they write is
+    *where*: empty means today's derived id and nothing on disk, a path
+    means "keep an identity there". Naming the place is naming the cost.
+    """
+
+    def setUp(self):
+        import tempfile
+
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+
+    def beacon(self, path=None, **extra):
+        from software.c2.beacon import Beacon
+
+        c2 = dict(extra)
+        if path is not None:
+            c2["implant_identity_file"] = str(path)
+        return Beacon(_make_config(**c2))
+
+    # ── the default, which must not change ──
+
+    def test_without_the_key_nothing_is_written_and_the_id_is_derived(self):
+        import hashlib
+        import hmac
+        import platform
+
+        raw = "%s:%s" % (platform.node(), platform.machine())
+        try:
+            with open("/sys/class/net/eth0/address") as handle:
+                raw += ":%s" % handle.read().strip()
+        except (FileNotFoundError, PermissionError):
+            pass
+        expected = hmac.new(_KEY, raw.encode(), hashlib.sha256).hexdigest()[:16]
+        self.assertEqual(self.beacon()._implant_id, expected)
+        self.assertEqual(list(self.dir.iterdir()), [],
+                         "a build with no identity file configured wrote one")
+
+    # ── what the key buys ──
+
+    def test_the_first_run_mints_an_identity_and_keeps_it_0600(self):
+        path = self.dir / "identity"
+        ident = self.beacon(path)._implant_id
+        self.assertTrue(path.exists(), "no identity file was written")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(len(ident), 16)
+        int(ident, 16)
+        self.assertIn(ident, path.read_text())
+
+    def test_a_second_run_reads_the_same_identity(self):
+        path = self.dir / "identity"
+        first = self.beacon(path)._implant_id
+        second = self.beacon(path)._implant_id
+        self.assertEqual(first, second,
+                         "the identity did not survive a restart, so every "
+                         "boot would register a new agent")
+
+    def test_two_copies_of_one_build_on_one_host_now_differ(self):
+        # The finding, as behaviour. Same config, same key, same host --
+        # two places to keep an identity.
+        first = self.beacon(self.dir / "one")._implant_id
+        second = self.beacon(self.dir / "two")._implant_id
+        self.assertNotEqual(first, second)
+
+    def test_the_identity_is_not_the_derived_id(self):
+        # Minted rather than seeded from the host facts: an identity that
+        # is a copy of the derived id buys nothing.
+        path = self.dir / "identity"
+        self.assertNotEqual(self.beacon(path)._implant_id,
+                            self.beacon()._implant_id)
+
+    # ── refusals, which are refusals and not defaults ──
+
+    def test_a_path_under_tmp_is_refused_with_the_privatetmp_reason(self):
+        from software.c2.beacon import Beacon
+
+        for raw in ("/tmp", "/tmp/identity"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError) as ctx:
+                    Beacon(_make_config(implant_identity_file=raw))
+                said = str(ctx.exception)
+                self.assertIn("implant_identity_file", said)
+                self.assertIn("PrivateTmp", said)
+
+    def test_a_relative_path_is_refused(self):
+        from software.c2.beacon import Beacon
+
+        with self.assertRaises(ValueError) as ctx:
+            Beacon(_make_config(implant_identity_file="identity"))
+        self.assertIn("absolute", str(ctx.exception))
+
+    def test_a_non_string_is_refused_rather_than_coerced(self):
+        from software.c2.beacon import Beacon
+
+        for raw in (5, True, ["/opt/x"], {"path": "/opt/x"}):
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    Beacon(_make_config(implant_identity_file=raw))
+
+    # ── and what happens when the disk will not play ──
+
+    def test_an_unwritable_place_falls_back_rather_than_crashing(self):
+        # An implant that cannot write its identity must still check in.
+        # Logged, because a silent fallback is a silent re-registration.
+        path = self.dir / "nowhere" / "deeper" / "identity"
+        with patch("builtins.open", side_effect=PermissionError("no")):
+            with self.assertLogs("raccoon.c2", "WARNING") as logs:
+                ident = self.beacon(path)._implant_id
+        self.assertEqual(len(ident), 16)
+        self.assertTrue(any("identity" in line.lower() for line in logs.output),
+                        logs.output)
+
+    def test_a_write_that_fails_is_said_so_and_not_swallowed(self):
+        # The read failing and the write failing are two paths and two
+        # messages. A mutation found that only the first was tested: the
+        # write's `except OSError` could lose its `logger.warning` and
+        # nothing noticed, which is the silent re-registration this is
+        # supposed to make loud.
+        path = self.dir / "identity"
+        with patch("software.c2.beacon.os.open",
+                   side_effect=OSError("read-only file system")):
+            with self.assertLogs("raccoon.c2", "WARNING") as logs:
+                ident = self.beacon(path)._implant_id
+        self.assertEqual(len(ident), 16, "it did not fall back to a usable id")
+        said = " ".join(logs.output).lower()
+        self.assertIn("identity", said)
+        self.assertIn("could not be written", said)
+
+    def test_a_corrupted_file_is_replaced_and_said_so(self):
+        path = self.dir / "identity"
+        path.write_text("not hex at all\n")
+        with self.assertLogs("raccoon.c2", "WARNING") as logs:
+            ident = self.beacon(path)._implant_id
+        self.assertEqual(len(ident), 16)
+        int(ident, 16)
+        self.assertIn(ident, path.read_text(),
+                      "the corrupted file was not replaced")
+        self.assertTrue(any("identity" in line.lower() for line in logs.output),
+                        logs.output)
+
+
 # ── NTLM proxy relay ──
 
 

@@ -401,6 +401,26 @@ c2:
   # Generate with: python3 -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"
   encryption_key: ""
 
+  # Where this implant keeps an identity that survives a restart, or empty
+  # for none. Empty is the default and the smaller footprint: the id is
+  # then derived -- an HMAC under the key above over the hostname, the
+  # architecture and eth0's MAC -- which means two copies of **one** build
+  # on one host are one agent to the server and share one task queue.
+  #
+  # Naming a path is the other trade, and it is a real one: an identity
+  # that survives a restart is a file on a host, which is a forensic
+  # artifact a build that is a single pasted file does not otherwise
+  # leave. Set it when telling two implants on one host apart matters more
+  # than that file does. It is created on first run, mode 0600, sixteen
+  # hex characters of os.urandom.
+  #
+  # It must be absolute and may not be under /tmp: both units set
+  # PrivateTmp=true, so an identity there would be invisible to the other
+  # unit and gone on the next boot -- a new agent in the fleet every
+  # restart, which reads as a redeployed device. The beacon refuses both
+  # at startup rather than defaulting.
+  implant_identity_file: ""
+
   # ── Listeners: sockets THIS HOST OPENS for beacons to reach ──
   #
   # THIS HOST AS A SERVER, and the opposite of `c2.fallback` above. A listener
