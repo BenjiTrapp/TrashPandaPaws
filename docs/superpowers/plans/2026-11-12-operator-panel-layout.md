@@ -20,7 +20,7 @@
 - **Every endpoint-influenced value goes through `esc()`.** One of them is a credential.
 - **`.pcard-*`, not `.tunnel-*`.** These classes are meant to be adopted by Loot and Listeners in a follow-up.
 - Tests are `unittest`, run from the worktree root with the main checkout's interpreter:
-  `/Users/derbenji/gitRepos/TrashPandaPaws/software/.venv/bin/python -m unittest software.tests.test_tunnel_gui -v`
+  `software/.venv/bin/python -m unittest software.tests.test_tunnel_gui -v`
   Full suite: `… -m unittest discover -s software/tests -t .` — 3303 tests, green, one expected macOS skip at this plan's base.
 - There is **no JavaScript runner in this repository**. Tests assert on the served page's source and text, never on a rendered DOM. Say so where it matters rather than implying more.
 
@@ -81,7 +81,7 @@ def test_the_warning_band_uses_the_panel_s_yellow(self):
 
 - [ ] **Step 2: Run them to verify they fail**
 
-Run: `/Users/derbenji/gitRepos/TrashPandaPaws/software/.venv/bin/python -m unittest software.tests.test_tunnel_gui -v`
+Run: `software/.venv/bin/python -m unittest software.tests.test_tunnel_gui -v`
 Expected: FAIL — the page defines no `.pcard` rule.
 
 - [ ] **Step 3: Add the rules to the inline `<style>` block**

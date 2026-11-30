@@ -2926,6 +2926,50 @@ class TestTheReadmeCountsTheTiedLimits(unittest.TestCase):
     limit is sent to the sentence by this test failing.
     """
 
+    def test_no_tracked_file_names_a_developers_home_directory(self):
+        """A home directory in a tracked file is a name nobody chose to publish.
+
+        A ledger recorded this against `hardware/`, which this work could
+        not touch -- and measuring it there found **none**: that half had
+        already been fixed. Seven were in `docs/`, which is in bounds, and
+        one of the seven was in the rulings document that complained about
+        the others.
+
+        A placeholder is allowed and a real name is not, which is the only
+        distinction that matters: `~/`, `/Users/<you>` and `/Users/$USER`
+        say the same thing without saying whose machine it was. `vendor/`
+        is excluded because it is somebody else's code and out of bounds.
+        """
+        import re as _re
+        import subprocess as _sp
+
+        listed = _sp.run(["git", "-C", str(REPO), "ls-files"],
+                         capture_output=True, text=True)
+        self.assertEqual(listed.returncode, 0, "git ls-files failed")
+        names = [n for n in listed.stdout.split("\n") if n]
+        self.assertTrue(names, "read no tracked files, so this said nothing")
+
+        allowed = ("<you>", "$USER", "${USER}", "<user>", "<name>")
+        found = []
+        for name in names:
+            if name.startswith("vendor/"):
+                continue
+            path = REPO / name
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text(errors="ignore")
+            except OSError:
+                continue
+            for hit in _re.findall(r"/Users/[A-Za-z0-9._${}<>-]+", text):
+                tail = hit[len("/Users/"):]
+                if not any(tail.startswith(ok) for ok in allowed):
+                    found.append("%s: %s" % (name, hit))
+        self.assertEqual(
+            found, [],
+            "tracked files name a real home directory; use ~/ or a "
+            "placeholder:\n  " + "\n  ".join(sorted(set(found))[:10]))
+
     def test_the_readme_says_no_licence_is_granted_while_none_is(self):
         """While there is no LICENSE file, the README has to say so.
 

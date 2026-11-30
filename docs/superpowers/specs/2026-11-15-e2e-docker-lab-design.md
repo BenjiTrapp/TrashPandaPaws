@@ -83,7 +83,7 @@ Things that would make this a failure even if it ran green:
 | Container-to-container UDP | Works. A 143-byte datagram arrived and was answered. |
 | **Published** UDP ports on macOS | Do not work. `tools/listener_docker_rig.py` documents this and skips DNS and QUIC for that reason. |
 | Cross-network reachability | A container on another network cannot even resolve the name. |
-| Repo visibility in the VM | `/Users/derbenji` is mounted virtiofs; `/private/var/folders/...` is **not**. |
+| Repo visibility in the VM | the host's home directory is mounted virtiofs; `/private/var/folders/...` is **not**. |
 | `software.c2.server` imports | Fine with only `flask` and `cryptography`. No impacket at import time. |
 | Docker here | 29.5.2, `linux/aarch64`, 4 CPU, 8 GB, via colima. |
 | `docker network disconnect` on a running container | Works, and severs completely: after it the service is unreachable by name **and** by IP. |
