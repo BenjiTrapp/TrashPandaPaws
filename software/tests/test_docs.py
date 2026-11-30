@@ -3784,6 +3784,13 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("if you moved it, remove it by hand",
                    "can hold a third party's captured",
                    "why a moved state directory matters")
+        self.claim("what counts as \"a route this rung would displace\"",
+                   "the kernel's key, not the spelling",
+                   "what the rung treats as a route it may displace")
+        self.claim("and a **non-unicast** default shares the key exactly",
+                   "a reader looking for `default` at the start of the line "
+                   "misses them",
+                   "why a fail-closed default needs naming")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",
