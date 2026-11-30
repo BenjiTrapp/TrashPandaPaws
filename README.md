@@ -53,7 +53,7 @@ or an HP network printer to blend into enterprise infrastructure.
 | **SMBLoot** | Pure-Python SMB2 browser for remote share enumeration, file read, and download — no impacket on target |
 | **Automated Attack** | Optional LLM agent mode inside the operator GUI: eight-phase campaigns, a gate where eight irreversible actions are refused outright and eleven are asked about every time, fail-closed scope, a provider chain so one dead key does not end a run, and a Markdown report with every finding's proof basis and every refusal |
 | **Two listening sockets** | The agent endpoint (`--port`, `8443`) and the operator interface (`--operator-port`, `8444`, loopback only) are separate sockets, and the server decides by the socket a request arrived on, not by its path — so a request arriving on the agent side **cannot** reach the interface or the `/api/*` routes. A valid operator token does not help it, and neither does anything else: it gets the same cover reply as an unrecognised request. The token is never served in the page either; the GUI asks for it once. See [`docs/REDIRECTOR.md`](docs/REDIRECTOR.md) for putting a redirector in front of it |
-| **What is still open** | A hardening pass closed most of what an audit of the C2 found. What it did not close is written down, grouped by consequence, in *Known limits* in [`docs/AGENT.md`](docs/AGENT.md#known-limits) — and for the five of those the code can answer for, a test fails if one is fixed and its entry left in the list |
+| **What is still open** | A hardening pass closed most of what an audit of the C2 found. What it did not close is written down, grouped by consequence, in *Known limits* in [`docs/AGENT.md`](docs/AGENT.md#known-limits) — and for the four of those the code can answer for, a test fails if one is fixed and its entry left in the list |
 
 ## Architecture
 
@@ -1248,12 +1248,40 @@ This tool is intended for use in **authorized red team engagements only**.
 Unauthorized use against networks you do not own or have explicit written
 permission to test is illegal. The authors assume no liability for misuse.
 
-**No licence is granted.** There is no `LICENSE` file in this repository,
-and that means all rights are reserved — not that the terms are permissive
-and unwritten. You may read the code; nothing here gives you permission to
-use, copy, modify or distribute it. Which licence to add is an open
-decision, recorded in
-[`docs/AGENT.md` § Known limits](docs/AGENT.md#known-limits), and this
-paragraph exists so the absence is a statement rather than an oversight a
-reader has to guess at. A test holds the two together: the moment a
-`LICENSE` lands, it asks for this paragraph to go.
+### Licence
+
+This program is free software; you can redistribute it and/or modify it
+under the terms of the **GNU General Public License** as published by the
+Free Software Foundation; either **version 2** of the License, or (at your
+option) **any later version**. The full text is in
+[`LICENSE`](LICENSE), verbatim.
+
+This program is distributed in the hope that it will be useful, but
+**without any warranty**; without even the implied warranty of
+merchantability or fitness for a particular purpose. See the licence for
+details.
+
+**Why version 2 or later, and not something newer.** Of the eight lines in
+`software/requirements.txt` — the implant's whole Python surface — exactly
+one is copyleft: `scapy`, which is `GPL-2.0-only`, with no "or later"
+clause. The scout imports it to read EAPOL, DNS and TLS off the tapped
+port. GPL-2.0-only cannot be combined with GPLv3, AGPLv3 or Apache-2.0, so
+a newer licence here would let *us* distribute while leaving anyone who
+installs the implant's own requirements holding a combination they may not
+pass on. Version 2 or later is the one copyleft grant that does not lay
+that trap, and copyleft rather than MIT because a team server and an
+implant are exactly the artefact that otherwise reappears inside a closed
+commercial product.
+
+**What this covers, and what it does not.** The software under
+`software/`, `tools/`, `configs/`, `services/` and the documentation.
+`vendor/` is third-party code and keeps its own licence — `kicad-happy` is
+MIT. The hardware design files under `hardware/` have **no hardware
+licence yet**: a board is not software, and CERN-OHL or CC-BY-SA is a
+separate decision nobody has made. Nothing there has been fabricated or
+measured.
+
+The licence governs **copying**, not use. The paragraph above it governs
+use, and the two are deliberately separate: a licence clause forbidding
+unauthorised testing would make this not open source and would not stop
+anybody.

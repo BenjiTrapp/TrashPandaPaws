@@ -571,10 +571,6 @@ def _ldap3_is_still_declared_by_impacket():
             and "netifaces" not in _read("software", "requirements.txt"))
 
 
-def _there_is_no_licence_file():
-    return not any(p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING"))
-                   for p in REPO.iterdir() if p.is_file())
-
 
 class _StubLink(provider.LlmClient):
     """A chain link that fails, or keeps calling a tool, under a given name."""
@@ -730,7 +726,6 @@ _OPEN_FINDINGS = {
          _a_beacons_implant_id_is_one_per_host),
     ],
     "Housekeeping, but visible": [
-        ("no `LICENSE` file", _there_is_no_licence_file),
         ("Six commits", None),
     ],
     "Found while hardening, not by the audit": [
@@ -2983,6 +2978,52 @@ class TestTheReadmeCountsTheTiedLimits(unittest.TestCase):
             "tracked files name a real home directory; use ~/ or a "
             "placeholder:\n  " + "\n  ".join(sorted(set(found))[:10]))
 
+    # The GNU GPL version 2 text, fetched from
+    # https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt on 2026-11-30:
+    # 17984 bytes, 338 lines. The hash is the point -- a licence whose text
+    # has been edited is not that licence, and a scanner matching it by
+    # text would stop recognising it. Nothing in this repository may
+    # reword it; the project's own grant and scope live in the README.
+    _GPL2_SHA256 = ("edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56"
+                    "debc3d8739b233f6")
+
+    def test_the_licence_file_is_the_verbatim_gpl2_text(self):
+        import hashlib
+
+        path = REPO / "LICENSE"
+        self.assertTrue(path.exists(), "there is no LICENSE file")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(
+            digest, self._GPL2_SHA256,
+            "LICENSE is not the verbatim GPL-2.0 text (%d bytes); a reworded "
+            "licence is not that licence, and the project's own grant "
+            "belongs in the README instead" % path.stat().st_size)
+
+    def test_the_readme_names_the_licence_it_is_under(self):
+        """Once a LICENSE exists, the README has to say which one.
+
+        A file nobody is pointed at is a file nobody reads, and the
+        version matters here: the grant is **version 2 or any later
+        version**, which is what keeps it compatible with `scapy`, the one
+        copyleft dependency the implant actually imports and which is
+        `GPL-2.0-only`.
+        """
+        legal = README.read_text().split("## Legal", 1)
+        self.assertEqual(len(legal), 2, "README has no Legal section")
+        said = " ".join(legal[1].split())
+        # The **grant sentence**, not the words anywhere in the section.
+        # Asked the loose way first, this passed with the grant changed to
+        # version 3, because the paragraph explaining *why* version 2 still
+        # contained the words -- a check answered by its own explanation,
+        # which is the same trap `_directive_lines` carries a scar for.
+        self.assertIn(
+            "under the terms of the **GNU General Public License** as "
+            "published by the Free Software Foundation; either **version "
+            "2** of the License, or (at your option) **any later version**",
+            said,
+            "the README's Legal section does not carry the GPL's own grant "
+            "sentence for version 2 or later: %s" % said[:200])
+
     def test_the_readme_says_no_licence_is_granted_while_none_is(self):
         """While there is no LICENSE file, the README has to say so.
 
@@ -2999,7 +3040,10 @@ class TestTheReadmeCountsTheTiedLimits(unittest.TestCase):
         legal = README.read_text().split("## Legal", 1)
         self.assertEqual(len(legal), 2, "README has no Legal section")
         said = " ".join(legal[1].split()).lower()
-        if _there_is_no_licence_file():
+        # The helper this used to call lived in `_OPEN_FINDINGS`'s block and
+        # went with the entry. The question it asked is asked directly: a
+        # LICENSE either exists or it does not.
+        if not (REPO / "LICENSE").exists():
             for phrase in ("no licence", "all rights", "not grant"):
                 if phrase in said:
                     break

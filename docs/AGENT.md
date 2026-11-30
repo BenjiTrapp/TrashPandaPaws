@@ -1279,9 +1279,6 @@ made here in writing rather than by quietly relabelling a bullet.
 
 #### Housekeeping, but visible
 
-- **There is no `LICENSE` file.** The README carries a badge, but nothing in
-  the repository says what anyone may do with the code, so this is not
-  cosmetic.
 - **Six commits carrying a former contributor's company e-mail address**
   remain readable through a read-only GitHub reference, `refs/pull/2/head`.
   No push can remove them; only GitHub Support's removal flow can. Checked by
