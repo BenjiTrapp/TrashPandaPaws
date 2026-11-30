@@ -4809,6 +4809,23 @@ def _dispatch_for(agent_id: str) -> Optional[dict]:
 def _handle_result(payload: dict, crypto: ServerCrypto, data_dir: Path):
     task_id = payload.get("task_id", "")
     agent_id = payload.get("agent_id", "")
+    # A non-string names nothing, which is `_named`'s rule from the
+    # operator side of this file applied to the side a key holder
+    # reaches. Measured before this guard existed, ten shapes of
+    # `agent_id` produced four behaviours: a truthy unhashable (`["x"]`)
+    # raised on `agent_id in history` below and the catch-all answered the
+    # cover response -- which *Known limits* recorded -- while a falsy one
+    # (`[]`, `{}`) was **written**, storing a result under an id nothing
+    # can ever look up, and answering cover anyway. So the operator saw no
+    # result and the server held one.
+    #
+    # Refused rather than coerced to "": an empty string is a shape a
+    # payload can legitimately carry, and the bookkeeping it gets is a
+    # different deferred minor's territory. This settles only the
+    # non-strings, and settles them identically, because six shapes
+    # answered six ways are an oracle in themselves.
+    if not isinstance(agent_id, str):
+        return _fake_response()
     status = payload.get("status", "unknown")
     output = payload.get("output", "")
     data = payload.get("data")

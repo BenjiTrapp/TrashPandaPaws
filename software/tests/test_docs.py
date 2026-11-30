@@ -742,7 +742,6 @@ _OPEN_FINDINGS = {
         ("operator listener runs unsupervised", None),
         ("PowerShell launchers are unverified", None),
         ("no-echo test helper", None),
-        ("unhashable `agent_id`", None),
         ("`OSError`", None),
         ("do not normalise `..`", None),
         ("line continuation", None),
@@ -766,8 +765,11 @@ _DEFERRED_MERGED = 1
 # `beacon.decode_key`'s docstring that the launchers share it, which they
 # cannot, being PowerShell -- `test_c2_hardening.py` holds the corrected
 # sentence against the callers it names and against the launchers staying out
-# of the key's rule.
-_DEFERRED_FIXED = 1
+# of the key's rule. And the non-string `agent_id`, which measured worse than
+# its entry said: a truthy unhashable raised and was swallowed, while a falsy
+# one had a result *written* under it, unreachable for ever, with the reply
+# saying cover. `test_replay.py` holds one rule for all six shapes.
+_DEFERRED_FIXED = 2
 
 
 class TestTheListenersGuide(_DocCase):

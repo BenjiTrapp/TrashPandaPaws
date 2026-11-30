@@ -1327,10 +1327,13 @@ made here in writing rather than by quietly relabelling a bullet.
 
 Nineteen minor findings were deferred, each by a reviewer who judged it not
 worth holding the change for. Two say nearly the same thing and are one entry
-below; **one has since been fixed and its entry deleted** — the claim in
-`beacon.decode_key`'s docstring that the launchers share it, which they
-cannot, being PowerShell. So seventeen entries stand for nineteen findings:
-seventeen listed, one merged into another, one fixed. None is dropped, and
+below; **two have since been fixed and their entries deleted** — the claim
+in `beacon.decode_key`'s docstring that the launchers share it, which they
+cannot, being PowerShell; and the non-string `agent_id`, which measured
+worse than the entry said (a falsy unhashable id had a result *written*
+under it, unreachable for ever, while the reply said cover). So sixteen
+entries stand for nineteen findings: sixteen listed, one merged into
+another, two fixed. None is dropped, and
 the arithmetic is held by `test_docs.py` rather than by this sentence. The
 first five are the ones that are traps for a later change.
 
@@ -1362,10 +1365,6 @@ first five are the ones that are traps for a later change.
 - **The no-echo test helper has a floor.** `_assert_not_echoed` (two copies,
   in `test_c2_hardening.py`) scans every 8-character window of a key, so a
   leak of seven characters or fewer still passes.
-- **An unhashable `agent_id` raises** on `agent_id in history`, and the
-  catch-all returns the fake response. It is not an oracle, being independent
-  of registration, but it is an uncaught type error on a path any holder of
-  the key reaches.
 - **A registered agent still gets the fake response if `mkdir` or
   `write_bytes` raises `OSError`.** Judged not inducible by the sender
   (the file name is capped at 100 characters and the directory is named by

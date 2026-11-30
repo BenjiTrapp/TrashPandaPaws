@@ -754,6 +754,92 @@ class TestTheTwoHalvesMeet(ReplayCase):
             COVER, "the implant was wedged by refusing a replay")
 
 
+class TestAnAgentIdThatIsNotAStringNamesNothing(ReplayCase):
+    """A deferred minor, and the half of it the entry did not name.
+
+    It recorded: "An unhashable `agent_id` raises on `agent_id in
+    history`, and the catch-all returns the fake response. It is not an
+    oracle, being independent of registration, but it is an uncaught type
+    error on a path any holder of the key reaches."
+
+    True, and measured before the fix there were **four** behaviours
+    across ten shapes of `agent_id` on the `result` action:
+
+        ''                -> envelope, result written, agent_id ''
+        '   '             -> envelope, result written, agent_id '   '
+        []  {}            -> COVER,    result WRITTEN, agent_id []
+        ['x']  {'a': 1}   -> COVER,    nothing written
+        5  True  None 1.5 -> envelope, result written, agent_id 5
+
+    The raise is the third row. The row the entry did not mention is the
+    second: a result **stored under an unhashable id**, which nothing can
+    ever look up, while the reply said cover -- so the operator sees no
+    result and the server holds one.
+
+    One rule now, applied once: a non-string `agent_id` names nothing, so
+    the result is not written and the answer is the cover response. That
+    is `_named`'s rule from the operator side of this same file -- "either
+    one names nothing rather than crashing" -- and it makes all six
+    non-string shapes identical.
+
+    The two string rows are left exactly as they are. That a result is
+    recorded for an agent that never registered is a different deferred
+    minor with its own entry, and this fix may not quietly settle it.
+    """
+
+    NOT_A_STRING = ([], {}, ["x"], {"a": 1}, 5, True, None, 1.5)
+
+    def result(self, agent_id, task_id="t1"):
+        from software.tests.test_c2_server import logged_tracebacks
+
+        with logged_tracebacks() as tracebacks:
+            answer = self.post({"action": "result", "agent_id": agent_id,
+                                "task_id": task_id, "status": "ok",
+                                "output": "o"})
+        return answer, tracebacks
+
+    def test_no_shape_writes_a_result_under_a_non_string_id(self):
+        for bad in self.NOT_A_STRING:
+            with self.subTest(bad=repr(bad)):
+                server_mod.results.clear()
+                answer, tracebacks = self.result(bad)
+                self.assertEqual(server_mod.results, {},
+                                 "a result was stored under %r" % (bad,))
+                self.assertEqual(answer.get_json(), COVER, repr(bad))
+                self.assertEqual(tracebacks, [], repr(bad))
+
+    def test_every_non_string_shape_is_answered_the_same_way(self):
+        # The point of one rule: no shape may be distinguishable from
+        # another, or the differences are an oracle in themselves.
+        seen = set()
+        for bad in self.NOT_A_STRING:
+            server_mod.results.clear()
+            answer, _ = self.result(bad)
+            seen.add((json.dumps(answer.get_json(), sort_keys=True),
+                      answer.status_code, bool(server_mod.results)))
+        self.assertEqual(len(seen), 1,
+                         "non-string agent ids are answered in %d different "
+                         "ways: %r" % (len(seen), seen))
+
+    def test_a_string_id_is_untouched_by_this(self):
+        # Both string rows, pinned so this change cannot move them: the
+        # unregistered-agent bookkeeping is a different entry.
+        for ident in ("", "   ", "never-registered"):
+            with self.subTest(ident=repr(ident)):
+                server_mod.results.clear()
+                answer, tracebacks = self.result(ident)
+                self.assertNotEqual(answer.get_json(), COVER, repr(ident))
+                self.assertEqual(
+                    server_mod.results["t1"]["agent_id"], ident)
+                self.assertEqual(tracebacks, [])
+
+    def test_a_registered_agent_still_gets_its_result_recorded(self):
+        agent_id = self.register()
+        self.post({"action": "result", "agent_id": agent_id,
+                   "task_id": "t5", "status": "ok", "output": "done"})
+        self.assertEqual(server_mod.results["t5"]["output"], "done")
+
+
 class TestTheOldBehaviourIsGone(ReplayCase):
     def test_the_known_limits_entry_no_longer_claims_there_is_no_cache(self):
         limits = (REPO_ROOT / "docs" / "AGENT.md").read_text()
