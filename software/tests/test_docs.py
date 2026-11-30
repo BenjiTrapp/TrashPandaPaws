@@ -3838,8 +3838,11 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "fail-closed `blackhole default`",
                    "which typed defaults an operator is likeliest to hold")
         self.claim("a route held through an `ip nexthop` object",
-                   "refuses the two together",
-                   "the one route shape that cannot be put back")
+                   "restores the route verbatim",
+                   "how a nexthop-object route is put back")
+        self.claim("and the three types that **block** the install",
+                   "declined before the climb",
+                   "what a blocked table costs the radio rung")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",
