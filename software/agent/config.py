@@ -22,7 +22,9 @@ Usage:
 
     cfg = config.load(yaml_path="configs/raccoon.yaml")
     ok, reason = cfg.available()
-    campaign = config.CampaignConfig.from_form(payload, tier=cfg.capability_tier)
+    campaign = config.CampaignConfig.from_form(
+        payload, tier=config.phase_tier(cfg),
+        tier_source=config.phase_tier_source(cfg))
 """
 
 import argparse
@@ -157,17 +159,12 @@ _STATIC_BEARER_NOTE = (
 _SCRUB_MIN_LENGTH = 8
 
 
-def _failover_tier_note(cfg) -> Optional[str]:
-    """A note when a fallback is weaker than the tier the run keeps, or None.
+def _weakest_link(cfg):
+    """The weakest fallback below the run's own tier, or None.
 
-    The tier is derived once, from the primary, and a failover does not
-    re-derive it (docs/AGENT.md, Known limits), so a small last link runs
-    with the primary's limits, the highest phase among them. Lowering the
-    run's tier to the weakest link here would close that, and was decided
-    against: it would quietly change what an existing chain may do, and a
-    phase-5 engagement would be refused with nothing to say why. So the
-    operator is told instead, and the choice stays theirs. Nothing about the
-    run changes.
+    One scan, three readers: the note an operator is shown, the phase
+    ceiling a campaign is held to, and the sentence that says which link
+    lowered it. They disagreed once when each had its own copy.
     """
     order = list(llm_provider.TIER_LIMITS)  # strongest first
     kept = cfg.capability_tier
@@ -179,15 +176,78 @@ def _failover_tier_note(cfg) -> Optional[str]:
         if order.index(tier) > order.index(kept if weakest is None
                                            else weakest[0]):
             weakest = (tier, number, link)
+    return weakest
+
+
+def phase_tier(cfg) -> str:
+    """The tier a campaign's **phase ceiling** is taken from.
+
+    The weakest tier the chain can reach, not the primary's, and the
+    reasoning is the split this makes between a budget and a boundary.
+
+    `TIER_LIMITS` holds four things. `orchestrator_turns`,
+    `truncate_chars` and `tool_set` are budgets: spending a full tier's
+    budget on a small model wastes a run. `max_phase` is not a budget --
+    phase 5 is exploitation, and `provider.py` says so where the "full"
+    allowlist is defined: "a model that cannot be relied on to follow the
+    rules must not" get it. *Known limits* named the consequence exactly:
+    a model the tier system would not trust with phase 5 could be handed
+    phase 5 by a failover.
+
+    So the boundary is the chain's and the budgets stay the primary's.
+    That is deliberately narrower than lowering the run's tier, which
+    `_failover_tier_note` below records as decided against for two
+    reasons -- it would quietly change what an existing chain may do, and
+    a phase-5 engagement would be refused with nothing to say why. Both
+    are answered rather than overruled: nothing about the budgets changes,
+    and the refusal names the link (`phase_tier_source`), as does the note
+    in `/api/ai/status`, the startup log and the campaign form.
+
+    An operator who wants phase 5 with a weak link in the chain has the
+    same two levers as before, and they are now the honest ones: take the
+    link out of the chain, or give it a model the tier system trusts.
+    """
+    weakest = _weakest_link(cfg)
+    return weakest[0] if weakest else cfg.capability_tier
+
+
+def phase_tier_source(cfg) -> Optional[str]:
+    """Which link the phase ceiling came from, for a refusal to name."""
+    weakest = _weakest_link(cfg)
     if weakest is None:
         return None
     tier, number, link = weakest
-    return ("fallback %d (%s / %s) is %r on its own, but a failover keeps "
-            "this run's tier %r on every link, highest phase %d included; "
-            "AGENT_CAPABILITY_TIER=%s holds the whole run, the primary too, "
-            "to that link's limits"
-            % (number, link.provider, link.model, tier, kept,
-               llm_provider.TIER_LIMITS[kept]["max_phase"], tier))
+    return "fallback %d (%s / %s)" % (number, link.provider, link.model)
+
+
+def _failover_tier_note(cfg) -> Optional[str]:
+    """A note when a fallback is weaker than the tier the run keeps, or None.
+
+    The tier is derived once, from the primary, and a failover does not
+    re-derive it (docs/AGENT.md, Known limits), so a small last link runs
+    with the primary's **budgets** -- its turns, its truncation, its tool
+    set. Lowering those to the weakest link here was decided against and
+    still is: it would quietly change what an existing chain may do.
+
+    The **phase ceiling** is no longer among them. It is a safety
+    boundary rather than a budget, so `phase_tier` above takes it from
+    the weakest link the chain can reach, and this note says which link
+    and what it cost. That is the half of the old objection that was
+    worth keeping: a refusal with nothing to say why.
+    """
+    weakest = _weakest_link(cfg)
+    if weakest is None:
+        return None
+    tier, number, link = weakest
+    return ("fallback %d (%s / %s) is %r on its own, so this run's highest "
+            "phase is %d and not %d -- a failover must not be handed a "
+            "phase the tier system would not trust that model with. Its "
+            "turns, output and tool set are still this run's tier %r; "
+            "AGENT_CAPABILITY_TIER=%s holds those to that link's limits too"
+            % (number, link.provider, link.model, tier,
+               llm_provider.TIER_LIMITS[tier]["max_phase"],
+               llm_provider.TIER_LIMITS[cfg.capability_tier]["max_phase"],
+               cfg.capability_tier, tier))
 
 
 @dataclass(frozen=True)
@@ -702,7 +762,8 @@ class CampaignConfig:
     limit_scan_rate: bool = True
 
     @classmethod
-    def from_form(cls, payload: dict, *, tier: str) -> "CampaignConfig":
+    def from_form(cls, payload: dict, *, tier: str,
+                  tier_source: Optional[str] = None) -> "CampaignConfig":
         """The form's payload as a campaign, with the tier's ceiling applied.
 
         The risk profile is the base; a field the form supplies explicitly
@@ -742,7 +803,8 @@ class CampaignConfig:
 
         return cls(
             beacons=beacons, scope_allow=allow, scope_deny=deny,
-            phases=_phases(payload, tier), risk_profile=profile,
+            phases=_phases(payload, tier, tier_source),
+            risk_profile=profile,
             ev_threshold=pick("ev_threshold", _to_float, base["ev_threshold"]),
             p_detect_prior=pick("p_detect_prior", _bounded(_to_float, 0, 1),
                                 base["p_detect_prior"]),
@@ -799,7 +861,8 @@ def _string_list(payload: dict, key: str) -> List[str]:
     return items
 
 
-def _phases(payload: dict, tier: str) -> Set[int]:
+def _phases(payload: dict, tier: str,
+            tier_source: Optional[str] = None) -> Set[int]:
     raw = payload.get("phases")
     if raw is None:
         requested = set(_DEFAULT_PHASES)
@@ -817,7 +880,13 @@ def _phases(payload: dict, tier: str) -> Set[int]:
     # exploitation must not get it because a form asked.
     allowed = {p for p in requested if p <= ceiling}
     if not allowed:
+        # `tier_source` when the ceiling came from a fallback rather than
+        # the primary, because a refusal that names only the tier reads
+        # like the operator's own override did it.
         raise ConfigError(
             "none of the requested phases %s are available at capability "
-            "tier %r (highest phase %d)" % (sorted(requested), tier, ceiling))
+            "tier %r (highest phase %d)%s"
+            % (sorted(requested), tier, ceiling,
+               "; that tier is %s's, the weakest link in the chain"
+               % tier_source if tier_source else ""))
     return allowed

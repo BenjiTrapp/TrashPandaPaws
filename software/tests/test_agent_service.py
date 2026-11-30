@@ -283,6 +283,31 @@ class TestStatusWithProvider(_ServiceCase):
 # ── Opsec warnings ──
 
 
+
+class TestStatusReportsTheChainsPhaseCeiling(_ServiceCase):
+    """The form reads `max_phase`; the config refuses above the chain's.
+
+    If this reported the primary's ceiling, the form would offer a phase
+    the next request refuses -- the "refused with nothing to say why"
+    failure the phase-ceiling change was careful not to create.
+    """
+
+    async def get_application(self):
+        self.rig = _rig(
+            client=mock.MockClient([]), capability_tier="full",
+            fallbacks=(config.FallbackLink(
+                provider="local", model="tiny-0.5b",
+                base_url="http://127.0.0.1:1/v1", api_key=None),))
+        return self.rig.app
+
+    async def test_the_budgets_tier_is_still_reported(self):
+        body = await (await self.get("/status")).json()
+        self.assertEqual(body["tier"], "full")
+
+    async def test_max_phase_is_the_weakest_links(self):
+        body = await (await self.get("/status")).json()
+        self.assertEqual(body["max_phase"], 3)
+
 class TestOpsecWarningsReachStatus(_ServiceCase):
     async def get_application(self):
         self.rig = _rig(client=_slow_client())

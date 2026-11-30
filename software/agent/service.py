@@ -220,8 +220,17 @@ class _Service:
             "provider": self.cfg.provider, "model": self.cfg.model,
             # With the highest phase the tier allows, so the form can say
             # why phase 5 is locked instead of only greying it out.
+            #
+            # `tier` is the budgets' tier -- turns, output, tools -- and
+            # `max_phase` is the **chain's**, from `config.phase_tier`,
+            # because that is what a campaign is held to. They differ when
+            # a fallback is weaker than the primary, and reporting the
+            # primary's ceiling here would have the form offer a phase the
+            # next request refuses. `reason` carries the note that names
+            # the link.
             "tier": tier,
-            "max_phase": provider.TIER_LIMITS.get(tier, {}).get("max_phase"),
+            "max_phase": provider.TIER_LIMITS.get(
+                config.phase_tier(self.cfg), {}).get("max_phase"),
             # The chain after the primary, in the order it is tried. A
             # chain nobody can see is a chain nobody trusts: the moment it
             # matters is the moment a campaign is running on the fallback
@@ -367,7 +376,8 @@ class _Service:
             return _error(400, "the request body is not valid JSON")
         try:
             campaign_cfg = config.CampaignConfig.from_form(
-                form, tier=self.cfg.capability_tier)
+                form, tier=config.phase_tier(self.cfg),
+                tier_source=config.phase_tier_source(self.cfg))
         except config.ConfigError as exc:
             return _error(400, str(exc))
         # After the form, so a bad one is still a 400, and before anything is
@@ -531,7 +541,8 @@ class _Service:
                                % _PROMPT_MAX)
         try:
             campaign_cfg = config.CampaignConfig.from_form(
-                body.get("campaign"), tier=self.cfg.capability_tier)
+                body.get("campaign"), tier=config.phase_tier(self.cfg),
+                tier_source=config.phase_tier_source(self.cfg))
         except config.ConfigError as exc:
             return _error(400, str(exc))
         sid = queries.create_schedule(

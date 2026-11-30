@@ -781,6 +781,148 @@ class TestCampaignForm(unittest.TestCase):
 
 # ── The shipped configs/raccoon.yaml ──
 
+class TestThePhaseCeilingHoldsForEveryLinkInTheChain(unittest.TestCase):
+    """`max_phase` is a safety boundary, so it is the chain's and not the
+    primary's.
+
+    *Known limits* records that a failover keeps the primary's tier on
+    every link, and names the part of that which is a safety question
+    rather than a budget one: "a model the tier system would not trust
+    with phase 5 can be handed phase 5 by a failover". Phase 5 is
+    exploitation. The turn limit, the truncation and the tool set are
+    budgets -- spending them on a small model wastes a run; handing it
+    exploitation does something else.
+
+    So the ceiling is taken from the weakest tier the chain can reach.
+    Nothing else moves: the run still holds the primary's turns, output
+    and tools, which is what the entry's remaining half is about, and
+    `AGENT_CAPABILITY_TIER` still lowers *everything* when an operator
+    wants that.
+    """
+
+    def _cfg(self, fallbacks, **llm):
+        block = {"provider": "anthropic", "model": "claude-sonnet-4-5",
+                 "fallbacks": fallbacks}
+        block.update(llm)
+        return config.load(argv=[], yaml_path=_yaml({"agent": {"llm": block}}),
+                           env={"AGENT_API_KEY": "primary"})
+
+    FORM = {"beacons": ["r1"], "scope_allow": ["10.0.0.0/24"]}
+
+    def test_a_full_primary_alone_still_reaches_phase_five(self):
+        # The no-regression half: a chain with no weak link is unchanged.
+        cfg = self._cfg([])
+        self.assertEqual(cfg.capability_tier, "full")
+        self.assertEqual(config.phase_tier(cfg), "full")
+        campaign = config.CampaignConfig.from_form(
+            dict(self.FORM, phases=[1, 2, 3, 4, 5]),
+            tier=config.phase_tier(cfg))
+        self.assertIn(5, campaign.phases)
+
+    def test_a_small_local_fallback_takes_phase_five_away(self):
+        # `capability_tier` puts a local model under the billion floor at
+        # "minimal", whose ceiling is phase 3.
+        cfg = self._cfg([{"provider": "local", "model": "tiny-0.5b",
+                          "base_url": "http://127.0.0.1:1/v1"}])
+        self.assertEqual(cfg.capability_tier, "full")
+        self.assertEqual(provider.capability_tier("tiny-0.5b", "local"),
+                         "minimal")
+        self.assertEqual(config.phase_tier(cfg), "minimal")
+        campaign = config.CampaignConfig.from_form(
+            dict(self.FORM, phases=[1, 2, 3, 4, 5]),
+            tier=config.phase_tier(cfg))
+        self.assertEqual(campaign.phases, {1, 2, 3})
+
+    def test_a_form_asking_only_for_phase_five_is_refused_by_name(self):
+        cfg = self._cfg([{"provider": "local", "model": "tiny-0.5b",
+                          "base_url": "http://127.0.0.1:1/v1"}])
+        with self.assertRaises(config.ConfigError) as ctx:
+            config.CampaignConfig.from_form(
+                dict(self.FORM, phases=[5]), tier=config.phase_tier(cfg),
+                tier_source=config.phase_tier_source(cfg))
+        said = str(ctx.exception)
+        # The tier alone is not "by name": `'minimal'` in a refusal reads
+        # like the operator's own AGENT_CAPABILITY_TIER did it. The link
+        # has to be in there. Asserting only the tier was a hole in this
+        # test -- dropping `tier_source` from the message left it green.
+        for part in ("minimal", "highest phase 3", "fallback 1",
+                     "local / tiny-0.5b", "weakest link"):
+            self.assertIn(part, said)
+
+    def test_the_weakest_link_decides_and_not_the_last_one(self):
+        # Two fallbacks of different strength, the weaker one **first**, so
+        # an implementation that reads the end of the list rather than the
+        # weakest of it returns "reduced" and fails here. A second
+        # anthropic link cannot be used for this: the chain refuses a
+        # fallback that repeats the primary, which is its own guard.
+        cfg = self._cfg([{"provider": "local", "model": "tiny-0.5b",
+                          "base_url": "http://127.0.0.1:1/v1"},
+                         {"provider": "local", "model": "llama3:70b",
+                          "base_url": "http://127.0.0.1:2/v1"}])
+        # 70B is above the 30B floor, so this link is "reduced" -- weaker
+        # than the full primary and stronger than the 0.5B one.
+        self.assertEqual(provider.capability_tier("llama3:70b", "local"),
+                         "reduced")
+        self.assertEqual(config.phase_tier(cfg), "minimal")
+
+    def test_the_budgets_are_still_the_primarys(self):
+        # The entry's remaining half, asserted so that closing the phase
+        # question cannot be mistaken for closing the whole entry: turns,
+        # output and tools still come from `capability_tier`.
+        cfg = self._cfg([{"provider": "local", "model": "tiny-0.5b",
+                          "base_url": "http://127.0.0.1:1/v1"}])
+        limits = provider.TIER_LIMITS[cfg.capability_tier]
+        self.assertEqual(limits["orchestrator_turns"],
+                         provider.TIER_LIMITS["full"]["orchestrator_turns"])
+        self.assertEqual(limits["tool_set"], "all")
+
+    def test_an_operator_override_still_lowers_everything(self):
+        cfg = self._cfg([], provider="local", model="tiny-0.5b")
+        self.assertEqual(cfg.capability_tier, "minimal")
+        self.assertEqual(config.phase_tier(cfg), "minimal")
+
+    def test_every_campaign_built_from_a_config_uses_the_chains_ceiling(self):
+        # The four call sites, held by their source: a fix that changed
+        # one of them and left three would close nothing in practice.
+        import re as _re
+
+        for name in ("config.py", "scheduler.py", "service.py"):
+            text = (Path(__file__).resolve().parent.parent
+                    / "agent" / name).read_text()
+            # `CampaignConfig.from_form(`, so the definition of
+            # `from_form` itself is not read as a call of it -- the first
+            # version matched its own `def` line.
+            calls = _re.findall(
+                r"CampaignConfig\.from_form\((?:[^()]|\([^()]*\))*\)", text)
+            # Non-empty, or this guard passes by finding nothing -- the
+            # scar `_directive_lines` in test_docs.py carries and the one
+            # a tautological `or True` I briefly left here would have
+            # re-opened.
+            self.assertTrue(
+                calls, "%s holds no CampaignConfig.from_form call, so this "
+                       "guard read nothing and agreed with everything" % name)
+            for call in calls:
+                flat = " ".join(call.split())
+                with self.subTest(file=name, call=call[:60]):
+                    # Stated as what the call **must** say, not as a list
+                    # of spellings it must avoid. The first version of
+                    # this banned `tier=cfg.capability_tier` and
+                    # `service.py` writes `tier=self.cfg.capability_tier`,
+                    # so reverting a call site there left this green --
+                    # measured by mutation, which is the only reason it
+                    # was found.
+                    self.assertIn(
+                        "tier=config.phase_tier(", flat,
+                        "%s builds a campaign without the chain's phase "
+                        "ceiling, so a weak fallback keeps the primary's "
+                        "highest phase: %s" % (name, flat[:120]))
+                    self.assertIn(
+                        "tier_source=config.phase_tier_source(", flat,
+                        "%s builds a campaign whose refusal cannot name "
+                        "the link that lowered the ceiling: %s"
+                        % (name, flat[:120]))
+
+
 class TestShippedYaml(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -1145,8 +1287,16 @@ class TestAWeakerFallbackIsANoteNotADowngrade(unittest.TestCase):
         ok, reason = cfg.available()
         self.assertTrue(ok, reason)
         self.assertEqual(cfg.capability_tier, "full")
+        # This asked for "highest phase 5", which was the note's old claim:
+        # the run *keeps* the primary's phase ceiling on every link. That
+        # stopped being true when `phase_tier` made the ceiling the
+        # chain's, so the note now says which phase the run actually gets
+        # and which one it would have had. Both numbers, because a note
+        # naming only the new one does not tell the operator what the weak
+        # link cost them.
         for said in ("fallback 1", "ollama / qwen2.5:7b", "'minimal'",
-                     "'full'", "highest phase 5", "AGENT_CAPABILITY_TIER"):
+                     "'full'", "highest phase is 3 and not 5",
+                     "turns, output and tool set", "AGENT_CAPABILITY_TIER"):
             self.assertIn(said, reason)
         self.assertNotIn(_FAKE_KEY, reason)
 

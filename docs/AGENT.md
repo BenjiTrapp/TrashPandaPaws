@@ -943,41 +943,53 @@ have to be distinguishable.
 
 ### The agent layer
 
-- **A failover does not re-derive the capability tier.** The tier is worked
-  out once, at startup, from the primary provider and model (`config.load`),
-  and a run reads its limits from that single value for its whole life. A
-  chain whose primary is `full` therefore keeps `full` limits on every link:
-  20 orchestrator turns, 4000 characters of output kept, every tool, and a
-  phase ceiling of 5, including when the link answering is a small local model
-  that the tier system would have put at `minimal` or `reduced` had it been
-  the primary. `max_phase` is a safety boundary, and here a model the tier
-  system would not trust with phase 5 can be handed phase 5 by a failover. The
-  approval gate and the scope are not affected and still stand between that
-  model and an action. This predates the provider work and is more reachable
-  now that a [model on the Pi](#a-model-on-the-pi) is a documented fallback.
-  It is not silent: when a fallback's own tier is below the run's,
-  `/api/ai/status`, the startup log and the campaign form carry a note naming
-  that link, its tier, and the tier the run keeps. The note changes nothing.
+- **A failover does not re-derive the capability tier's budgets.** The tier
+  is worked out once, at startup, from the primary provider and model
+  (`config.load`), and a run reads its limits from that single value for its
+  whole life. A chain whose primary is `full` therefore keeps `full`
+  **budgets** on every link: 20 orchestrator turns, 4000 characters of output
+  kept, and every tool — including when the link answering is a small local
+  model that the tier system would have put at `minimal` or `reduced` had it
+  been the primary. This predates the provider work and is more reachable now
+  that a [model on the Pi](#a-model-on-the-pi) is a documented fallback.
 
-  **What re-deriving the tier per active link would and would not reach.** It
-  would reach the turn limit, the truncation, the tool set and the prompt, but
-  only together with a change to the loop: all four are fixed at launch (the
-  limits when the campaign is built, the truncation when it starts, the
-  prompt, the tools and the turn limit when each loop is begun), so a failover
-  partway through a run would also need the loop to read them again. It would
-  not reach the phases: `max_phase` is applied once, when the form becomes a
-  `CampaignConfig`, before any model has been asked, so a run started at
-  phase 5 on a `full` primary keeps phase 5 whichever link answers. Closing
-  that half needs a cap or an abort at the moment of failover, which is
-  separate work. A fix that only re-reads the tier leaves this entry half
-  true: it should then be cut down to the phase ceiling, not deleted. A fix
-  that instead gives the whole run the weakest link's tier, in `config.load`,
-  closes both halves, the phases included, and the entry goes. The test that
-  ties this entry watches the turn limit, with the tier taken from
-  `config.load` and the run driven through a failover, so either fix turns it
-  red. Until then, put the weakest model you would accept as the whole run's
-  tier in `AGENT_CAPABILITY_TIER`, which also lowers the phases the form may
-  select.
+  **The phase ceiling is no longer among them, and that was the half with a
+  safety consequence.** This entry used to say that `max_phase` is a safety
+  boundary and that "a model the tier system would not trust with phase 5 can
+  be handed phase 5 by a failover". It cannot now: `config.phase_tier` takes
+  the ceiling from the weakest tier the chain can reach, so a chain with a
+  0.5B local link offers phases 1–3 whatever the primary is, and a form asking
+  only for phase 5 is refused with the link named. `TIER_LIMITS` holds four
+  things and this is the split between them — turns, output and tools are
+  budgets, where spending a full tier's on a small model wastes a run;
+  `max_phase` is a boundary, where phase 5 is exploitation and `provider.py`
+  says beside its own allowlist that "a model that cannot be relied on to
+  follow the rules must not" get it.
+
+  That fix is deliberately narrower than the one `_failover_tier_note` records
+  as decided against — lowering the *run's* tier to the weakest link — and
+  both of that decision's reasons are answered rather than overruled. It does
+  not quietly change what an existing chain may spend, because the budgets do
+  not move; and a refused phase-5 engagement is no longer "refused with
+  nothing to say why", because the refusal names the link and the note in
+  `/api/ai/status`, the startup log and the campaign form says which phase the
+  run gets and which it would have had. An operator who wants phase 5 with a
+  weak link has the honest levers: take the link out, or give it a model the
+  tier system trusts.
+
+  **What is left, and what closing it would take.** The budgets. Re-deriving
+  them per active link would reach the turn limit, the truncation, the tool
+  set and the prompt, but only together with a change to the loop: all four
+  are fixed at launch — the limits when the campaign is built, the truncation
+  when it starts, the prompt, the tools and the turn limit when each loop is
+  begun — so a failover partway through a run would also need the loop to read
+  them again. It is not silent in the meantime: the note names the link, its
+  tier, and what the run keeps. The test that ties this entry watches the turn
+  limit, with the tier taken from `config.load` and the run driven through a
+  failover, so a fix there turns it red. Until then,
+  `AGENT_CAPABILITY_TIER=<weakest>` holds the whole run — the primary too — to
+  that link's limits, which is the one lever that lowers the budgets as well.
+
 - **Wifi phases 6–8 are unreachable.** `max_phase` tops out at 5 for every
   capability tier, so the wifi chain cannot be selected yet. Monitor mode
   has only ever been mock-tested here: the Pi's onboard WLAN is the only

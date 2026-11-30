@@ -232,7 +232,9 @@ def _load_config(row, cfg):
         raise _Refused("the stored campaign form is not valid JSON") from None
     # The tier of the agent as it is now, not as it was when the schedule was
     # created: the ceiling on phases is the agent's, not the schedule's.
-    return config.CampaignConfig.from_form(form, tier=cfg.capability_tier)
+    return config.CampaignConfig.from_form(
+        form, tier=config.phase_tier(cfg),
+        tier_source=config.phase_tier_source(cfg))
 
 
 def _beacon_conflict(manager, campaign_cfg) -> Optional[str]:
