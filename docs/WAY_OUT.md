@@ -393,11 +393,27 @@ a multipath spec runs to the end of the line, so an appended table is a
 syntax error for the one route shape this rung takes the trouble to
 join from `ip route show`'s continuation lines.
 
-A route held through an `ip nexthop` object is the one shape that cannot
-be put back at all: `ip route show` prints the id *and* the hop it
-resolved to, and `ip route replace` refuses the two together. That is
-reported rather than retried, and `nac_bypass` makes the same ruling
-about the main table's default.
+A route held through an `ip nexthop` object goes back **by its id**:
+`ip route show` prints the id *and* the hop it resolved to, and
+`ip route replace` refuses those two together — so the printed spec is
+not a spec `ip` takes, while `ip route replace table 100 default nhid 7`
+restores the route verbatim, a group included, where it brings every leg
+back. Measured. An earlier version of this read the first half and
+dropped the record, which threw away a route one command could restore
+under a trail line saying nothing could be done. (`nac_bypass` still
+refuses `nhid` outright, and that stays: its teardown bounces the
+bridge, which takes the nexthop object with it, so there the id names
+nothing by the time the replay runs. This rung bounces nothing of the
+operator's.)
+
+And the three types that **block** the install rather than dying to it
+are declined before the climb, not discovered by making it. With a
+`broadcast`, `anycast` or `multicast` default in table 100 the kernel
+refuses to validate this rung's gateway at all, and an operator's route
+is not going away — so every climb for the life of the deployment
+associated with the open SSID and completed a whole DHCP exchange under
+a cover hostname before finding out, which is the loudest thing this
+implant does. It costs one `ip route show` to know instead.
 
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left

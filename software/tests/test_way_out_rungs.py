@@ -47,6 +47,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from software.c2 import beacon as beacon_mod
+from software.c2.beacon import (
+    _WAY_OUT_RADIO_ROUTE_TRIES)
 from software.c2.beacon import read_way_out_policy
 from software.scout import handoff
 from software.tests import test_egress_decider as _decider
@@ -582,7 +584,10 @@ class RadioCase(RungCase):
         # fixture invented is not a fixture.
         self.sysfs_root = os.path.join(self.root, "sysfs-case")
         os.makedirs(os.path.join(self.sysfs_root, "wlan0"), exist_ok=True)
-        for name, text in (("operstate", "down\n"), ("flags", "0x1002\n")):
+        # `operstate` contradicts `flags` here too, for the reason
+        # `sysfs()` gives: nothing reads it, and a reader that did would
+        # answer backwards.
+        for name, text in (("operstate", "up\n"), ("flags", "0x1002\n")):
             with open(os.path.join(self.sysfs_root, "wlan0", name),
                       "w") as handle:
                 handle.write(text)
@@ -620,7 +625,6 @@ class RadioCase(RungCase):
         # rollback that cannot see the first attempt's address.
         rules = self.kernel_rules
         addresses = self.kernel_addresses
-        self.kernel_elsewhere = getattr(self, "kernel_elsewhere", {})
 
         def route_key(spec):
             """A route's key as the kernel keys it, not as `ip` spells it.
@@ -646,8 +650,20 @@ class RadioCase(RungCase):
             # destination, so it modelled all four as a *different* key
             # -- the opposite of the kernel, and in the same direction
             # the metric-blind and tos-blind versions were wrong.
+            # **From the code's own tuple, not a copy of it.** This
+            # was the four fail-closed names, written when the constant
+            # held four -- and the commit that took the constant to
+            # eight left this behind. `broadcast`, `anycast` and
+            # `multicast` were covered by accident, because the arm
+            # below refuses those replaces outright, so the one name
+            # this missed was `local`: the canonical TPROXY recipe, the
+            # headline of that commit, and the one route the kernel
+            # destroys that this fake kept. Measured on a real kernel:
+            # `local default dev lo scope host` in table 100, then `ip
+            # route replace default via X dev Y table 100`, and the
+            # table holds only the unicast default afterwards.
             where = parts[0] if parts else ""
-            if where in ("blackhole", "unreachable", "prohibit", "throw"):
+            if where in beacon_mod._RADIO_ROUTE_TYPES:
                 where = parts[1] if len(parts) > 1 else where
             return (where, metric, tos)
 
@@ -682,7 +698,37 @@ class RadioCase(RungCase):
                        self.kernel_table_names.get(rule_table, rule_table)))
             return "".join(lines)
 
+        def host_sysfs():
+            """A directory for every device this fixture's kernel names.
+
+            The tree had `wlan0` and nothing else, so every device an
+            operator's route runs through -- `eth9`, `mgmt0`, `lo` --
+            read as "does not exist any more" to the replay's device
+            check. That check only reached the sweep until the teardown
+            was given the same guard; the fixture then had to answer for
+            a host, not for one interface.
+
+            Devices a *record* names are deliberately **not** created:
+            a record naming a device that is gone is a case several
+            tests are about.
+            """
+            # The devices this fixture's own `ip -o addr show` names,
+            # so sysfs and `ip` agree about what this host has, plus
+            # every device an operator's route in that table runs
+            # through.
+            named = ({"wlan0", "lo", "eth0"}
+                     | set(self.kernel_elsewhere.values()))
+            for spec in self.kernel_table_routes:
+                words = spec.split()
+                named.update(words[where + 1]
+                             for where, word in enumerate(words)
+                             if word == "dev" and where + 1 < len(words))
+            for name in named:
+                os.makedirs(os.path.join(self.sysfs_root, name),
+                            exist_ok=True)
+
         def run(argv, timeout=30):
+            host_sysfs()
             ran.append(list(argv))
             # **The refusal first, and before the two reads as well.**
             # It used to sit under them, so a test could not model a
@@ -905,6 +951,13 @@ class RadioCase(RungCase):
                     return 2, "RTNETLINK answers: No such process\n"
                 self.kernel_table_routes.remove(wanted)
             elif argv[:4] == ["ip", "route", "flush", "table"]:
+                # **Nothing in `beacon.py` runs this**, and a test says
+                # so: the rollback flushed the table once, which deletes
+                # every route an operator has in it on devices this rung
+                # has never named. The arm is kept because a fake that
+                # answered `(0, "")` to a flush would model the opposite
+                # of the kernel on the day something ran one again --
+                # which is how three of this machine's defects started.
                 self.kernel_table_routes[:] = []
             elif (argv[:3][:2] == ["ip", "link"] and argv[2:3] == ["set"]
                   and argv[-1] in ("up", "down")):
@@ -1397,11 +1450,20 @@ class TestTheRadioVerb(RadioCase):
         `unknown` or `down` for an administratively-up radio that has
         not associated, measured. A fixture with only the second could
         not tell "nobody brought it up" from "up, no carrier".
+
+        And by default the two **disagree**, which is what makes the
+        second file load-bearing rather than decoration: `operstate`
+        carries the opposite of `flags` unless a test says otherwise, so
+        a reader that took it would answer every one of these questions
+        backwards. Written down because nothing in the implant reads it,
+        and a file nothing reads is the shape of a fixture arm that
+        stops meaning anything.
         """
         root = os.path.join(self.root, "sysfs-%s-%s" % (state, operstate))
         os.makedirs(os.path.join(root, iface), exist_ok=True)
         with open(os.path.join(root, iface, "operstate"), "w") as handle:
-            handle.write((operstate or state) + "\n")
+            handle.write((operstate or ("down" if state == "up" else "up"))
+                         + "\n")
         with open(os.path.join(root, iface, "flags"), "w") as handle:
             handle.write("0x1003\n" if state == "up" else "0x1002\n")
         patcher = mock.patch.object(beacon_mod, "_RADIO_SYSFS", root)
@@ -2273,6 +2335,40 @@ class TestTheRadioVerb(RadioCase):
                                  "a count of %r was carried through: %r"
                                  % (count, record))
 
+    def test_a_sweep_with_no_radio_did_not_end_the_client_either(self):
+        # `not radio` read as "nothing to do" in that branch's verdict,
+        # so a sweep that could not name a device said it finished while
+        # an orphaned `dhclient` -- the residue this feature's own page
+        # builds its detection argument on -- went unsignalled. The pid
+        # is in `_WAY_OUT_RADIO_PID` for whoever reads the log.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.kernel_addresses.clear()        # the lease expired
+        self.kernel_table_routes[:] = []
+        self.assertTrue(self.kernel_rules)
+
+        restarted = self.beacon(tap=self.open_ssid())
+        ran = self.radio(restarted)
+        with mock.patch.object(restarted, "_radio_iface",
+                               lambda: (None, "no wireless interface")):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                restarted._way_out_sweep_radio()
+
+        self.assertEqual(self.kernel_rules, [],
+                         "the mark was left behind")
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if c.startswith("dhclient")], [],
+                         "a client was released on a device this sweep "
+                         "cannot name: %r" % (joined,))
+        self.assertIn("was not ended", "\n".join(logs.output))
+        swept = [entry for entry in self.trail(restarted)
+                 if entry.get("event") == "sweep"][-1]
+        self.assertFalse(swept["rolled"],
+                         "a sweep that ended no client said it finished: %r"
+                         % (swept,))
+
     def test_a_client_the_sweep_could_not_end_is_not_a_clean_sweep(self):
         # That branch logged "the rule and this rung's own DHCP client
         # was all there was to remove" without reading the status, so an
@@ -2813,6 +2909,154 @@ class TestTheRadioVerb(RadioCase):
         self.assertEqual(self.kernel_table_routes, [])
         self.assertIsNone(second._radio_ledger())
 
+    def test_a_record_this_process_cannot_write_is_not_claimed_as_dropped(
+            self):
+        # `_way_out_write` logs a failure and returns, which it says
+        # "costs the operator the trail and nothing else" -- true of
+        # every other file this feature writes and not of this one. On a
+        # read-only `/opt` or a full disk the give-up left the
+        # displacement on record while its own sentence said the record
+        # had been dropped, and `tries` never advanced: a three-start
+        # bound that is no bound, with the same line at every start for
+        # ever.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.kernel_addresses["10.77.0.9"] = 24
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        mine = beacon._radio_ledger()["installed"]
+        self.kernel_table_routes[:] = [mine]
+
+        self.radio(beacon, fail_at="ip route replace")
+        with mock.patch.object(beacon, "_way_out_write", lambda *a, **k: None):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                _spec, _rolled, refused = beacon._radio_replay_ledger(True)
+
+        self.assertIn("could not be brought up to date",
+                      "\n".join(logs.output))
+        self.assertIn("cannot write", refused,
+                      "the sentence claims a count that is not on the disk: "
+                      "%r" % refused)
+        self.assertEqual(beacon._radio_ledger()["displaced"], theirs,
+                         "this test needs the write to have been swallowed")
+
+        # And the **give-up** arm, which is the one whose sentence was
+        # flatly false: it said "the displacement is dropped after 3
+        # starts" about a record it had not changed.
+        record = beacon._radio_ledger()
+        record["tries"] = _WAY_OUT_RADIO_ROUTE_TRIES - 1
+        beacon._way_out_write("way_out_radio.route", record)
+        self.radio(beacon, fail_at="ip route replace")
+        with mock.patch.object(beacon, "_way_out_write", lambda *a, **k: None):
+            _spec, _rolled, refused = beacon._radio_replay_ledger(True)
+
+        self.assertIn("could not be dropped", refused,
+                      "the record was claimed as dropped by a process that "
+                      "cannot write it: %r" % refused)
+        self.assertEqual(beacon._radio_ledger()["displaced"], theirs)
+
+    def test_a_teardown_that_cannot_read_an_address_still_names_the_table(
+            self):
+        # Four ways out of the rollback past the replay, and only the
+        # last said anything about the table this rung writes to --
+        # `held` was not even read on the other three. They return
+        # `False`, so nothing was false, but these are the paths where
+        # the kernel could not be asked something, which is when an
+        # operator needs both facts rather than one.
+        first = self.beacon(tap=self.open_ssid())
+        self.onboard(first)
+        self.radio(first)
+        self.assertNotIn("[error]", first._exec_egress("radio"))
+        mine = first._radio_ledger()["installed"]
+        self.kernel_addresses["10.88.0.1"] = 24     # keeps the route alive
+        self.assertIn(mine, self.kernel_table_routes)
+
+        # A fresh process: no `_radio_route`, so no `ip route del`, so
+        # the route is still there when the read-back fails.
+        second = self.beacon(tap=self.open_ssid())
+        self.onboard(second)
+        self.radio(second, fail_at="ip -o addr show dev")
+        answer, rolled = second._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a step of this rung failed")
+
+        self.assertIn("cannot say that it is clean", answer,
+                      "this test needs the address read-back to have "
+                      "failed: %r" % answer)
+        self.assertIn(mine, answer,
+                      "a sentence that names what the kernel could not be "
+                      "asked and not the route still in the table: %r"
+                      % answer)
+        self.assertFalse(rolled)
+
+    def test_the_teardowns_replay_is_guarded_like_the_sweeps(self):
+        # The sweep's replay got a shape check, an `nhid` ruling and a
+        # device check; the teardown's, five screens up, got none of
+        # them -- and `self._radio_displaced` is filled **from the
+        # record** whenever the attempt displaced nothing of its own. So
+        # the one durable, externally-writable input the sweep refuses
+        # to hand to `ip route replace` unvalidated was handed over
+        # here directly. One guard for the question now.
+        for spec, says in (
+                ("default via 10.0.0.1 dev gone0", "does not exist any more"),
+                ("nonsense", "is not a shape"),
+                ("local 10.0.0.0/8 dev lo", "is not a shape")):
+            with self.subTest(spec=spec):
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
+                record = beacon._radio_ledger()
+                record["displaced"] = spec
+                beacon._way_out_write("way_out_radio.route", record)
+
+                # A repeat, so the carry-forward fills the in-memory
+                # ledger from the file -- which is the path that gets
+                # the unvalidated spec to the kernel.
+                self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
+                self.assertEqual(beacon._radio_displaced, spec)
+
+                ran = self.radio(beacon)
+                with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                    answer, rolled = beacon._radio_rollback_report(
+                        "wlan0", "192.168.9.42", "a step of this rung failed")
+
+                joined = [" ".join(argv) for argv in ran]
+                self.assertEqual(
+                    [c for c in joined if "route replace" in c], [],
+                    "a spec the sweep would refuse was handed to the "
+                    "kernel by the teardown: %r" % (joined,))
+                self.assertIn(says, "\n".join(logs.output))
+                self.assertIn("not put back", answer)
+                self.assertFalse(rolled)
+                self.assertEqual(beacon._radio_ledger()["displaced"], "",
+                                 "a displacement nothing can replay is "
+                                 "still claimed")
+                self.reset_kernel()
+
+    def test_the_teardown_puts_a_nexthop_object_route_back_by_its_id(self):
+        # The sibling of the sweep's own `nhid` path: one guard, so both
+        # replays strip the resolved legs and hand back the id.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default nhid 7 via 10.0.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.kernel_addresses["10.0.0.9"] = 24
+        ran = self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, theirs)
+        del ran[:]
+
+        beacon.stop()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace table 100 default nhid 7", joined,
+                      "the teardown dropped a route one command could put "
+                      "back: %r" % (joined,))
+        self.assertIsNone(beacon._radio_ledger())
+
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then
         # said "every step has been rolled back" without looking in the
@@ -2926,6 +3170,37 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("is not a shape", swept["outcome"])
         self.assertIn("displacement is dropped", swept["outcome"])
 
+        # **And the terminal state**, which is the last thing the trail
+        # ever says about an operator's lost route and was pinned by
+        # nothing: a contradictory clause -- "kept for 0 more start(s)"
+        # at the moment the displacement is dropped -- passed the whole
+        # module. The other arm's wording is asserted above; this is the
+        # one that ends.
+        fourth = self.beacon(tap=self.open_ssid())
+        self.onboard(fourth)
+        ours = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [ours]
+        self.kernel_addresses["10.77.0.9"] = 24
+        self.radio(fourth)
+        self.assertNotIn("[error]", fourth._exec_egress("radio"))
+        mine = fourth._radio_ledger()["installed"]
+
+        outcomes = []
+        for start in (1, 2, 3):
+            later = self.beacon(tap=self.open_ssid())
+            self.onboard(later)
+            self.kernel_table_routes[:] = [mine]
+            self.radio(later, fail_at="ip route replace")
+            later._way_out_sweep_radio()
+            outcomes.append([entry for entry in self.trail(later)
+                             if entry.get("event") == "sweep"][-1]["outcome"])
+
+        self.assertIn("kept for 2 more start(s)", outcomes[0])
+        self.assertIn("kept for 1 more start(s)", outcomes[1])
+        self.assertIn("dropped after 3 starts", outcomes[2],
+                      "the last thing the trail says about the route is "
+                      "not that it was given up on: %r" % (outcomes[2],))
+
     def test_a_refused_replay_still_reports_what_the_kernel_holds(self):
         # The refusal used to `return` above the read-back -- and this
         # method's closing argument is that the exit status is the wrong
@@ -3013,14 +3288,33 @@ class TestTheRadioVerb(RadioCase):
                 beacon = self.beacon(tap=self.open_ssid())
                 self.onboard(beacon)
                 self.kernel_table_routes[:] = [theirs]
-                self.radio(beacon)
+                ran = self.radio(beacon)
                 self.assertNotIn("[error]", beacon._exec_egress("radio"))
 
                 self.assertEqual(beacon._radio_displaced, theirs,
                                  "an operator's `%s` default was destroyed "
                                  "with nothing recording it: %r"
                                  % (kind, beacon._radio_displaced))
+                # **The install took it out**, which is the half the
+                # fixture got wrong for `local` and is what makes the
+                # assertion below mean "put back" rather than "never
+                # removed": the fake's key normalised four of the eight
+                # type words, so for `local` the route simply stayed and
+                # the test passed on the opposite branch.
+                self.assertEqual(self.kernel_table_routes,
+                                 ["default via 192.168.9.1 dev wlan0"],
+                                 "the install left the operator's `%s` "
+                                 "default in the table, so nothing here "
+                                 "is about putting it back: %r"
+                                 % (kind, self.kernel_table_routes))
+                del ran[:]
+
                 beacon.stop()
+
+                joined = [" ".join(argv) for argv in ran]
+                self.assertIn("ip route replace table 100 %s" % theirs,
+                              joined,
+                              "it was not replayed: %r" % (joined,))
                 self.assertIn(theirs, self.kernel_table_routes,
                               "it was not put back: %r"
                               % (self.kernel_table_routes,))
@@ -3032,7 +3326,7 @@ class TestTheRadioVerb(RadioCase):
                 beacon = self.beacon(tap=self.open_ssid())
                 self.onboard(beacon)
                 self.kernel_table_routes[:] = [theirs]
-                self.radio(beacon)
+                ran = self.radio(beacon)
 
                 answer = beacon._exec_egress("radio")
 
@@ -3046,18 +3340,50 @@ class TestTheRadioVerb(RadioCase):
                 self.assertIsNone(beacon._radio_ledger(),
                                   "a displacement that never happened is on "
                                   "record")
+
+                # **And the attempt is not made at all**, which is the
+                # rule this file applies to four other radio refusals:
+                # the kernel will not validate this rung's gateway while
+                # a route of that type is in the table, and an
+                # operator's route is not going away -- so every climb
+                # for the life of the deployment associated with the
+                # open SSID and completed a whole DHCP exchange under a
+                # cover hostname before finding out. The loudest thing
+                # this implant does, spent on a refusal readable for the
+                # price of one `ip route show`.
+                reason = beacon._egress_nothing_to_work_on("radio")
+                self.assertIn("refuses this rung's gateway", reason,
+                              "the gate does not decline a climb the "
+                              "kernel guarantees it will refuse: %r"
+                              % reason)
+                del ran[:]
+                self.assertIsNone(beacon._egress_task("radio"),
+                                  "the decider offered the climb anyway")
+                joined = [" ".join(argv) for argv in ran]
+                self.assertEqual(
+                    [c for c in joined
+                     if c.startswith(("iw ", "dhclient", "ip addr replace",
+                                      "ip link set"))], [],
+                    "the radio went on the air to discover a refusal the "
+                    "table already guaranteed: %r" % (joined,))
                 self.reset_kernel()
 
-    def test_a_record_held_through_a_nexthop_object_is_not_replayed(self):
+    def test_a_record_held_through_a_nexthop_object_goes_back_by_its_id(self):
         # `ip route show` prints one as `default nhid 7 via 10.0.0.1 dev
-        # d0` -- the id *and* the hop it resolved to -- and `ip route
-        # replace` answers `Error: Nexthop specification and nexthop id
-        # are mutually exclusive.`, exit 2: the spec `ip` prints is not
-        # a spec `ip` takes. Measured. So this record can never come
-        # true, and spending three starts on it means three `rolled:
-        # false` lines on the trail for a route nothing can put back.
-        # `nac_bypass._displaced_routes` refuses `nhid` by name; this is
-        # that ruling one file over.
+        # d0` -- the id *and* the hop it resolved to -- and handing that
+        # back is `Error: Nexthop specification and nexthop id are
+        # mutually exclusive.`, exit 2. So the *printed spec* is not a
+        # spec `ip` takes; the **route** is, and `ip route replace table
+        # 100 default nhid 7` restores it verbatim -- measured, for a
+        # single hop and for a group, where it brings both legs back.
+        #
+        # An earlier version read the first fact and dropped the record,
+        # which threw away an operator's route that one command could
+        # have restored, under a trail line saying nothing could be
+        # done. `nac_bypass` still refuses `nhid` outright and that
+        # stays: its teardown bounces the bridge, which takes the
+        # nexthop object with it, so there the id names nothing by the
+        # time the replay runs.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
         theirs = "default nhid 7 via 10.0.0.1 dev wlan0"
@@ -3078,20 +3404,15 @@ class TestTheRadioVerb(RadioCase):
             beacon._radio_replay_ledger(True)
 
         joined = [" ".join(argv) for argv in ran]
-        self.assertEqual([c for c in joined if "route replace" in c], [],
-                         "a spec the kernel refuses was handed to it: %r"
-                         % (joined,))
-        self.assertIn("`ip nexthop` object", "\n".join(logs.output))
-        record = beacon._radio_ledger()
-        self.assertIsNotNone(record,
-                             "giving up took `installed` with it")
-        self.assertEqual(record["displaced"], "",
-                         "a displacement nothing can replay is still "
-                         "claimed: %r" % (record,))
-        self.assertEqual(record["installed"], mine)
-        self.assertNotIn("tries", record,
-                         "a start was spent on a record that cannot come "
-                         "true: %r" % (record,))
+        self.assertIn("ip route replace table 100 default nhid 7", joined,
+                      "the route was dropped rather than put back by its "
+                      "id: %r" % (joined,))
+        self.assertEqual([c for c in joined
+                          if "route replace" in c and "via" in c], [],
+                         "the printed spec was handed back, which the "
+                         "kernel refuses: %r" % (joined,))
+        self.assertIsNone(beacon._radio_ledger(),
+                          "the record outlived the replay that used it")
 
     def test_a_typed_route_that_is_not_a_default_is_refused(self):
         # The shape check asked its question in two steps -- zero the
@@ -3122,6 +3443,34 @@ class TestTheRadioVerb(RadioCase):
                     [c for c in joined if "route replace" in c], [],
                     "a record that is not a default this rung writes went "
                     "to the kernel: %r" % (joined,))
+
+    def test_a_typed_record_with_a_device_is_replayed_by_the_sweep(self):
+        # `local default dev lo scope host` -- the TPROXY recipe -- is
+        # the typed shape that *does* carry a device, so it is the one
+        # that meets the replay's device check. Written straight into
+        # the record rather than seeded in the table, because that is
+        # the state a killed process leaves and because it is what makes
+        # the fixture's sysfs tree answer for a host rather than for one
+        # interface.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "local default dev lo scope host"
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        record = beacon._radio_ledger()
+        record["displaced"] = theirs
+        beacon._way_out_write("way_out_radio.route", record)
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace table 100 %s" % theirs, joined,
+                      "a typed record naming a device that exists was "
+                      "refused: %r" % (joined,))
+        self.assertIn(theirs, self.kernel_table_routes)
 
     def test_a_non_unicast_record_is_replayed_rather_than_refused(self):
         # It has no `dev` at all -- `blackhole default` is the whole
@@ -4120,6 +4469,72 @@ class TestTheRadioVerb(RadioCase):
                          "a route this rung found already there was deleted "
                          "by name: %r" % (joined,))
         self.assertEqual(self.kernel_table_routes, [theirs])
+
+    def test_an_operators_identical_route_is_not_called_this_rungs(self):
+        # The half of that reading the record got wrong. The install
+        # decides the route is not its own -- rightly, and issues no
+        # `del` -- and then recorded `installed: <that route>` anyway,
+        # twenty lines before the decision was made. Both readers of
+        # `installed` take it as proof of ownership, so:
+        #
+        #   * the teardown answered "table 100 still holds `<the
+        #     operator's route>`, the route this rung installed, so it
+        #     is **not** clean", with `rolled` false;
+        #   * rung 4 reads that `rolled` to write "an address, an
+        #     association and a DHCP client may be left on the radio" at
+        #     the moment of the one irreversible move -- with no rule,
+        #     no address and no client on the device;
+        #   * and the startup sweep repeated the accusation at **every
+        #     start for ever**, because its retirement needs `route !=
+        #     installed` and that could never become true.
+        #
+        # Measured on a real kernel across four processes.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 192.168.9.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.kernel_addresses["192.168.9.7"] = 24
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_route, "",
+                         "this test needs the install to have disowned the "
+                         "route it found")
+        self.assertIsNone(beacon._radio_ledger(),
+                          "the record claims a route this rung decided was "
+                          "somebody else's")
+        # **And the file is not there at all**, rather than there and
+        # reading as nothing: this page counts the files this feature
+        # puts on a device whose forensic footprint is the one number
+        # it says has to be right, and a record with neither half is
+        # not a record.
+        self.assertFalse(
+            os.path.exists(os.path.join(beacon._way_out_state_dir,
+                                        "way_out_radio.route")),
+            "a record with nothing to say was left on the disk")
+
+        answer, rolled = beacon._radio_rollback_report(
+            "wlan0", "192.168.9.42", "a step of this rung failed")
+
+        self.assertTrue(rolled,
+                        "the teardown called an operator's own route its "
+                        "own residue: %r" % answer)
+        self.assertNotIn("not** clean", answer)
+        self.assertIn(theirs, self.kernel_table_routes)
+
+        # And three later starts say nothing, rather than repeating it.
+        for start in (1, 2, 3):
+            with self.subTest(start=start):
+                again = self.beacon(tap=self.open_ssid())
+                self.onboard(again)
+                self.radio(again)
+                before = len([entry for entry in self.trail(again)
+                              if entry.get("event") == "sweep"])
+                again._way_out_sweep_radio()
+                after = [entry for entry in self.trail(again)
+                         if entry.get("event") == "sweep"]
+                self.assertEqual(len(after), before,
+                                 "a start wrote a sweep line about an "
+                                 "operator's own route: %r" % (after[-1:],))
 
     def test_a_repeat_does_not_record_its_own_route_as_displaced(self):
         # A repeat is the ordinary case -- no verb tests its own result
