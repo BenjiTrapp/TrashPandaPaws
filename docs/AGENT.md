@@ -1293,8 +1293,23 @@ made here in writing rather than by quietly relabelling a bullet.
 - **Six commits carrying a former contributor's company e-mail address**
   remain readable through a read-only GitHub reference, `refs/pull/2/head`.
   No push can remove them; only GitHub Support's removal flow can. Checked by
-  fetching that reference into a scratch repository: six commits, none of
-  them reachable from a branch here.
+  fetching that reference into a scratch repository: forty-one commits on
+  that reference, six of them carrying that address, none reachable from a
+  branch here.
+
+  **A `.mailmap` was proposed as the non-destructive mitigation and
+  measured instead of adopted, because it makes this worse.** Every
+  mailmap form that maps *from* an address has to carry that address, and
+  the measurement is that **no tracked file in this repository names it
+  today** — so the entry would move the exposure from "readable by
+  fetching an unreachable pull reference" to "in a tracked file at the
+  repository root, in every clone, for ever". The form that maps by author
+  name alone carries no address, but the three names on that reference are
+  one person's variants spread across all forty-one commits, so it
+  singles out nothing; and neither form changes what the reference itself
+  shows. The mitigation that looks free is the one that publishes the
+  thing. This paragraph exists so the next reader does not re-derive it,
+  and it names neither the address nor its domain for the same reason.
 
 #### Found while hardening, not by the audit
 
