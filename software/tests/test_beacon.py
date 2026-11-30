@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from software.tests import way_out_scratch
 from tools.demo_env import key_b64, random_key
 
 _KEY = random_key()
@@ -546,10 +547,15 @@ class TestAPersistedImplantIdentity(unittest.TestCase):
     """
 
     def setUp(self):
-        import tempfile
-
-        self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        # `way_out_scratch.scratch`, not `tempfile.mkdtemp()`, and the
+        # reason is this module's own validator: `tempfile.gettempdir()`
+        # **is** `/tmp` on Linux, and `_implant_identity_path` refuses
+        # `/tmp` by name. Written with `mkdtemp` first, these ten tests
+        # passed on macOS -- where the default is `/var/folders/...` --
+        # and raised that refusal on every Linux runner. That is the third
+        # time this rule has caught a harness in this repository, and
+        # `way_out_scratch` is the module the first two left behind.
+        self.dir = Path(way_out_scratch.scratch(self, "raccoon-identity-"))
 
     def beacon(self, path=None, **extra):
         from software.c2.beacon import Beacon
