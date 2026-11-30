@@ -777,26 +777,54 @@ def _is_local(host: str) -> bool:
                 "ip6-loopback", "loopback"):
         return False
     parts = name.split(".")
-    numeric = all(part and not (set(part) - set("0123456789"))
-                  for part in parts)
-    # **Every spelling of an address is an address.** `inet_aton` takes
-    # one, two, three and four parts and hex forms, so `134744072`,
-    # `0x08080808` and `8.8` all reach `getaddrinfo` as 8.8.8.8 or
-    # 8.0.0.8 -- measured. Read as "a name, not an address", each of
-    # them was accepted and the portal replay then posted to a public
-    # host, which is the one thing this function exists to refuse.
+    # **Every spelling of an address is an address, and only one
+    # spelling may be judged.** `inet_aton` -- which is what
+    # `getaddrinfo` uses for a numeric host -- takes one, two, three and
+    # four parts, decimal *and octal and hex per part*. So `134744072`,
+    # `0x08080808` and `8.8` all reach the resolver as 8.8.8.8 or
+    # 8.0.0.8, and read as "a name, not an address" each of them was
+    # accepted and the replay posted to a public host.
     #
-    # A host made only of digits and dots is an address spelling, and a
-    # `0x...` one is too; everything else is a name, which is the test
-    # that keeps a portal called `portal.de` a name rather than a hex
-    # literal.
-    spelled = (not (set(name) - set("0123456789.")) or
-               (name.startswith("0x")
-                and not (set(name[2:]) - set("0123456789abcdef"))
-                and len(name) > 2))
-    if spelled and (not numeric or len(parts) != 4):
-        return False           # an address, and not one of these ranges
-    if not numeric or len(parts) != 4:
+    # And the part-wise bases were the hole this check had left. Measured
+    # on Linux, which is where this runs:
+    #
+    #   172.016.0.1     -> 172.14.0.1    public
+    #   172.00016.0.1   -> 172.14.0.1    public
+    #   172.0x20.0.1    -> 172.32.0.1    public
+    #
+    # All three passed, because `int("016")` is 16 while the resolver
+    # reads `016` as octal 14, and `0x20` was not "digits and dots" so
+    # it fell through to "a name". A forged redirect naming
+    # `172.016.0.1` therefore bought one replayed POST, with an
+    # attacker's body, to an address off this network -- and a planted
+    # borrow file bought *every later check-in* through a public proxy
+    # carrying a third party's captured corporate credential. That is
+    # verbatim what this guard exists to bound.
+    #
+    # So the rule is: a host that looks like a number in any base must
+    # be a **canonical dotted quad** -- four decimal parts, no leading
+    # zeros, each at most 255 -- or it is refused. A real portal
+    # redirect and a real proxy are never spelled any other way, so the
+    # spelling itself is the answer, which is the reading the `@` test
+    # above already takes. Everything that does not look like a number
+    # is still a name, which is what keeps a portal called `portal.de`
+    # a name rather than a hex literal.
+    def _octet(part):
+        return bool(part) and len(part) <= 3 and not (
+            set(part) - set("0123456789")) and (
+            part == "0" or not part.startswith("0")) and int(part) <= 255
+
+    def _base_any(part):
+        return bool(part) and (
+            not (set(part) - set("0123456789"))
+            or (part.startswith("0x") and len(part) > 2
+                and not (set(part[2:]) - set("0123456789abcdef"))))
+
+    numeric = len(parts) == 4 and all(_octet(part) for part in parts)
+    spelled = all(_base_any(part) for part in parts)
+    if spelled and not numeric:
+        return False           # an address, and not one this may judge
+    if not numeric:
         return True            # a name, not an address
     if name.startswith(_PRIVATE_PREFIXES):
         return True

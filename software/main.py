@@ -401,6 +401,56 @@ def way_out_identity_poller(config):
                           % why)
         return None
 
+    def shutdown():
+        """Stop a sequence that started and has not become active yet.
+
+        **The third caller of `_stop_the_sequence`, and the one the
+        other two were written for.** `poll` holds the bypass in
+        `attempt` until `_watch` sees `_phase == "active"`, which takes
+        up to `_SEQUENCE_DEADLINE` -- and only then is it appended to
+        `components`, which is the list `_stop_each` walks. So a
+        shutdown inside that window saw none of it:
+
+          * `_running` stayed true and nothing called `stop()`;
+          * the sequence's thread is `daemon=True`, so it died with the
+            process -- mid-sequence, possibly with `_go_silent`'s four
+            DROP rules on the bridge and no record of them;
+          * `trigger.taken(...)` was never written, so `pending()` is
+            still true and `was_started()` still false.
+
+        Measured across two processes: the second one starts the
+        sequence **again**, with `attempt["was"]` None -- so the
+        swapped-host guard `identity_taken()` exists to arm is
+        disarmed, which `_watch`'s own comment calls "a second one is
+        what a port-security violation is". And
+        `raccoon-implant.service` is `Restart=always, RestartSec=10`,
+        so a crash or a `systemctl restart` within 180 s of rung 4
+        firing re-runs the one irreversible move by itself, up to the
+        unit's burst limit, with a reboot resetting the counter.
+
+        Recorded as the failure it is, like the deadline's arm, so the
+        rung stays spent: the alternative is re-running the move at
+        every boot until a host happens to be awake, which is the
+        per-cycle retry the one-shot exists to prevent.
+        """
+        bypass = attempt["bypass"]
+        if bypass is None:
+            return
+        attempt["bypass"] = None
+        stopped = _stop_the_sequence(bypass)
+        did = _stopped_clause(stopped,
+                              getattr(bypass, "_rewrite_attempted", False))
+        waited = time.time() - attempt["at"]
+        logger.error(
+            "This process is shutting down %.0f s into the way out's rung 4, "
+            "before it became active (phase %r). The sequence %s.",
+            waited, getattr(bypass, "_phase", "?"), did)
+        if not attempt["restoring"]:
+            trigger.taken(
+                "the implant shut down %.0f s into the sequence, before it "
+                "took the host's identity: %s" % (waited, did))
+
+    poll.shutdown = shutdown
     return poll
 
 
@@ -596,6 +646,11 @@ def main():
                 identity_poller = None
 
     logger.info("Shutdown initiated")
+    # **Before `_stop_each`, because this one is not in that list.** A
+    # rung-4 sequence that has started and not yet become active is held
+    # by the poller, not by `components` -- see `poll.shutdown`.
+    if identity_poller is not None:
+        identity_poller.shutdown()
     _stop_each(components)
 
     if config["sniffer"]["enabled"]:

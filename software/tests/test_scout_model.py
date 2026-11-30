@@ -181,6 +181,37 @@ class TestWhatCountsAsAnAnswer(ValidationCase):
         got = self.validated({"verb": "gsocket", "why": "x" * 5000})
         self.assertLessEqual(len(got["why"]), 500)
 
+    def test_a_reply_is_bounded_where_the_bytes_arrive(self):
+        # `_ARGUMENT_MAX` and `_WHY_MAX` cut the two free-text fields
+        # *after* the read, for the stated reason that they come from a
+        # model whose output this implant does not control -- and the
+        # read itself had no cap at all, on a 4 GB device, where
+        # `evidence.py` bounds every container it keeps for the same
+        # reason. The bound belongs where the others are.
+        import io
+
+        class Reply(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        asked = []
+
+        class Opener(object):
+            def open(self, _request, timeout=None):
+                asked.append(timeout)
+                return Reply(b"x" * (model_mod._REPLY_MAX * 4))
+
+        with mock.patch.object(model_mod.urllib.request, "build_opener",
+                               lambda *_a: Opener()):
+            raw = model_mod._open(mock.Mock(), timeout=5)
+
+        self.assertEqual(len(raw), model_mod._REPLY_MAX,
+                         "an answer four times the bound came through whole")
+        self.assertEqual(asked, [5], "the timeout is not passed through")
+
     def test_an_argument_is_kept_short_too(self):
         # `why` was cut to 500 and this field was bounded by nothing --
         # and it is the one that *crosses two process boundaries into a

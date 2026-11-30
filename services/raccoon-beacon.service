@@ -23,6 +23,14 @@ ExecStart=/opt/raccoon/venv/bin/python -m software.c2.beacon_standalone
 Restart=on-failure
 RestartSec=60
 
+# **Long enough for the radio rung's rollback to finish**, for the
+# reason `raccoon-implant.service` states in full: the rung-3 teardown
+# is bounded by its own 30 s per command, ten commands deep, so systemd's
+# default 90 s made an ordinary restart a SIGKILL mid-rollback -- and
+# the `event: rollback` trail line is appended after the rollback
+# returns, so an interrupted one leaves no line at all.
+TimeoutStopSec=330
+
 StandardOutput=null
 StandardError=null
 SyslogIdentifier=raccoon-beacon

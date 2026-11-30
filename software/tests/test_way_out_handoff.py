@@ -1320,7 +1320,18 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                      "10.0.0.1@8.8.8.8", "10.0.0.1@evil.example",
                      "10.0.0.1:8080@evil.example", "8.8.8.8?x=", "8.8.8.8#",
                      "8.8.8.8 ", "10.0.0.1/x", "p\uff41ypal.lan",
-                     "xn--80ak6aa92e"):
+                     "xn--80ak6aa92e",
+                     # **Per-octet bases**, which this sweep had only
+                     # whole-string: `inet_aton` reads each part in its
+                     # own base, so `016` is octal 14 and `0x20` is 32,
+                     # while `int("016")` is 16 -- so all three of these
+                     # passed `16 <= int(parts[1]) <= 31` and named a
+                     # **public** address. Measured on Linux through
+                     # `getaddrinfo`.
+                     "172.016.0.1", "172.00016.0.1", "172.0x20.0.1",
+                     "172.16.0.01", "10.016.0.1", "192.168.016.1",
+                     "172.0010.0.1", "0172.16.0.1", "172.16.0x0.1",
+                     "10.256.0.1", "192.168.999.1", "169.254.300.1"):
             with self.subTest(host=host):
                 self.assertEqual(
                     beacon_mod._way_out_on_this_network(host),
@@ -1338,7 +1349,22 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
                      "localhost:11434", "localhost.localdomain",
                      "ip6-localhost", "0.0.0.0", "10.0.0.1@8.8.8.8",
                      "10.0.0.1:8080@evil.example", "8.8.8.8?x=",
-                     "8.8.8.8#", "10.0.0.1/x", "p\uff41ypal.lan"):
+                     "8.8.8.8#", "10.0.0.1/x", "p\uff41ypal.lan",
+                     # The three the resolver sends off this network
+                     # while the old reading called them private, and
+                     # the ones that merely are not canonical: a real
+                     # portal redirect and a real proxy are never
+                     # spelled this way, so the spelling is the answer.
+                     "172.016.0.1", "172.00016.0.1", "172.0x20.0.1",
+                     "172.16.0.01", "10.016.0.1", "192.168.016.1",
+                     "0172.16.0.1", "172.16.0x0.1", "172.256.0.1",
+                     # And a part out of range inside a prefix the
+                     # *text* test would have accepted: `10.256.0.1`
+                     # passed on `startswith("10.")` alone, and it is
+                     # not an address at all -- `inet_aton` refuses
+                     # 256, so the resolver treats the whole thing as a
+                     # name and a search domain decides where it goes.
+                     "10.256.0.1", "192.168.999.1", "169.254.300.1"):
             with self.subTest(refused=host):
                 self.assertFalse(beacon_mod._way_out_on_this_network(host))
         # A value that is not a string at all is refused rather than

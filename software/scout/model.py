@@ -77,6 +77,10 @@ _WHY_MAX = 500
 # the one artefact meant to outlive an outage. `why` was cut to 500 for
 # exactly that reason and this one was not.
 _ARGUMENT_MAX = 200
+# And the whole reply, read on a 4 GB device from a server this process
+# started: a decision is a few hundred bytes of JSON, and `json.loads`
+# is what reads it.
+_REPLY_MAX = 1 << 20
 
 _PROMPT = """You decide one thing for a network implant that has lost its \
 connection to its own server, and nothing else.
@@ -270,7 +274,17 @@ def _open(request, timeout) -> bytes:
     """
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=timeout) as reply:
-        return reply.read()
+        # **Bounded where the bytes arrive**, not only where the fields
+        # are read. `_ARGUMENT_MAX` and `_WHY_MAX` cut the two free-text
+        # fields *after* this, for the stated reason that they come from
+        # a model whose output this implant does not control -- and this
+        # read had no cap at all, on a 4 GB device, where `evidence.py`
+        # bounds every container it keeps for the same reason. Loopback
+        # only and off by default, and `publish_once` catches the
+        # `MemoryError`, so this is the bound belonging where the others
+        # are rather than a hole: a decision document is a few hundred
+        # bytes and `_REPLY_MAX` is four orders of magnitude over it.
+        return reply.read(_REPLY_MAX + 1)[:_REPLY_MAX]
 
 
 def _is_loopback(endpoint: str) -> bool:

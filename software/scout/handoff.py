@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The two files the beacon and the scout meet over, from the scout's side.
+"""The seven files the beacon and the scout meet over, from the scout's side.
 
 `software/c2/beacon.py` is served to a target as source text and may
 import only the standard library, so it cannot import this module and this
@@ -20,7 +20,13 @@ would get its own private `/tmp` and the handoff would silently never
 happen. `c2.way_out.state_dir` names a real directory, and the beacon's
 reader refuses a `/tmp` path by name with that reason.
 
-Five files, and which side owns each:
+Seven files, and which side owns each. This heading said five and the
+summary line above it said two, through three commits that added a
+name -- while `ours`, `_ensure_dir`, the shipped config and the operator
+page all carried the right number and the page explains why the number
+has to be right. The module that owns the names was the one place it
+was wrong, because nothing read it; a test now does, from the names
+these constants define.
 
     way_out_state.json      the beacon writes, the scout reads.  The stuck
                             window: how long, on what evidence, and how
@@ -45,9 +51,18 @@ Five files, and which side owns each:
                             password on the disk.
     way_out_identity.json   the beacon writes, main.py reads.  Rung 4's
                             cross-process trigger.
+    way_out_radio.lease     the beacon writes, nobody here reads.  The
+                            radio rung's own DHCP lease, kept out of
+                            `/var/lib/dhcp` so the rollback can release
+                            exactly this one.
+    way_out_radio.route     the beacon writes, nobody here reads.  What
+                            the radio rung installed in policy table 100
+                            and what it displaced there -- the one file
+                            of these that has to outlive a window,
+                            because the process that wrote it may not.
 
-Every write is atomic and 0600: a scratch file in the same directory,
-fsynced, moved over the target -- the shape `tunnel/shell.py` and
+Every write is atomic and 0600: a scratch file named `.<name>.XXXXXX` in
+the same directory, fsynced, moved over the target -- the shape `tunnel/shell.py` and
 `tunnel/keys.py` already write their own small documents with, for the
 same two reasons. Whoever reads one never sees half of one, and the file
 is private from the instant it exists.

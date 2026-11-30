@@ -59,5 +59,13 @@ rm -f /tmp/.raccoon_sliver.pid
 # captured password.
 rm -f /opt/raccoon/state/way_out_*.json /opt/raccoon/state/way_out_*.jsonl
 rm -f /opt/raccoon/state/way_out_radio.lease /opt/raccoon/state/way_out_radio.route
+# And the half-written copies, which neither pattern above matches: every
+# writer here goes to `.<name>.XXXXXX` beside the target and renames, and
+# unlinks its own scratch on an error but not on the SIGKILL that is the
+# ordinary way a drop box stops. A killed publish therefore leaves the
+# *whole* borrow file -- a third party's captured proxy password -- under
+# a name starting with a dot, which `way_out_*` does not match and a
+# `ls` does not show.
+rm -f /opt/raccoon/state/.way_out_*
 
 echo "[+] All services and persistence removed"

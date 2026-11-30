@@ -3486,10 +3486,45 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                               "the page does not name %r, which this "
                               "feature writes to the implant's disk" % name)
         # And the count in the prose is that number, spelled out.
-        spelled = {5: "five", 6: "six", 7: "seven", 8: "eight",
-                   9: "nine"}[len(names)]
+        spelled_counts = {2: "two", 3: "three", 4: "four", 5: "five",
+                          6: "six", 7: "seven", 8: "eight", 9: "nine"}
+        spelled = spelled_counts[len(names)]
         self.assertIn("%s files" % spelled, self.guide,
                       "the page's own count is not %d" % len(names))
+
+        # **And `handoff.py`'s own docstring**, which is the module that
+        # owns the names and the one place this count was wrong. It said
+        # "Five files" and listed five, while `ours` said "six of these
+        # seven", `_ensure_dir` said "all six", the shipped config said
+        # SEVEN and the page said seven and explained why the number has
+        # to be right. Nothing read it, so it drifted through three
+        # commits that added names.
+        here = handoff.__doc__ or ""
+        for name in sorted(names):
+            with self.subTest(handoff_docstring=name):
+                self.assertIn(
+                    name, here,
+                    "`handoff.py`'s own file table does not list %r, which "
+                    "this feature writes" % name)
+        # **Every count in it, and not just one.** The first form of
+        # this read the whole docstring for "seven files", and the
+        # paragraph explaining the drift quoted the other places that
+        # carry the number -- so the scrape passed on the quotation
+        # while the heading said five. Measured: that mutation survived.
+        # So no *wrong* spelling may appear at all, which is the
+        # assertion a drifting count actually fails. The summary line
+        # said "two files" for the life of the module.
+        said = here.lower().replace("*", "")
+        self.assertIn("%s files" % spelled, said,
+                      "`handoff.py`'s own count is not %d" % len(names))
+        for wrong, word in sorted(spelled_counts.items()):
+            if wrong == len(names):
+                continue
+            with self.subTest(handoff_count=word):
+                self.assertNotIn(
+                    "%s files" % word, said,
+                    "`handoff.py` still says %r files somewhere, and it "
+                    "writes %d" % (word, len(names)))
 
     def test_the_writer_column_of_that_table_is_the_process_that_writes(self):
         # The trail's row said "the scout" for as long as the scout wrote
@@ -3705,6 +3740,9 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("but which one wins is not a toss-up",
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
+        self.claim("so a killed publish leaves the whole file",
+                   "a name a `ls` does not show",
+                   "the scratch files a killed write leaves")
         self.claim("now taking the guard **is** the check",
                    "never stolen from a live holder",
                    "how one beacon at a time is enforced")
@@ -3744,6 +3782,13 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "refuses",
                    "reachable on an ordinary boot",
                    "why a capture that stops for another reason keeps it")
+        self.claim("now taking the guard **is** the check",
+                   "one `flock` on `/run/raccoon-beacon.pid`",
+                   "which mechanism arbitrates between two beacons")
+        self.claim("not `O_EXCL`, which is what this paragraph used to "
+                   "claim",
+                   "two winners in 74% of 400 rounds",
+                   "why the guard is not an `O_EXCL` create")
         self.claim("`egress portal` builds its own session and never uses "
                    "the live one",
                    "the host sent that form *direct*",
@@ -3871,9 +3916,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("a route held through an `ip nexthop` object",
                    "restores the route verbatim",
                    "how a nexthop-object route is put back")
-        self.claim("and the three types that **block** the install",
-                   "declined before the climb",
+        self.claim("the three types that **block** the install",
+                   "declined before the climb where that can be known",
                    "what a blocked table costs the radio rung")
+        self.claim("this rung cannot know the gateway before it has a lease",
+                   "declines only the case that is **guaranteed**",
+                   "why the refusal is narrower than the route type")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",

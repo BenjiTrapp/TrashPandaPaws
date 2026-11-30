@@ -437,14 +437,41 @@ bridge, which takes the nexthop object with it, so there the id names
 nothing by the time the replay runs. This rung bounces nothing of the
 operator's.)
 
-And the three types that **block** the install rather than dying to it
-are declined before the climb, not discovered by making it. With a
-`broadcast`, `anycast` or `multicast` default in table 100 the kernel
-refuses to validate this rung's gateway at all, and an operator's route
-is not going away — so every climb for the life of the deployment
-associated with the open SSID and completed a whole DHCP exchange under
-a cover hostname before finding out, which is the loudest thing this
-implant does. It costs one `ip route show` to know instead.
+The three types that **block** the install rather than dying to it are
+declined before the climb where that can be known, instead of being
+discovered by making it. The kernel resolves this rung's gateway *inside
+table 100* and refuses only when the longest-prefix match for it is a
+`broadcast`, `anycast` or `multicast` route — measured against thirteen
+seeded tables, which is a narrower rule than "a route of that type is in
+there":
+
+| in table 100 | `ip route replace default via 10.9.0.1 dev d0 table 100` |
+|---|---|
+| `broadcast`/`anycast`/`multicast default` | **refused** — it is the only match |
+| the same, plus `10.9.0.0/24 dev d0` | accepted — the connected route wins the lookup |
+| `broadcast default tos 0x04` | accepted — a tos route cannot match a tos-0 lookup |
+| `broadcast default … metric 50` | **refused** — a metric does not change the prefix |
+| `broadcast 10.9.0.0/24` | **refused** — it covers the gateway |
+| `broadcast 10.9.0.255`, `multicast 224.0.0.0/4`, `anycast 10.9.0.7` | accepted — they need not cover it |
+| `blackhole`, `local`, `unreachable` | accepted — these are valid hops that drop traffic later |
+
+This rung cannot know the gateway before it has a lease, so it declines
+only the case that is **guaranteed** for every gateway: a typed default
+at tos 0 with nothing else in the table, which every address resolves
+to. Any other route there means some gateway would work, and the only
+honest answer is to try. One shape therefore still costs an attempt it
+did not need — a `broadcast` prefix covering the lease's gateway — and
+that is the right direction to be wrong in, because the alternative is
+worse than a wasted cycle: rung 4's gate reads rung 3's *arithmetic*,
+not whether rung 3 was ever tried, so a decline that is wrong walks the
+implant to the **irreversible** rung having never once tried the
+reversible one that would have worked.
+
+Without the refusal, a guaranteed-blocked table means every climb for
+the life of the deployment associates with the open SSID and completes a
+whole DHCP exchange under a cover hostname before finding out, which is
+the loudest thing this implant does. It costs one `ip route show` to
+know instead.
 
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left
@@ -761,8 +788,26 @@ implant unit has no delay — so on every boot `main.py` asked first, was
 told "no beacon", started one and left no trace. Two beacons ran, each
 one's startup sweep tearing down the other's live radio rung and both
 writing one window's `spent`. Now taking the guard **is** the check:
-one `O_EXCL` create whose answer is read, never stolen from a live
-holder, and dropped by the holder alone.)
+one `flock` on `/run/raccoon-beacon.pid` whose answer is read, never
+stolen from a live holder, and released by the kernel when the holder
+dies however it dies. Not `O_EXCL`, which is what this paragraph used to
+claim and is the mechanism that *failed*: `O_EXCL` alone left `main.py`
+reading a guard it never took, and `O_EXCL` plus "unlink it if the pid
+is dead" is a race — measured with real processes against a stale file,
+two winners in 74% of 400 rounds with two starters and 98% with three.
+The file is left in place and empty when the holder exits, because the
+lock arbitrates and the file does not: do not expect deleting it to free
+anything.)
+
+Every one of those names also has a **dotted** form,
+`.way_out_borrow.json.AbCdEf` and its siblings: each writer goes to a
+scratch file beside the target and renames it, and it cleans up after
+itself on an error but not after a `SIGKILL` or a power cut, which is
+how a drop box usually stops. So a killed publish leaves the whole file
+— the borrow file included, password and all — under a name a `ls` does
+not show and `way_out_*` does not match. `uninstall.sh` removes them,
+`handoff.remove` and the beacon's own remover sweep them, and if you are
+pulling a device by hand take `/opt/raccoon/state/.way_out_*` as well.
 
 The trail holds no password: a line names the verb, its argument, the rung
 and the gate's numbers. The one file that *does* hold one — a proxy

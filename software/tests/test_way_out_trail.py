@@ -26,6 +26,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -174,6 +175,74 @@ class TestTheBeaconKeepsIt(TrailCase):
         beacon._stuck_cycles = 2
         beacon._egress_act()
         self.assertEqual(os.listdir(self.state), [])
+
+
+class TestTheTrailIsOnlyThisEuidsToWrite(TrailCase):
+    """The ownership test its five siblings have and it did not.
+
+    `O_NOFOLLOW` refuses a *symlink* at this name and nothing else, so a
+    plain file a local user owns was appended to by the root beacon --
+    and the trail is the one artefact this design means to outlive an
+    outage and the thing an operator reads after a burned deployment. A
+    trail somebody else can write is not evidence of anything.
+    """
+
+    def test_a_trail_file_somebody_else_may_write_is_not_appended_to(self):
+        beacon = self.beacon()
+        path = handoff.trail_path(self.state)
+        # What a local user who won the state directory leaves: a real
+        # file, not a symlink, so `O_NOFOLLOW` has nothing to refuse.
+        with open(path, "w") as handle:
+            handle.write('{"planted": true}\n')
+        os.chmod(path, 0o666)
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            beacon._way_out_append_trail({"event": "test"})
+
+        self.assertIn("not this euid's to write", "\n".join(logs.output))
+        self.assertEqual(
+            Path(path).read_text(), '{"planted": true}\n',
+            "the root beacon appended to a file others can write")
+
+    def test_an_ordinary_trail_is_appended_to(self):
+        # The other side, so the guard above cannot be the thing that
+        # makes every test in this file vacuous.
+        beacon = self.beacon()
+        beacon._way_out_append_trail({"event": "one"})
+        beacon._way_out_append_trail({"event": "two"})
+
+        self.assertEqual([entry["event"] for entry in self.trail()],
+                         ["one", "two"])
+        mode = os.stat(handoff.trail_path(self.state)).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+    def test_a_write_that_stops_short_is_said_once(self):
+        # `os.write`'s answer was discarded, so a short write -- ENOSPC
+        # on a drop box whose disk has filled, which is a device that
+        # has been dark for days -- left a line with no newline and the
+        # next append continued on it: one line that is two half-entries
+        # and parses as neither.
+        beacon = self.beacon()
+        real = os.write
+        calls = []
+
+        def short(descriptor, data):
+            calls.append(len(data))
+            # Half the first time, then nothing: the shape that used to
+            # leave a partial line and say nothing about it.
+            if len(calls) == 1:
+                return real(descriptor, data[:len(data) // 2])
+            return 0
+
+        with mock.patch.object(os, "write", short):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                beacon._way_out_append_trail({"event": "truncated"})
+
+        self.assertIn("the last line is incomplete", "\n".join(logs.output))
+        self.assertGreater(len(calls), 1,
+                           "the writer did not try to finish the line")
+        self.assertNotIn("\n", Path(handoff.trail_path(self.state)).read_text(),
+                         "this test needs the line to have been cut short")
 
 
 class TestTheScoutNoLongerCopiesIt(TrailCase):

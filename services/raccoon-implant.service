@@ -13,6 +13,25 @@ ExecStart=/opt/raccoon/venv/bin/python -m software.main -c /opt/raccoon/configs/
 Restart=always
 RestartSec=10
 
+# **Long enough for the radio rung's rollback to finish.** systemd's
+# default `TimeoutStopSec` is 90 s and the rung-3 teardown is bounded by
+# its own `_RADIO_TIMEOUT = 30` per command, ten commands deep
+# (`dhclient -r`, eight `ip`, one `iw`) plus a 5 s thread join -- about
+# 305 s worst case, which is the case that matters: a guest network that
+# stopped answering is exactly when every one of those commands waits
+# out its timeout. At 90 s an ordinary `systemctl restart` was a SIGKILL
+# mid-rollback, which leaves an address, a source rule and a route of
+# this rung's in the operator's policy table.
+#
+# The startup sweep is the documented recovery for a SIGKILL and it
+# stays the backstop. What it cannot recover is the *trail*: the
+# `event: rollback` line is appended after the rollback returns, so an
+# interrupted teardown leaves no line at all and an operator reads a
+# rung taken up and never brought down. 330 s gives the bounded
+# teardown room to finish and report, and systemd still kills a
+# genuinely stuck process.
+TimeoutStopSec=330
+
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=raccoon
