@@ -117,7 +117,24 @@ implant's own traffic on the bridge is not collected — which matters
 because once rung 4 is active the bridge wears the host's address and
 nothing about a frame's *address* can tell the two apart. Without it,
 taking the identity made the implant's own proxy password and the team
-server's own name the host's evidence. And a portal
+server's own name the host's evidence.
+
+That direction is answered **unless this libpcap will not compile the
+keyword**, and then it is not. The scout drops to the bare filter for
+every later slice rather than collecting nothing at all — a refused
+filter costs the *whole* capture, which is one warning a slice and an
+empty document for the life of the deployment — and it says so in the
+log. The drop-back fires only when libpcap is asked and refuses: a
+capture that stopped for any other reason keeps `inbound`, because
+`Interface 'br0' not found` is reachable on an ordinary boot (the scout
+unit is ordered after the implant's, which is not the same as waiting
+for the bridge the implant builds nine `ip` commands after its own
+exec), and reading that as "libpcap refused the keyword" is how the
+leak above used to happen silently. On Linux, where this runs, the
+keyword compiles on every interface type — measured — so the bare
+filter is the state you should never see. If you do see it in the log,
+`Evidence.own_mac` is the only line left and it cannot hold once rung 4
+is active. And a portal
 **named rather than addressed** cannot be checked by an implant that
 cannot resolve names, so a forger who names their canary `portal.example`
 and plants all three frames on one flow gets one replayed POST — and sets
@@ -157,12 +174,26 @@ is set, not the other way round.
 | `egress proxy <index\|url>` | makes a discovered proxy the active one |
 | `egress gsocket` | brings the relay leg up now |
 | `egress credential [index\|account]` | posts through the proxy the host uses, as an account the tap saw in the clear |
-| `egress portal` | replays the captive-portal answer the host got past |
+| `egress portal` | replays, **direct**, the captive-portal answer the host got past |
 
 Reversible, and it leaves lines in logs a human *could* read: a proxy auth, an
 account that locks out. The credentials live in a `0600` file of their own and
 never in the document the beacon reads every cycle; the verb's answer names
 the account and the proxy and never the password.
+
+**`egress portal` builds its own session and never uses the live one.**
+The host sent that form *direct*, on port 80, to a private address — that
+is how the scout saw it at all — and through a proxy it is a different
+request to a different peer, with an absolute-URI request line and
+whatever `Proxy-Authorization` the session is carrying. This verb used to
+reach for the session the beacon already held, so on any build whose
+session carries proxies — `proxy.mode: auto` once discovery found one,
+and every `proxy.ntlm` build from boot — the replay went to the proxy
+with a third party's credentials on it, the 200 it reported came from the
+proxy rather than the portal, and the verb's answer said "answered at
+`<the portal>`, as the host answered it" on the trail. Measured against a
+listener. The one field that *does* survive the fresh session is the
+radio rung's source bind, which has to.
 
 **And not from a previous outage.** The scout removes that file when a stuck
 window closes, so the only way a stale one survives is a scout that died in

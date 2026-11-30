@@ -3734,6 +3734,24 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("one direction is answered", "libpcap for `inbound`",
                    "how this implant's own traffic is kept out of the "
                    "host's evidence")
+        self.claim("unless this libpcap will not compile the keyword",
+                   "and then it is not",
+                   "that the one-direction claim has a condition")
+        self.claim("the scout drops to the bare filter",
+                   "costs the *whole* capture",
+                   "why a refused filter is not simply left in place")
+        self.claim("the drop-back fires only when libpcap is asked and "
+                   "refuses",
+                   "reachable on an ordinary boot",
+                   "why a capture that stops for another reason keeps it")
+        self.claim("`egress portal` builds its own session and never uses "
+                   "the live one",
+                   "the host sent that form *direct*",
+                   "that the portal replay does not go through a proxy")
+        self.claim("this verb used to reach for the session the beacon "
+                   "already held",
+                   "a third party's credentials on it",
+                   "what a replay through a proxy cost")
         self.claim("the `permanent` entries are not devices",
                    "a port's own address is in that table",
                    "why a port's own entries are not read as the host's")

@@ -68,6 +68,15 @@ _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 # Bounded, because it is a model's free text landing in a file on the
 # implant's disk.
 _WHY_MAX = 500
+# And the argument, which was bounded by nothing. Every verb that
+# selects with one selects with something short: an SSID is at most 32
+# bytes, a credential is an index, a proxy is `host:port`. The field
+# crosses two process boundaries from a model whose output this implant
+# does not control -- into the handoff document, into the beacon, into
+# `egress <verb> <argument>` and onto the append-only trail, which is
+# the one artefact meant to outlive an outage. `why` was cut to 500 for
+# exactly that reason and this one was not.
+_ARGUMENT_MAX = 200
 
 _PROMPT = """You decide one thing for a network implant that has lost its \
 connection to its own server, and nothing else.
@@ -169,6 +178,10 @@ def validate(answer, allowed) -> Optional[dict]:
     they are unusable: the verb is still a usable answer, and the estimate
     is advisory anyway -- the beacon clamps it to +-0.2 of its own prior.
     A verb outside `allowed` is a refusal, because that is the gate.
+
+    Both free-text fields are **bounded and whitespace-collapsed**, for
+    the reason `_ARGUMENT_MAX` gives: they come from a model whose
+    output this implant does not control and they end up on the trail.
     """
     if not isinstance(answer, dict):
         logger.warning("way out: the local model answered %.200r, which is "
@@ -186,7 +199,8 @@ def validate(answer, allowed) -> Optional[dict]:
     return {
         "verb": verb,
         "chose": "model",
-        "argument": argument if isinstance(argument, str) else "",
+        "argument": (" ".join(argument.split())[:_ARGUMENT_MAX]
+                     if isinstance(argument, str) else ""),
         "p_success": _probability(answer.get("p_success")),
         "why": " ".join(str(why).split())[:_WHY_MAX]
                if isinstance(why, str) else "",

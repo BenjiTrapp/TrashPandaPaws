@@ -324,16 +324,30 @@ class TestThePortalVerb(RungCase):
     """A captive portal answered as the host answered it."""
 
     def post(self, beacon, status=200):
-        """Record the one request the verb makes, without making it."""
+        """Record the one request the verb makes, without making it.
+
+        **Patched on the class, not on `beacon._proxy_session`.** This
+        installed a bare session *as* the active one and patched that
+        object, so it could only ever see a verb that reaches for
+        `_proxy_session` -- and it therefore pinned the defect: the
+        replay went through whatever proxy that session carried, with a
+        third party's `Proxy-Authorization`, and the fix (a fresh
+        session) made the mock unreachable and the suite red. The
+        session the verb builds for itself is the one to watch, and the
+        proxies it carries are recorded with the request.
+        """
         asked = []
 
-        def post_raw(url, body, headers, timeout=30):
+        def post_raw(inner, url, body, headers, timeout=30):
             asked.append({"url": url, "body": body, "headers": headers,
-                          "timeout": timeout})
+                          "timeout": timeout,
+                          "proxies": dict(getattr(inner, "proxies", None)
+                                          or {}),
+                          "session_headers": dict(
+                              getattr(inner, "headers", None) or {})})
             return beacon_mod._HttpResponse(status, b"")
 
-        beacon._proxy_session = beacon_mod._HttpSession()
-        patcher = mock.patch.object(beacon._proxy_session, "post_raw",
+        patcher = mock.patch.object(beacon_mod._HttpSession, "post_raw",
                                     post_raw)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -366,12 +380,87 @@ class TestThePortalVerb(RungCase):
 
     def test_a_request_that_raises_is_reported_rather_than_propagated(self):
         beacon = self.beacon(borrow={"portal": A_PORTAL})
-        beacon._proxy_session = beacon_mod._HttpSession()
-        with mock.patch.object(beacon._proxy_session, "post_raw",
+        # On the class, because the verb builds its own session: it used
+        # to reach for `_proxy_session`, which sent the replay through
+        # whatever proxy that session carried.
+        with mock.patch.object(beacon_mod._HttpSession, "post_raw",
                                side_effect=OSError("no route")):
             answer = beacon._exec_egress("portal")
         self.assertIn("[error]", answer)
         self.assertIn("no route", answer)
+
+    def test_the_replay_goes_to_the_portal_and_not_through_a_proxy(self):
+        # **A listener, because a mock cannot see a socket.** This verb
+        # read `self._proxy_session or self._bound_session()`, so on any
+        # build whose session already carries proxies -- `proxy.mode:
+        # auto` once discovery found one, and every `proxy.ntlm` build
+        # from boot, whose loopback relay `_way_out_bind` goes out of
+        # its way to keep -- the replay went **through the proxy**, with
+        # a third party's `Proxy-Authorization` on it, and the 200 it
+        # reported came from the proxy. The verb then answered "Captive
+        # portal answered at <url>, as the host answered it", which is
+        # the trail's `outcome` verbatim.
+        #
+        # The host sent that form direct, on port 80, to a private
+        # address: that is how the scout saw it. `model.py` states the
+        # standard this follows -- "the only honest pin on 'it does not
+        # leave this host' is a listener".
+        import http.server
+        import threading
+
+        seen = []
+
+        class Listener(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("content-length") or 0)
+                seen.append({
+                    "line": self.requestline,
+                    "host": self.headers.get("host"),
+                    "proxy_auth": self.headers.get("proxy-authorization"),
+                    "body": self.rfile.read(length).decode()})
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Listener)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        where = "127.0.0.1:%d" % server.server_port
+
+        # The portal is the listener, and the session the beacon is
+        # holding points at the *same* listener as a proxy -- so a
+        # replay that went through the proxy and one that went direct
+        # both arrive here, and only the request line tells them apart.
+        beacon = self.beacon(borrow={"portal": {
+            "url": "http://%s/login" % where, "body": "user=guest&accept=1"}})
+        session = beacon_mod._HttpSession()
+        session.proxies = {"http": "http://%s" % where,
+                           "https": "http://%s" % where}
+        session.headers = {"Proxy-Authorization": "Basic c3RvbGVu"}
+        beacon._proxy_session = session
+
+        # The host guard refuses loopback, by number and by name, and
+        # has its own tests two screens up; this one is about which
+        # session carries the request, so the guard is stood down for
+        # the length of it rather than worked around with a name that
+        # would have to resolve.
+        with mock.patch.object(beacon_mod, "_way_out_on_this_network",
+                               lambda host: True):
+            answer = beacon._exec_egress("portal")
+
+        self.assertNotIn("[error]", answer)
+        self.assertEqual(len(seen), 1, seen)
+        self.assertEqual(seen[0]["line"], "POST /login HTTP/1.1",
+                         "the replay went through a proxy: an absolute-URI "
+                         "request line is not what the host sent")
+        self.assertIsNone(seen[0]["proxy_auth"],
+                          "the replay carried a third party's proxy "
+                          "credentials: %r" % (seen[0],))
+        self.assertEqual(seen[0]["body"], "user=guest&accept=1")
 
     def test_a_recorded_portal_that_is_rubbish_declines(self):
         for portal in (17, {}, {"url": ""}, {"url": "ftp://x/y", "body": ""},
@@ -2957,6 +3046,51 @@ class TestTheRadioVerb(RadioCase):
                       "cannot write it: %r" % refused)
         self.assertEqual(beacon._radio_ledger()["displaced"], theirs)
 
+        # And the **shape-refusal** arms, in both replays: they threw
+        # the write's answer away and said "the displacement is
+        # dropped" regardless. `_radio_ledger_tried` got this ruling in
+        # the same round and these two did not.
+        for spec in ("nonsense", "default via 10.0.0.1 dev gone0"):
+            with self.subTest(sweep=spec):
+                record = beacon._radio_ledger()
+                record["displaced"] = spec
+                record.pop("tries", None)
+                beacon._way_out_write("way_out_radio.route", record)
+                self.radio(beacon)
+                with mock.patch.object(beacon, "_way_out_write",
+                                       lambda *a, **k: None):
+                    _s, _r, refused = beacon._radio_replay_ledger(True)
+                self.assertIn("could not be dropped", refused,
+                              "the sweep claimed a drop this process could "
+                              "not write: %r" % refused)
+
+            with self.subTest(teardown=spec):
+                # A fresh process, so the carry-forward fills the
+                # in-memory displacement from the file -- which is the
+                # path that gets an unreplayable spec to the teardown.
+                # `beacon`'s own `_radio_displaced` is whatever its
+                # first install found, and that is not this state.
+                self.reset_kernel()
+                later = self.beacon(tap=self.open_ssid())
+                self.onboard(later)
+                self.radio(later)
+                self.assertNotIn("[error]", later._exec_egress("radio"))
+                record = later._radio_ledger()
+                record["displaced"] = spec
+                record.pop("tries", None)
+                later._way_out_write("way_out_radio.route", record)
+                self.radio(later)
+                self.assertNotIn("[error]", later._exec_egress("radio"))
+                self.assertEqual(later._radio_displaced, spec)
+                self.radio(later)
+                with mock.patch.object(later, "_way_out_write",
+                                       lambda *a, **k: None):
+                    answer, _rolled = later._radio_rollback_report(
+                        "wlan0", "192.168.9.42", "a step of this rung failed")
+                self.assertIn("could not be dropped", answer,
+                              "the teardown claimed a drop this process "
+                              "could not write: %r" % answer)
+
     def test_a_teardown_that_cannot_read_an_address_still_names_the_table(
             self):
         # Four ways out of the rollback past the replay, and only the
@@ -3356,6 +3490,19 @@ class TestTheRadioVerb(RadioCase):
                               "the gate does not decline a climb the "
                               "kernel guarantees it will refuse: %r"
                               % reason)
+                # **And at a metric too**, which is the dimension the
+                # displacement reader throws away: measured, `broadcast
+                # default dev X metric 50` blocks the install exactly as
+                # the metric-less one does and *survives* the attempt,
+                # so it blocks for ever -- and the gate, reusing that
+                # reader, declined nothing. A `tos` one does not block,
+                # so it is not in this sweep.
+                self.kernel_table_routes[:] = ["%s metric 50" % theirs]
+                self.assertIn(
+                    "refuses this rung's gateway",
+                    beacon._egress_nothing_to_work_on("radio"),
+                    "a blocked route at a metric was invisible to the gate")
+                self.kernel_table_routes[:] = [theirs]
                 del ran[:]
                 self.assertIsNone(beacon._egress_task("radio"),
                                   "the decider offered the climb anyway")
@@ -3384,35 +3531,73 @@ class TestTheRadioVerb(RadioCase):
         # stays: its teardown bounces the bridge, which takes the
         # nexthop object with it, so there the id names nothing by the
         # time the replay runs.
-        beacon = self.beacon(tap=self.open_ssid())
-        self.onboard(beacon)
-        theirs = "default nhid 7 via 10.0.0.1 dev wlan0"
-        self.kernel_table_routes[:] = [theirs]
-        self.radio(beacon)
-        self.assertNotIn("[error]", beacon._exec_egress("radio"))
-        self.assertEqual(beacon._radio_displaced, theirs,
-                         "this test needs the reader to have recorded it")
-        mine = beacon._radio_ledger()["installed"]
+        # **And the attribute dimension**, which the first form of the
+        # rebuild threw away: it took everything before `nhid` plus the
+        # id, and every token `ip route show` prints *after* the
+        # resolved hop is the route rather than the nexthop. Measured on
+        # a real kernel, each of these put back verbatim once the
+        # attributes ride along -- and `src` is the one that bites,
+        # because it decides which address the host's own traffic leaves
+        # by, while `mtu` is the one that breaks a tunnel.
+        for theirs, wanted in (
+                ("default nhid 7 via 10.0.0.1 dev wlan0",
+                 "default nhid 7"),
+                ("default nhid 7 via 10.0.0.1 dev wlan0 src 10.0.0.9",
+                 "default nhid 7 src 10.0.0.9"),
+                ("default nhid 7 via 10.0.0.1 dev wlan0 proto static "
+                 "src 10.0.0.9 mtu 1400",
+                 "default nhid 7 proto static src 10.0.0.9 mtu 1400"),
+                # A device-only nexthop object: `ip nexthop add id 9 dev
+                # d0`, which the kernel prints without a `via` at all.
+                ("default nhid 9 dev wlan0 src 10.0.0.9",
+                 "default nhid 9 src 10.0.0.9"),
+                # RFC 5549: the family word sits between `via` and the
+                # address, so a two-token skip leaves the address behind
+                # as an attribute and `ip` refuses the lot.
+                ("default nhid 7 via inet6 fd00::1 dev wlan0 src 10.0.0.9",
+                 "default nhid 7 src 10.0.0.9"),
+                # A group, whose legs the kernel re-derives from the id:
+                # `ip route show` puts them on continuation lines, which
+                # the reader joins on.
+                ("default nhid 10 src 10.0.0.9 nexthop via 10.0.0.1 "
+                 "dev wlan0 weight 1 nexthop via 10.1.0.1 dev eth0 weight 1",
+                 "default nhid 10 src 10.0.0.9")):
+            with self.subTest(theirs=theirs):
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                self.kernel_table_routes[:] = [theirs]
+                self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
+                self.assertEqual(
+                    beacon._radio_displaced, theirs,
+                    "this test needs the reader to have recorded it")
+                mine = beacon._radio_ledger()["installed"]
 
-        # The replay, with this rung's own route still in the table so
-        # that the retirement -- which fires when there is nothing left
-        # to say -- does not hide what the give-up did.
-        self.kernel_table_routes[:] = [mine]
-        self.kernel_addresses["10.88.0.1"] = 24
-        ran = self.radio(beacon)
-        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
-            beacon._radio_replay_ledger(True)
+                # The replay, with this rung's own route still in the
+                # table so that the retirement -- which fires when
+                # there is nothing left to say -- does not hide what
+                # the give-up did.
+                self.kernel_table_routes[:] = [mine]
+                self.kernel_addresses["10.88.0.1"] = 24
+                ran = self.radio(beacon)
+                beacon._radio_replay_ledger(True)
 
-        joined = [" ".join(argv) for argv in ran]
-        self.assertIn("ip route replace table 100 default nhid 7", joined,
-                      "the route was dropped rather than put back by its "
-                      "id: %r" % (joined,))
-        self.assertEqual([c for c in joined
-                          if "route replace" in c and "via" in c], [],
-                         "the printed spec was handed back, which the "
-                         "kernel refuses: %r" % (joined,))
-        self.assertIsNone(beacon._radio_ledger(),
-                          "the record outlived the replay that used it")
+                joined = [" ".join(argv) for argv in ran]
+                self.assertIn("ip route replace table 100 %s" % wanted,
+                              joined,
+                              "the route was not put back by its id with "
+                              "its own attributes: %r" % (joined,))
+                self.assertEqual(
+                    [c for c in joined if "route replace" in c
+                     and ("via" in c.split() or "dev" in c.split()
+                          or "weight" in c.split()
+                          or "nexthop" in c.split())], [],
+                    "a nexthop specification was handed back beside the "
+                    "id, which the kernel refuses: %r" % (joined,))
+                self.assertIsNone(
+                    beacon._radio_ledger(),
+                    "the record outlived the replay that used it")
+                self.reset_kernel()
 
     def test_a_typed_route_that_is_not_a_default_is_refused(self):
         # The shape check asked its question in two steps -- zero the
@@ -4470,6 +4655,78 @@ class TestTheRadioVerb(RadioCase):
                          "by name: %r" % (joined,))
         self.assertEqual(self.kernel_table_routes, [theirs])
 
+    def test_an_earlier_runs_record_outlives_a_route_this_one_disowns(self):
+        # `installed` is "what this rung has put in that table, **ever**"
+        # -- this attempt's route when it is this rung's, and otherwise
+        # whatever an earlier attempt recorded. The second half is
+        # reachable and was pinned by nothing: the mutation that drops
+        # it (`mine = self._radio_route or ""`) passed the whole module.
+        #
+        # Four processes, measured:
+        #
+        #   p1 on one guest network, table 100 empty: installs
+        #      `default via 192.168.9.1 dev wlan0` and records it.
+        #      Killed, no teardown.
+        #   an operator then uses table 100 for their own policy
+        #      routing over the same radio, replacing what is in that
+        #      key with `default via 10.50.0.1 dev wlan0`.
+        #   p2, whose lease on that network names the same gateway,
+        #      finds exactly the route it would install already there
+        #      and rightly disowns it -- no `del`, nothing claimed.
+        #   p3's sweep is the thing that reports residue.
+        #
+        # With the fallback p2 keeps p1's record and p3's sweep writes
+        # `route_left: default via 10.50.0.1 dev wlan0`. Without it, p2
+        # **deletes** the record and p3's sweep writes nothing at all:
+        # the one durable memory that this rung has ever been in table
+        # 100 is gone, so every later start walks past the operator's
+        # policy table in silence -- which is the same species as "the
+        # audit runs even where the replay does not", one reader over.
+        one = self.beacon(tap=self.open_ssid())
+        self.onboard(one)
+        self.radio(one)
+        self.assertNotIn("[error]", one._exec_egress("radio"))
+        p1_route = one._radio_ledger()["installed"]
+
+        theirs = "default via 10.50.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.kernel_addresses["10.50.0.9"] = 24
+        two = self.beacon(tap=self.open_ssid())
+        self.onboard(two)
+        ran = self.radio(two, lease=self.a_lease(address="10.50.0.42",
+                                                 router="10.50.0.1"))
+        self.assertNotIn("[error]", two._exec_egress("radio"))
+
+        self.assertEqual(two._radio_route, "",
+                         "this test needs p2 to have disowned the route it "
+                         "found")
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route del" in c], [],
+                         "p2 deleted a route it had just decided was "
+                         "somebody else's: %r" % (joined,))
+        record = two._radio_ledger()
+        self.assertIsNotNone(
+            record,
+            "p2 threw away the record of what an earlier run of this rung "
+            "put in the operator's policy table")
+        self.assertEqual(record["installed"], p1_route)
+        self.assertEqual(record["displaced"], "",
+                         "a displacement that never happened is on record")
+
+        three = self.beacon(tap=self.open_ssid())
+        self.onboard(three)
+        self.radio(three)
+        three._way_out_sweep_radio()
+
+        swept = [entry for entry in self.trail(three)
+                 if entry.get("event") == "sweep"]
+        self.assertTrue(swept,
+                        "the sweep said nothing about a table this rung has "
+                        "been in, because the record naming it was gone")
+        self.assertEqual(swept[-1]["route_left"], theirs,
+                         "the sweep does not say what is in that table: %r"
+                         % (swept[-1],))
+
     def test_an_operators_identical_route_is_not_called_this_rungs(self):
         # The half of that reading the record got wrong. The install
         # decides the route is not its own -- rightly, and issues no
@@ -5169,6 +5426,43 @@ class TestTheRadioVerb(RadioCase):
         answer = beacon._exec_egress("identity")
         self.assertNotIn("[error]", answer)
         self.assertNotIn("rolled back", answer)
+
+    def test_rung_four_names_what_the_teardown_actually_left(self):
+        # `done` is False for four reasons and the literal was true of
+        # one of them -- no radio in sysfs. For the other three (a route
+        # the replay will not take back, a device that is gone, a table
+        # it could not read) the radio is **empty**: no rule, no
+        # address, no client. Measured. And the sentence this verb
+        # wrote at the moment of the one irreversible move sent whoever
+        # recovers the device looking for all three, in the answer and
+        # on the trail; the comment beside it claimed it came from the
+        # rollback's own answer while that answer was thrown away.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # A record the replay will not take back, so the teardown
+        # refuses while leaving nothing behind.
+        record = beacon._radio_ledger()
+        record["displaced"] = "default via 10.0.0.1 dev gone0"
+        beacon._way_out_write("way_out_radio.route", record)
+        beacon._radio_displaced = record["displaced"]
+        self.radio(beacon)
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertEqual(self.kernel_addresses, {},
+                         "this test needs the radio to have come off "
+                         "cleanly: %r" % (self.kernel_addresses,))
+        self.assertEqual(self.kernel_rules, [])
+        self.assertNotIn("an address, an association and a DHCP client",
+                         answer,
+                         "rung 4 named three artefacts that are not there, "
+                         "at the one irreversible move: %r" % answer)
+        self.assertIn("teardown did not finish", answer)
+        self.assertIn("gone0", answer,
+                      "the answer does not say what did not come off: %r"
+                      % answer)
 
     def test_rung_four_does_not_claim_a_rollback_the_radio_refused(self):
         # The radio can go between rung 3 and rung 4 -- `_radio_iface`
