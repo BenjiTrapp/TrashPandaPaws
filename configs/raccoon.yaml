@@ -414,6 +414,15 @@ c2:
   # than that file does. It is created on first run, mode 0600, sixteen
   # hex characters of os.urandom.
   #
+  # **It also turns on replay refusal by counter.** With a path here the
+  # beacon keeps a monotonic `seq` in `<path>.seq`, written before each
+  # envelope is handed out, and the server refuses a payload whose
+  # number it has already seen for that agent. That is stronger than
+  # the nonce cache beside it, which refuses the same *bytes* twice and
+  # is bounded -- a key holder can re-encrypt the same payload, and the
+  # cache cannot see that at all. Without a path there is no counter
+  # and the cache's bound is what stands; see docs/AGENT.md.
+  #
   # It must be absolute and may not be under /tmp: both units set
   # PrivateTmp=true, so an identity there would be invisible to the other
   # unit and gone on the next boot -- a new agent in the fleet every

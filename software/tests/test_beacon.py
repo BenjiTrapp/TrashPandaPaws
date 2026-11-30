@@ -686,6 +686,104 @@ class TestAPersistedImplantIdentity(unittest.TestCase):
                         logs.output)
 
 
+class TestTheEnvelopeCarriesAMonotonicSequence(unittest.TestCase):
+    """The counter the replay entry was missing a place for.
+
+    `c2.implant_identity_file` named the place; this is what goes in it.
+    Every envelope the beacon encrypts carries `seq`, one higher than the
+    last, and the server refuses a payload whose `seq` it has already
+    seen -- which is the thing the nonce cache cannot be, since a key
+    holder can re-encrypt the same payload and the cache only sees bytes.
+
+    **On the same key, and off without it.** No identity file means no
+    counter and no `seq`, which is why this could be added without
+    touching one existing assertion about what an envelope contains.
+    """
+
+    def setUp(self):
+        # Off `/tmp`, for the reason `_implant_identity_path` refuses it
+        # and `way_out_scratch` exists.
+        self.dir = Path(way_out_scratch.scratch(self, "raccoon-seq-"))
+
+    def beacon(self, with_identity=True):
+        from software.c2.beacon import Beacon
+
+        c2 = {}
+        if with_identity:
+            c2["implant_identity_file"] = str(self.dir / "identity")
+        return Beacon(_make_config(**c2))
+
+    def payload_of(self, beacon, data=None):
+        import base64 as b64
+        import json as js
+
+        raw = b64.b64decode(beacon._encrypt(data or {"action": "beacon"}))
+        from software.c2.beacon import _aes_gcm_decrypt
+
+        return js.loads(_aes_gcm_decrypt(beacon._key, raw[:12], raw[12:]))
+
+    def test_without_an_identity_file_no_sequence_is_sent(self):
+        # The default, and the whole reason this is additive.
+        self.assertNotIn("seq", self.payload_of(self.beacon(False)))
+
+    def test_each_envelope_carries_the_next_number(self):
+        beacon = self.beacon()
+        self.assertEqual([self.payload_of(beacon)["seq"] for _ in range(4)],
+                         [1, 2, 3, 4])
+
+    def test_the_counter_survives_a_restart(self):
+        first = self.beacon()
+        self.payload_of(first)
+        self.payload_of(first)
+        # A second process, the same file: the next number must not be
+        # one, or a restart would hand the server numbers it has already
+        # refused and the implant would go silent.
+        self.assertEqual(self.payload_of(self.beacon())["seq"], 3)
+
+    def test_the_counter_file_is_0600(self):
+        beacon = self.beacon()
+        self.payload_of(beacon)
+        path = Path(str(self.dir / "identity") + ".seq")
+        self.assertTrue(path.exists(), "no counter file was written")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_a_counter_that_cannot_be_written_says_so_and_sends_none(self):
+        # An implant that cannot persist a counter must still check in --
+        # and must not send a number it cannot promise to increase, which
+        # would make the server refuse everything after a restart.
+        beacon = self.beacon()
+        with patch("software.c2.beacon.os.replace",
+                   side_effect=OSError("read-only file system")):
+            with self.assertLogs("raccoon.c2", "WARNING") as logs:
+                payload = self.payload_of(beacon)
+        self.assertNotIn("seq", payload)
+        self.assertTrue(any("sequence" in line.lower() for line in logs.output),
+                        logs.output)
+
+    def test_a_corrupted_counter_is_refused_rather_than_restarted_at_one(self):
+        # Starting again at one would be the worst answer: the server has
+        # seen higher numbers and would refuse every check-in from here.
+        # No number at all leaves the nonce cache standing.
+        beacon = self.beacon()
+        self.payload_of(beacon)
+        path = Path(str(self.dir / "identity") + ".seq")
+        path.write_text("not a number\n")
+        with self.assertLogs("raccoon.c2", "WARNING") as logs:
+            payload = self.payload_of(self.beacon())
+        self.assertNotIn("seq", payload)
+        self.assertTrue(any("sequence" in line.lower() for line in logs.output),
+                        logs.output)
+
+    def test_the_number_is_written_before_it_is_sent(self):
+        # Read back off disk rather than off the object: a counter that
+        # is sent before it is persisted hands out a number a crash would
+        # let it hand out again.
+        beacon = self.beacon()
+        sent = self.payload_of(beacon)["seq"]
+        path = Path(str(self.dir / "identity") + ".seq")
+        self.assertEqual(int(path.read_text().strip()), sent)
+
+
 # ── NTLM proxy relay ──
 
 

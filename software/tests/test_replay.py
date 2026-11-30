@@ -60,7 +60,7 @@ class ReplayCase(unittest.TestCase):
     def setUp(self):
         for store in (server_mod.agents, server_mod.task_queues,
                       server_mod.history, server_mod.results,
-                      server_mod.dispatches):
+                      server_mod.dispatches, server_mod.agent_sequences):
             store.clear()
             self.addCleanup(store.clear)
         server_mod._name_counter = 0
@@ -409,6 +409,203 @@ class TestTheCacheHoldsAWindowAndNotJustACount(unittest.TestCase):
             self.assertIn(number, limits,
                           "Known limits does not state %s, so the residual "
                           "cannot be read off it" % number)
+
+
+class TestASequenceThatDoesNotIncreaseIsRefused(ReplayCase):
+    """The counter, which is what closes the hole the cache only bounds.
+
+    The nonce cache refuses the *same bytes* twice and is bounded, so a
+    byte-identical envelope replayed past the bound is accepted again --
+    and a key holder can re-encrypt the same payload, which the cache
+    cannot see at all. A monotonic counter inside the envelope answers
+    both: it is the payload that is refused, not the bytes, and it needs
+    no cache to remember.
+
+    It needed somewhere on the implant to persist, which is why this
+    entry carried "nowhere to keep it" as its reason for years.
+    `c2.implant_identity_file` named a place, and this is the counter that
+    place was missing.
+
+    **Opt-in, on the same key and for the same reason.** A payload with no
+    `seq` is read exactly as before, so a build that keeps no identity is
+    untouched -- and so is every other test in this suite, which is how
+    this could be added at all.
+    """
+
+    def payload(self, agent_id, seq=None, **extra):
+        body = {"action": "beacon", "agent_id": agent_id, "id": "implant-1"}
+        body.update(extra)
+        if seq is not None:
+            body["seq"] = seq
+        return body
+
+    def test_the_same_sequence_twice_is_refused(self):
+        # Re-encrypted each time, so the nonce cache cannot be what
+        # catches this: different bytes, same payload.
+        agent_id = self.register()
+        first = self.queue(agent_id, args="one")
+        self.queue(agent_id, args="two")
+        answer = self.crypto.unwrap(
+            self.post(self.payload(agent_id, seq=5)).get_json())
+        self.assertEqual(answer["id"], first)
+        again = self.post(self.payload(agent_id, seq=5))
+        self.assertEqual(again.get_json(), COVER,
+                         "a repeated sequence was processed")
+        self.assertEqual(len(server_mod.task_queues[agent_id]), 1,
+                         "the repeat took a task off the queue")
+
+    def test_a_lower_sequence_is_refused(self):
+        agent_id = self.register()
+        self.post(self.payload(agent_id, seq=9))
+        self.assertEqual(self.post(self.payload(agent_id, seq=4)).get_json(),
+                         COVER)
+
+    def test_an_increasing_sequence_is_accepted_every_time(self):
+        agent_id = self.register()
+        for seq in (1, 2, 3, 17, 18):
+            with self.subTest(seq=seq):
+                self.assertNotEqual(
+                    self.post(self.payload(agent_id, seq=seq)).get_json(),
+                    COVER)
+
+    def test_a_payload_without_a_sequence_is_read_exactly_as_before(self):
+        # The default, and the reason this change is additive: no `seq`
+        # means the counter never speaks, whatever it has seen.
+        agent_id = self.register()
+        self.post(self.payload(agent_id, seq=50))
+        for _ in range(3):
+            self.assertNotEqual(
+                self.post(self.payload(agent_id)).get_json(), COVER,
+                "a payload with no sequence was refused by the counter")
+
+    def test_two_agents_do_not_share_a_counter(self):
+        first = self.register("implant-1")
+        second = self.register("implant-2")
+        self.post(self.payload(first, seq=100))
+        self.assertNotEqual(
+            self.post(self.payload(second, seq=1)).get_json(), COVER,
+            "one agent's sequence blocked another's")
+
+    def test_a_replayed_registration_is_refused_by_its_implant_id(self):
+        # A register has no agent id yet, so the counter keys on the
+        # implant id -- otherwise the one action that creates state would
+        # be the one action the counter could not protect.
+        body = {"action": "register", "id": "implant-9", "hostname": "h",
+                "user": "u", "seq": 3}
+        first = self.crypto.unwrap(self.post(body).get_json())
+        self.assertIn("agent_id", first)
+        before = len(server_mod.agents)
+        self.assertEqual(self.post(dict(body)).get_json(), COVER)
+        self.assertEqual(len(server_mod.agents), before,
+                         "the replayed registration created a second agent")
+
+    def test_a_sequence_that_is_not_a_whole_number_is_refused(self):
+        # The field is hand-reachable by anyone holding the key, so every
+        # shape that is not a counter is refused rather than compared.
+        # `True` is an int in Python and would otherwise read as 1.
+        # The key is set directly rather than through `payload()`, which
+        # drops a `None` -- and a dropped key is "no sequence", which is
+        # accepted on purpose. Written the other way first, the `None`
+        # case passed by never testing anything.
+        agent_id = self.register()
+        for bad in ("5", 5.5, True, False, None, [], {}, -1, 0, 2 ** 70):
+            with self.subTest(bad=repr(bad)):
+                body = self.payload(agent_id)
+                body["seq"] = bad
+                self.assertEqual(self.post(body).get_json(), COVER, repr(bad))
+
+    def test_a_sequence_with_no_identity_to_key_it_by_is_refused(self):
+        # An empty agent id with a counter beside it would otherwise share
+        # one floor across every such payload, which is worse than none.
+        for key in ("", "   ", 5, None):
+            with self.subTest(key=repr(key)):
+                self.assertEqual(
+                    self.post({"action": "beacon", "agent_id": key,
+                               "seq": 7}).get_json(), COVER, repr(key))
+
+    def test_the_highest_seen_record_does_not_grow_without_bound(self):
+        for n in range(server_mod.AGENT_SEQUENCES_MAX + 25):
+            self.post({"action": "register", "id": "implant-%d" % n,
+                       "hostname": "h", "user": "u", "seq": 1})
+        self.assertLessEqual(len(server_mod.agent_sequences),
+                             server_mod.AGENT_SEQUENCES_MAX)
+
+    def test_the_refusal_is_the_cover_response_and_says_nothing(self):
+        # Answered exactly as noise is, which is what keeps this from
+        # telling a prober that a counter exists.
+        agent_id = self.register()
+        self.post(self.payload(agent_id, seq=2))
+        refused = self.post(self.payload(agent_id, seq=2))
+        noise = self.client.post("/api/v1/beacon", data="{}",
+                                 content_type="application/json")
+        self.assertEqual(refused.get_json(), noise.get_json())
+        self.assertEqual(refused.status_code, noise.status_code)
+
+
+class TestTheTwoHalvesMeet(ReplayCase):
+    """A real beacon's envelopes against a real server's counter.
+
+    The two halves were built and tested apart -- `_next_sequence` in
+    `test_beacon.py`, `sequence_refused` above -- and apart they prove
+    nothing about each other. This is the claim: a key holder who
+    **re-encrypts** a captured payload, which is exactly what the nonce
+    cache cannot see, is refused.
+    """
+
+    def beacon(self):
+        from software.c2.beacon import Beacon
+        from software.tests import way_out_scratch
+
+        scratch = way_out_scratch.scratch(self, "raccoon-seq-e2e-")
+        return Beacon({"c2": {
+            "beacon_interval_seconds": 10, "jitter_percent": 0,
+            "encryption_key": base64.b64encode(KEY).decode(),
+            "proxy": {"mode": "none"},
+            "https": {"enabled": False},
+            "dns": {"enabled": False},
+            "implant_identity_file": str(Path(scratch) / "identity"),
+        }})
+
+    def test_a_re_encrypted_payload_from_a_real_beacon_is_refused(self):
+        beacon = self.beacon()
+        agent_id = self.register()
+        self.queue(agent_id, args="one")
+        self.queue(agent_id, args="two")
+        payload = {"action": "beacon", "agent_id": agent_id,
+                   "id": "implant-1"}
+
+        # The beacon's own envelope, counter and all.
+        first = self.send(json.dumps({"d": beacon._encrypt(payload)}))
+        self.assertNotEqual(first.get_json(), COVER,
+                            "the beacon's own envelope was refused")
+
+        # The capture, re-encrypted by the key holder -- new bytes, so the
+        # nonce cache has nothing to say, and the same counter value,
+        # which is what this refuses.
+        # The counter the server just recorded is the one the capture
+        # would carry, read from the server rather than guessed.
+        captured = dict(payload, seq=server_mod.agent_sequences[agent_id])
+        replay = self.send(json.dumps({"d": self.crypto.encrypt(captured)}))
+        self.assertEqual(replay.get_json(), COVER,
+                         "a re-encrypted payload with a used counter was "
+                         "processed")
+        self.assertEqual(len(server_mod.task_queues[agent_id]), 1,
+                         "the replay took a task off the queue")
+
+    def test_the_beacons_next_envelope_is_still_accepted_after_that(self):
+        # A refusal must not wedge the implant: its next number is higher
+        # and goes through.
+        beacon = self.beacon()
+        agent_id = self.register()
+        payload = {"action": "beacon", "agent_id": agent_id,
+                   "id": "implant-1"}
+        self.send(json.dumps({"d": beacon._encrypt(payload)}))
+        used = server_mod.agent_sequences[agent_id]
+        self.send(json.dumps({"d": self.crypto.encrypt(dict(payload,
+                                                            seq=used))}))
+        self.assertNotEqual(
+            self.send(json.dumps({"d": beacon._encrypt(payload)})).get_json(),
+            COVER, "the implant was wedged by refusing a replay")
 
 
 class TestTheOldBehaviourIsGone(ReplayCase):

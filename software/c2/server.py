@@ -232,6 +232,53 @@ class ServerCrypto:
         return dict(sorted(payload.items()))
 
 
+def sequence_refused(payload: dict) -> bool:
+    """True when this payload's `seq` has already been used or is not one.
+
+    The counter the nonce cache could not be. That cache refuses the same
+    *bytes* twice and is bounded, so a byte-identical envelope replayed
+    past the bound is accepted again -- and a key holder can re-encrypt
+    the same payload, which the cache cannot see at all. This refuses the
+    *payload*, by a number that only goes up, and needs nothing
+    remembered per message.
+
+    **Opt-in, and the test for it is `"seq" not in payload`** rather than
+    a falsy check: a build that keeps no identity sends no `seq` and is
+    read exactly as before, while a `seq` of `None` is a field somebody
+    put there and is refused like any other shape that is not a counter.
+
+    Every shape that is not a whole counter is refused rather than
+    compared, because the field is reachable by anyone holding the key.
+    `bool` is excluded explicitly: `True` is an `int` in Python and would
+    otherwise read as 1. The ceiling is `2 ** 53`, where a JSON number
+    stops being exact in the readers on the other side of this wire.
+
+    Keyed by the agent id, or by the implant id when there is not one yet
+    -- otherwise `register`, the one action that creates state, would be
+    the one action the counter could not protect.
+    """
+    if "seq" not in payload:
+        return False
+    seq = payload.get("seq")
+    if isinstance(seq, bool) or not isinstance(seq, int):
+        return True
+    if seq < 1 or seq > 2 ** 53:
+        return True
+    key = payload.get("agent_id") or payload.get("id")
+    if not isinstance(key, str) or not key.strip():
+        # A counter with nothing to count for cannot be compared, and
+        # accepting it would make an empty id a way past this.
+        return True
+    key = key.strip()
+    highest = agent_sequences.get(key)
+    if highest is not None and seq <= highest:
+        return True
+    agent_sequences[key] = seq
+    while len(agent_sequences) > AGENT_SEQUENCES_MAX:
+        agent_sequences.pop(next(iter(agent_sequences)))
+    return False
+
+
 # ── Data store ──
 
 agents: dict[str, dict] = {}
@@ -256,6 +303,16 @@ dispatches: dict[str, str] = {}
 # requests that feed it arrive on separate threads. Cleared by a correct
 # token for that address.
 auth_failures: dict = {}
+# agent key -> the highest `seq` that key has been seen with. Module state
+# beside `agents`, with the same lifetime: a restart forgets it, as it
+# forgets `results` and the nonce cache, and for the same reason -- a
+# record that outlived what it is read with would refuse a fresh implant's
+# first check-in after a restart.
+#
+# **Opt-in.** A payload with no `seq` never reaches this, so a build that
+# keeps no identity file is read exactly as it was. That is what let the
+# counter be added without touching a single existing test.
+agent_sequences: dict = {}
 history: dict[str, list] = {}
 scan_store: dict[str, list] = {}
 event_log: list[dict] = []
@@ -288,6 +345,13 @@ AUTH_FAILURE_ADDRESSES = 1024
 # `results` has the same exposure and no cap, which is a finding of its own
 # and not one this is going to add a second instance of.
 DISPATCHES_MAX = 500
+# How many agent keys the sequence record holds. One int per key on a
+# route anybody can reach, so it is trimmed oldest-first like
+# `auth_failures`; without this the counter would be a way to grow a dict
+# instead of a way to refuse a replay. A fleet larger than this loses the
+# oldest key's floor, which costs that key its counter and nothing else --
+# the nonce cache still stands under it.
+AGENT_SEQUENCES_MAX = 1024
 # How many decrypted envelopes are remembered, so a captured one cannot be
 # replayed. Three numbers, because one was not enough to say what is
 # promised.
@@ -4122,6 +4186,13 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             # record. See dns_rescue.WRAPPER_KEY for the arithmetic.
             if dns_rescue.WRAPPER_KEY in payload:
                 return _handle_rescue(payload, crypto)
+
+            # Before the action dispatch, like the rescue check above,
+            # and answered with the cover response -- exactly as noise is,
+            # which is what keeps a refusal from telling a prober that a
+            # counter exists.
+            if sequence_refused(payload):
+                return _fake_response()
 
             action = payload.get("action", "")
             agent_id = payload.get("agent_id", "")

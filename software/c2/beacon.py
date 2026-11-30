@@ -7467,6 +7467,80 @@ class Beacon:
 
     # ── Crypto ──
 
+    def _sequence_path(self) -> str:
+        """The counter's file, beside the identity it belongs to."""
+        return self._identity_path + ".seq" if self._identity_path else ""
+
+    def _next_sequence(self) -> Optional[int]:
+        """The next counter value, persisted before it is returned.
+
+        The *payload* half of replay protection, where the nonce cache is
+        the *bytes* half: a key holder can re-encrypt the same payload and
+        the cache cannot see it, while a number that only goes up refuses
+        it with nothing remembered per message.
+
+        **Written before it is handed out**, with `os.replace` onto the
+        file so a crash leaves either the old number or the new one and
+        never a torn file. A counter sent before it is persisted is a
+        number a crash would let this hand out twice, which is exactly
+        the thing it exists to prevent.
+
+        Returns None rather than guessing, in both failure cases, and
+        says so:
+
+        * **the file cannot be written** -- the implant must still check
+          in, and a number it cannot promise to increase is worse than
+          none, because the server would refuse everything after a
+          restart;
+        * **the file holds something that is not a counter** -- starting
+          again at 1 would be the worst answer available, since the
+          server has already seen higher numbers for this agent and would
+          refuse every check-in from here. No number leaves the nonce
+          cache standing underneath.
+        """
+        path = self._sequence_path()
+        if not path:
+            return None
+        current = 0
+        try:
+            with open(path) as handle:
+                text = handle.read().strip()
+            if text:
+                current = int(text)
+                if current < 0:
+                    raise ValueError("negative")
+        except FileNotFoundError:
+            current = 0
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "replay sequence at %s is unusable (%s); this envelope "
+                "carries no sequence. Starting again at 1 would be refused "
+                "by a server that has seen higher, so the nonce cache is "
+                "what stands here until the file is repaired or removed",
+                path, exc)
+            return None
+        nxt = current + 1
+        try:
+            tmp = path + ".new"
+            handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                             0o600)
+            try:
+                os.write(handle, ("%d\n" % nxt).encode())
+            finally:
+                os.close(handle)
+            os.replace(tmp, path)
+        except OSError as exc:
+            logger.warning(
+                "replay sequence could not be written to %s (%s); this "
+                "envelope carries no sequence rather than one this implant "
+                "cannot promise to increase", path, exc)
+            try:
+                os.unlink(path + ".new")
+            except OSError:
+                pass
+            return None
+        return nxt
+
     def _encrypt(self, data: dict) -> str:
         # The parameter is a dict and nothing else. Three callers used to
         # hand this an already-serialised value, and both ways of being
@@ -7483,6 +7557,14 @@ class Beacon:
             raise TypeError(
                 "_encrypt(data) takes a dict, not %s -- pass the mapping, "
                 "not a serialised form of it" % type(data).__name__)
+        # The counter rides here rather than at the five call sites: one
+        # choke point, so no transport can forget it. Only when an
+        # identity file is configured, which is what keeps every payload
+        # this suite already asserts about unchanged.
+        if self._identity_path:
+            nxt = self._next_sequence()
+            if nxt is not None:
+                data = dict(data, seq=nxt)
         plaintext = json.dumps(data, separators=(",", ":")).encode()
         nonce = os.urandom(12)
         ct = _aes_gcm_encrypt(self._key, nonce, plaintext)

@@ -723,7 +723,7 @@ _OPEN_FINDINGS = {
     # they have to notice.
     "Would stop a deployment": [],
     "Would stop a release": [
-        ("Replay is bounded, and the bound is a window plus a ceiling",
+        ("Replay is refused by a counter when the operator asks",
          _the_replay_cache_is_bounded_by_count),
         ("`ldap3` is old", _ldap3_is_still_declared_by_impacket),
         ("implant id is one per build",

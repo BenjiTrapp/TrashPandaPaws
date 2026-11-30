@@ -1154,66 +1154,65 @@ made here in writing rather than by quietly relabelling a bullet.
 
 #### Would stop a release
 
-- **Replay is bounded, and the bound is a window plus a ceiling.** Both
-  consequences the audit named are closed: a task's result is written once,
-  so resubmitting a captured result no longer overwrites the recorded
-  output or writes its loot file again; and the server remembers the
-  AES-GCM nonce of every envelope it decrypts, so the captured bytes of a
-  check-in cannot be sent twice to take a second task off the queue.
-  Neither needed the key, and the second needed nothing but the bytes.
+- **Replay is refused by a counter when the operator asks, and bounded by
+  a cache when they do not.** Both consequences the audit named are
+  closed: a task's result is written once, so resubmitting a captured
+  result no longer overwrites the recorded output or writes its loot file
+  again; and the server remembers the AES-GCM nonce of every envelope it
+  decrypts, so the captured bytes of a check-in cannot be sent twice to
+  take a second task off the queue.
 
-  What is left is the cache's shape, and it is a smaller residual than it
-  was. An entry is trimmed only once it is **both** past **4096** nonces
-  **and** older than a retention window of `4096 × 300 s`, about a
-  fortnight; and a hard ceiling of **65536** entries — sixteen times
-  the count bound, measured at 9.86 MiB resident and 157 bytes an entry —
-  stops the window from being a way to grow a dict. Past that ceiling the
-  window is not held and `raccoon.c2.server` says so once, naming the
-  hours it is actually keeping.
+  **The counter closes what the cache could only bound.** A nonce cache
+  refuses the same *bytes* twice, so a key holder who re-encrypts the
+  same payload is invisible to it, and it is bounded, so a byte-identical
+  envelope replayed past the bound is accepted again. With
+  `c2.implant_identity_file` set, the beacon keeps a monotonic `seq` in
+  `<path>.seq` — written with `os.replace` *before* the envelope carrying
+  it is handed out, so a crash can only lose a number and never repeat
+  one — and `sequence_refused` on the server refuses any payload whose
+  number it has already seen for that agent, keyed by the implant id for
+  a `register` that has no agent id yet. `test_replay.py` proves the two
+  halves meet rather than only testing each: a real beacon's envelope is
+  accepted, the key holder's re-encryption of it is refused, and the
+  beacon's next envelope still goes through, so a refusal cannot wedge an
+  implant.
 
-  What that is worth, computed from the shipped interval: with one
-  envelope per check-in the cover goes from 21 h to the full fortnight at
-  sixteen implants, and from 1.3 h to 21 h at 256; with a result coming
-  back each time, from 10.7 h to 170 h at sixteen. Never worse than
-  sixteen times the old bound, and never better than the window.
+  Every shape that is not a whole counter is refused rather than compared
+  — the field is reachable by anyone holding the key — and `bool` is
+  excluded by name, because `True` is an `int` in Python and would
+  otherwise read as 1. The record of highest-seen is trimmed at **1024**
+  keys, like `auth_failures`, so the counter cannot become a way to grow
+  a dict; past that a fleet loses the oldest key's floor and nothing
+  else, with the cache still standing under it.
 
-  **Two earlier versions of this entry gave wrong reasons, and the reasons
-  matter more than the numbers.** The first said bounding the cache by time
-  would need a clock both ends agree on; that is false for a cache, since
-  only the server's clock is involved and the server has a reliable one.
-  The second said a clock would buy nothing, because trimming oldest-first
-  already makes a count bound an age bound measured in traffic. That one is
-  true of *one beacon* and false of a server: this cache is per server,
-  every agent feeds it, and every result is an envelope too, so the time
-  4096 entries cover is that fortnight divided by the fleet — sixteen
-  implants each carrying a result back were covered for about ten hours,
-  not a fortnight.
+  **What is left is the default.** Without an identity file there is no
+  counter, and what stands is the cache: an entry is trimmed only once it
+  is both past **4096** nonces and older than a retention window of
+  `4096 × 300 s`, with a hard ceiling of **65536** entries — sixteen
+  times the count bound, measured at 9.86 MiB resident and 157 bytes an
+  entry. Past that ceiling the window is not held and
+  `raccoon.c2.server` says so once. The default is the one that writes
+  nothing to a target's disk, which is why it is the default, and
+  `configs/raccoon.yaml` prices both sides where the key is set.
 
-  What the second reason got right is the *direction*, and that is why the
-  clock went in as a **floor and not as an expiry**: age here only ever
-  protects an entry, never evicts one. An expiry would have been the
-  weakening it warned of. A floor makes this cache hold everything the old
-  one held, at every moment, and `test_replay.py` runs both policies over
-  one trace to show it rather than asserting it.
+  Two earlier versions of this entry gave wrong reasons and a third gave
+  a stale one, which is worth keeping because the reasons mattered more
+  than the numbers. The first said a time bound would need a clock both
+  ends agree on — false for a cache, where only the server's clock is
+  involved. The second said a clock would buy nothing, since trimming
+  oldest-first already makes a count bound an age bound — true of *one
+  beacon* and false of a server, where sixteen implants each carrying a
+  result back were covered for about ten hours rather than a fortnight;
+  the clock went in as a **floor and not an expiry** for that reason, and
+  age here only ever protects an entry. The third said a per-agent
+  counter had nowhere on the implant to persist it. It has somewhere now,
+  and this is that counter.
 
-  **What closing it outright needs, and what changed about that.** One
-  route is refusing anything *older than a window*, which needs a
-  timestamp inside the message and therefore the implant's clock — and the
-  implant is a Pi with no RTC, so that route is still shut. The other is a
-  per-agent counter, and this entry used to say it had "nowhere on the
-  implant to persist it, which a build that is a single pasted file does
-  not have". **That is no longer true**: `c2.implant_identity_file` names
-  a place, created at mode 0600 and refused under `/tmp` for the reason a
-  per-process `/tmp` would make it useless. So what is missing is no
-  longer a *place* but the counter itself — a field inside the envelope and
-  a highest-seen value per agent on the server, which is a change to the
-  wire and not a change to a cache, and it would be opt-in on the same key
-  for the same reason that key is opt-in. Named here rather than implied,
-  so the next reader does not re-derive the dead end.
-
-  The cache is also per running server: a restart forgets it, as it forgets
-  `results`.
-
+  The remaining route nobody can take is the other one: refusing anything
+  *older than a window* needs a timestamp inside the message and
+  therefore the implant's clock, and the implant is a Pi with no RTC. The
+  cache and the counter are both per running server: a restart forgets
+  them, as it forgets `results`.
 - **`ldap3` is old, and cannot be removed from the image.** Its last stable
   release is 2.9.1 (July 2021), with only release candidates of 2.10.2 since,
   the newest in April 2026: slow rather than abandoned, which is softer than
