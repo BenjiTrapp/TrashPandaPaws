@@ -1163,7 +1163,8 @@ class TestAFileSomebodyElseCanWriteIsNotRead(WayOutCase):
                 self.assertEqual(set(answers), {owned},
                                  "the three readings disagree: %r" % (answers,))
         # And a file that is **not there** is not a refusal: five of
-        # these six are absent for most of a deployment, and a reader
+        # six of these seven are absent for most of a deployment, and a
+        # reader
         # that logged "somebody else can write this" about each of them
         # said something false 2,880 times a day at the shipped poll --
         # and buried the one line that would have meant it. The two
@@ -1977,7 +1978,7 @@ class TestAHostileStateDirectory(WayOutCase):
 
     def test_the_beacon_tightens_a_pre_existing_directory_too(self):
         # The scout's writer was hardened and the beacon's was not, and
-        # three of the six files are the beacon's -- including rung 4's
+        # four of the seven files are the beacon's -- including rung 4's
         # request. The page tells the operator the mode is enforced "on
         # every write".
         loose = os.path.join(self.root, "loose")
@@ -2189,14 +2190,53 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
                 "radio rung" % (guard, directory))
 
     def guard_at(self, path):
-        """The guard file somewhere this test may write."""
+        """The guard file somewhere this test may write.
+
+        The held descriptor is module state -- it has to be, because
+        closing it drops the lock -- so it is reset here and released on
+        the way out, or one test's lock would answer another's question.
+        """
         from software.c2 import beacon_standalone
 
         patcher = mock.patch.object(beacon_standalone, "PID_FILE",
                                     pathlib.Path(path))
         patcher.start()
         self.addCleanup(patcher.stop)
+        self.addCleanup(beacon_standalone.remove_pid)
+        beacon_standalone.remove_pid()
+        del beacon_standalone._UNAVAILABLE[:]
         return beacon_standalone
+
+    def take_it_elsewhere(self, guard):
+        """Hold the guard in a child process until this test ends."""
+        read, write = os.pipe()
+        child = os.fork()
+        if child == 0:                      # pragma: no cover - a child
+            status = 1
+            try:
+                os.close(read)
+                guard._HELD = None
+                status = 0 if guard.write_pid() else 1
+                os.write(write, b"1" if status == 0 else b"0")
+                time.sleep(30)
+            except BaseException:
+                pass
+            finally:
+                os._exit(status)
+        os.close(write)
+        answer = os.read(read, 1)
+        os.close(read)
+
+        def reap():
+            try:
+                os.kill(child, 9)
+                os.waitpid(child, 0)
+            except OSError:
+                pass
+
+        self.addCleanup(reap)
+        self.assertEqual(answer, b"1", "the child could not take the guard")
+        return child
 
     def test_the_second_starter_in_the_shipped_order_is_refused(self):
         # Driven rather than scraped: the first version of this test
@@ -2213,16 +2253,106 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
                          "a fresh device reports a beacon already running")
         self.assertTrue(guard.write_pid(), "the first starter was refused")
         self.assertTrue(guard.already_running())
+        # As a second process would see it. `flock` is per open file
+        # description, so a second descriptor in *this* process
+        # conflicts exactly as another process's would -- and the first
+        # one is closed on the way out rather than leaked, or its lock
+        # would outlive the test.
+        held, guard._HELD = guard._HELD, None
+        self.addCleanup(os.close, held)
         self.assertFalse(guard.write_pid(),
                          "a second beacon took a guard a live process "
                          "holds -- two beacons, each sweeping the other's "
                          "live radio rung")
 
-        guard.remove_pid()
+    def test_two_starters_at_once_leave_exactly_one_winner(self):
+        # The property the three previous shapes of this guard did not
+        # have, and the one a single-process test cannot see.
+        # `O_EXCL` plus "unlink it if the pid is dead" is a race: both
+        # starters see the stale file, both find the holder dead, and
+        # the loser unlinks the **winner's** fresh file and creates its
+        # own. Measured with real processes: two winners in 74% of 400
+        # rounds with two starters and 98% with three, and
+        # `persist.sh` installs five independent starters for this unit.
+        # A kernel lock has no such window -- and no stale state to
+        # interpret, because the lock dies with the holder however it
+        # dies.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        with open(guard.PID_FILE, "w") as handle:
+            handle.write("999999")          # a SIGKILLed holder
+
+        read, write = os.pipe()
+        kids = []
+        for _ in range(3):
+            pid = os.fork()
+            if pid == 0:                    # pragma: no cover - a child
+                status = 0
+                try:
+                    os.close(read)
+                    guard._HELD = None
+                    took = guard.write_pid()
+                    os.write(write, b"1" if took else b"0")
+                    if took:
+                        time.sleep(0.3)     # hold it, as a beacon would
+                except BaseException:
+                    status = 1
+                finally:
+                    os._exit(status)
+            kids.append(pid)
+        os.close(write)
+        answers = b""
+        while len(answers) < 3:
+            chunk = os.read(read, 3)
+            if not chunk:
+                break
+            answers += chunk
+        os.close(read)
+        for pid in kids:
+            os.waitpid(pid, 0)
+
+        self.assertEqual(answers.count(b"1"), 1,
+                         "%d of three starters took the guard at once, so "
+                         "that many beacons ran -- each one's startup sweep "
+                         "tearing down the others' live radio rung"
+                         % answers.count(b"1"))
+
+    def test_a_guard_that_cannot_be_written_is_not_a_guard_somebody_holds(
+            self):
+        # Two answers that were folded into one `False`: a guard another
+        # process holds, and a guard that cannot be created at all. On
+        # the second, both processes refused -- so the device ran no
+        # beacon, on a feature whose premise is that the beacon is the
+        # way in -- and the only evidence was a log line naming a holder
+        # that does not exist.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "nope", "beacon.pid"))
+
+        self.assertFalse(guard.write_pid(),
+                         "a guard in a directory that does not exist was "
+                         "taken")
+        self.assertIn("beacon.pid", guard.guard_unavailable())
         self.assertFalse(guard.already_running(),
-                         "the guard outlived the process holding it, so no "
-                         "beacon starts until the next reboot")
-        self.assertTrue(guard.write_pid())
+                         "a guard that could not be written reads as held")
+
+    def test_no_pid_file_contents_can_raise_out_of_the_guard(self):
+        # `os.kill(pid, 0)` raises `OverflowError` for a pid above
+        # `pid_t`, which is **not** an `OSError` -- and `main.py` calls
+        # this with no guard of its own, while `raccoon-implant.service`
+        # carries `StartLimitBurst=5`: five such starts in five minutes
+        # and systemd gives up on the implant for good. The lock does
+        # not interpret the file's contents at all now.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        for text in ("", "   ", "abc", "-1", "0", "1", "4294967296",
+                     "99999999999999999999", "123\n456", "\x00"):
+            with self.subTest(contents=text):
+                with open(guard.PID_FILE, "w") as handle:
+                    handle.write(text)
+                guard._HELD = None
+                self.assertIsInstance(guard.already_running(), bool)
+                self.assertIsInstance(guard.write_pid(), bool)
+                guard.remove_pid()
 
     def test_a_dead_holder_does_not_keep_the_guard(self):
         # `/run` survives a unit restart where a private `/tmp` did not,
@@ -2240,32 +2370,52 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
             self.assertEqual(handle.read().strip(), str(os.getpid()))
 
     def test_a_live_holder_is_never_stolen_from(self):
-        # The direction this has to fail in. A first version asked
-        # `/proc/<pid>/cmdline` whether the holder looked like a beacon,
-        # so that a reused pid could not disable the beacon for a boot
-        # -- and one wrong answer from that heuristic unlinked a live
-        # holder's file and took it, which is the two-beacon defect the
-        # guard exists to stop. Measured. The cost of the other
-        # direction is one unit without a beacon until `/run` is
-        # cleared, and it is written down where the code is.
+        # The direction this has to fail in, and the reason the guard is
+        # a kernel lock rather than a pid in a file. Two earlier shapes
+        # got it wrong in opposite directions: `O_EXCL` plus a
+        # `/proc/<pid>/cmdline` identity check **stole** a live holder's
+        # guard when the heuristic misread it, and `O_EXCL` plus
+        # "unlink it if the pid is dead" let the loser of a race
+        # overwrite the winner. A lock has neither window -- and the
+        # reused-pid cost that identity check existed for is gone with
+        # it, because there is no stale state to interpret.
         root = _scratch.scratch(self, "raccoon-guard-")
         guard = self.guard_at(os.path.join(root, "beacon.pid"))
-        with open(guard.PID_FILE, "w") as handle:
-            handle.write("1")           # alive, and nothing like a beacon
+        self.take_it_elsewhere(guard)
 
-        self.assertTrue(guard.already_running())
+        self.assertTrue(guard.already_running(),
+                        "a live holder's guard reads as free")
         self.assertFalse(guard.write_pid(),
                          "the guard was taken from a live process")
 
-    def test_only_the_holder_drops_the_guard(self):
+    def test_a_pid_in_the_file_is_not_the_guard(self):
+        # What the move to a lock changes, stated once: the file's
+        # contents are a note for a person, not the lock. A pid that was
+        # reused by anything at all -- which under the previous shape
+        # left a unit with no beacon until `/run` was cleared -- means
+        # nothing here.
         root = _scratch.scratch(self, "raccoon-guard-")
         guard = self.guard_at(os.path.join(root, "beacon.pid"))
         with open(guard.PID_FILE, "w") as handle:
-            handle.write("1")           # somebody else's
+            handle.write("1")           # alive, and holding no lock
+
+        self.assertFalse(guard.already_running())
+        self.assertTrue(guard.write_pid(),
+                        "a pid nobody locked kept the guard")
+
+    def test_only_the_holder_drops_the_guard(self):
+        # A process that does not hold the lock cannot release it: the
+        # kernel settles that, and `remove_pid` deliberately leaves the
+        # path alone rather than unlinking a file another process may
+        # hold a descriptor on -- which is how the previous shape leaked
+        # two winners.
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        self.take_it_elsewhere(guard)
 
         guard.remove_pid()
-        self.assertTrue(os.path.exists(guard.PID_FILE),
-                        "a process that does not hold the guard dropped it, "
+        self.assertTrue(guard.already_running(),
+                        "a process that does not hold the guard released it, "
                         "which hands it to a third starter while the holder "
                         "is still running")
 
@@ -2280,10 +2430,15 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
         guard = self.guard_at(os.path.join(root, "beacon.pid"))
         self.assertTrue(guard.write_pid())
 
+        self.assertTrue(guard.holds_the_guard())
+
         main_mod._BeaconGuard().stop()
 
-        self.assertFalse(os.path.exists(guard.PID_FILE),
+        self.assertFalse(guard.holds_the_guard(),
                          "the guard outlived the process that took it")
+        self.assertFalse(guard.already_running(),
+                         "the lock was not released, so no beacon starts "
+                         "until this process exits")
 
     def test_mainpy_takes_the_guard_rather_than_only_reading_it(self):
         # The half a driven test cannot reach without two processes:
@@ -2305,6 +2460,115 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
                         " ".join(source[where:where + 400].split()))
         self.assertIn("skipping embedded C2", window,
                       "main.py takes the guard and starts a beacon anyway")
+
+
+class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
+    """`install.sh` enables it, so `uninstall.sh` has to remove it.
+
+    Nothing held those two scripts together, and they disagreed about
+    the unit this feature added: `raccoon-scout.service` was copied and
+    enabled by one and never named by the other. After "complete
+    service and persistence removal" it stayed enabled and started at
+    every boot -- still capturing on the tapped port and scanning the
+    radio while `/opt/raccoon` survived, and a unit failing every 60 s
+    for ever once it did not, under its own `SyslogIdentifier`.
+    """
+
+    def test_every_unit_install_enables_is_one_uninstall_removes(self):
+        install = (REPO_ROOT / "services/install.sh").read_text()
+        uninstall = (REPO_ROOT / "services/uninstall.sh").read_text()
+        # **The loop's own list, not the file's text.** A comment in
+        # that script naming the unit satisfied a whole-file search --
+        # prose standing in for a command, which is the shape of mistake
+        # this class of test exists to catch, found by mutating the loop
+        # and watching the test pass.
+        loop = re.search(r"for svc in ([^;]+); do", uninstall)
+        self.assertTrue(loop, "uninstall.sh no longer removes units in a "
+                              "loop; this test reads that loop")
+        removed = set(loop.group(1).split())
+        # The units it **enables**, not every one it names:
+        # `raccoon-gsocket.service` is printed as a manual step on
+        # purpose ("NOT installed here"), and a unit nobody enables does
+        # not start at boot.
+        enabled = set(re.findall(
+            r"systemctl enable (?:--now )?(raccoon-[a-z0-9-]+)\.service",
+            install))
+        self.assertIn("raccoon-scout", enabled,
+                      "this test is about the units install.sh sets up; "
+                      "it no longer sets up the scout")
+        for unit in sorted(enabled):
+            with self.subTest(unit=unit):
+                self.assertIn(unit, removed,
+                              "install.sh enables %s and uninstall.sh's "
+                              "removal loop does not name it, so it "
+                              "survives a complete removal and keeps "
+                              "starting at every boot" % unit)
+
+    def test_every_pid_path_the_code_writes_is_one_uninstall_removes(self):
+        uninstall = (REPO_ROOT / "services/uninstall.sh").read_text()
+        from software.c2 import beacon_standalone, sliver
+
+        # The `rm -f` lines, for the reason above.
+        removed = set(re.findall(r"rm -f (\S+)", uninstall))
+        paths = [str(beacon_standalone.PID_FILE), str(sliver.PID_FILE)]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertIn(path, removed,
+                              "%s outlives a complete removal" % path)
+        # And the radio rung's own client pid file, which is a constant
+        # in the beacon rather than a module attribute.
+        self.assertIn("/run/raccoon-radio.pid", removed)
+        self.assertIn("/run/raccoon-radio.pid",
+                      (REPO_ROOT / "software/c2/beacon.py").read_text(),
+                      "the path uninstall.sh removes is not the one the "
+                      "rung writes")
+
+
+class TestAUnitThatExitsOnPurposeDoesNotRestartForEver(unittest.TestCase):
+    """A deliberate `exit 0` under `Restart=always` is a restart loop.
+
+    `beacon_standalone` exits 0 when another process holds the
+    duplicate-beacon guard -- and since the implant unit takes that
+    guard before this unit's 30-second delay is over, that is what
+    happens on every boot of a shipped install. With `Restart=always`
+    systemd restarts it anyway: a python start plus a journal
+    Started/Stopped pair roughly every 90 seconds for the life of the
+    deployment, on a device whose design argues about its forensic
+    footprint, and `beacon.log` filling with one sentence until the
+    rotation drops everything else.
+
+    `raccoon-scout.service` already carries this ruling and the reason
+    with it; this is that ruling applied to the unit the guard change
+    made exit on purpose.
+    """
+
+    EXITS_ZERO_ON_PURPOSE = {
+        "services/raccoon-beacon.service": "software/c2/beacon_standalone.py",
+        "services/raccoon-scout.service": "software/scout/scout.py",
+    }
+
+    def test_neither_unit_restarts_a_deliberate_exit(self):
+        for unit, source in sorted(self.EXITS_ZERO_ON_PURPOSE.items()):
+            with self.subTest(unit=unit):
+                # **The directives, not the file's text.** These unit
+                # files carry comments that quote the setting they
+                # replaced, and a whole-file search reads those as the
+                # setting -- which is prose standing in for a
+                # declaration, the same mistake this suite has now
+                # found in three readers.
+                declared = [line.strip() for line
+                            in (REPO_ROOT / unit).read_text().splitlines()
+                            if line.strip().startswith("Restart=")]
+                code = (REPO_ROOT / source).read_text()
+                self.assertTrue(
+                    "sys.exit(0)" in code or "    return 0" in code,
+                    "%s no longer exits 0 on purpose, so this test is "
+                    "about the wrong unit" % source)
+                self.assertEqual(declared, ["Restart=on-failure"],
+                                 "%s runs a program that exits 0 on purpose "
+                                 "and declares %r, which is a restart loop "
+                                 "for the life of the deployment"
+                                 % (unit, declared))
 
 
 class TestEveryUnitCanFindTheToolsItsCodeRuns(unittest.TestCase):

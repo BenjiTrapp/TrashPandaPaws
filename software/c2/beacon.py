@@ -2442,6 +2442,12 @@ _WAY_OUT_RADIO_LEASE_NAME = "way_out_radio.lease"
 _PROMOTE_SECONDARIES = "/proc/sys/net/ipv4/conf/%s/promote_secondaries"
 _WAY_OUT_RADIO_ROUTE_NAME = "way_out_radio.route"
 _WAY_OUT_RADIO_ROUTE_VERSION = 1
+# How many starts may try to put that route back before the record is
+# dropped. A record that cannot come true costs the trail a `rolled:
+# false` line at every start, for ever, about a rung that rolled back
+# cleanly -- and the trail is what an operator reads to decide whether
+# the box is clean.
+_WAY_OUT_RADIO_ROUTE_TRIES = 3
 # This rung's own `dhclient` pid file. Both of this project's DHCP
 # clients used dhclient's default -- `/var/run/dhclient.pid` -- and
 # `dhclient -r` ends whatever that file names, so rung 4's teardown
@@ -2461,7 +2467,13 @@ _WAY_OUT_RADIO_PID = "/run/raccoon-radio.pid"
 # Where the kernel says what an interface is doing. A constant because
 # the rung's rollback has to tell a step it took from a state it found,
 # and a test cannot write under `/sys`.
-_RADIO_SYSFS = "/sys/class/net"
+# The same directory as `_SYSFS_NET`, 2,400 lines up, and deliberately
+# a second name: that one is the interface *list* this rung reads to
+# find a radio, this one is the per-device files it reads for state. A
+# test or a container rig that redirects one and not the other gets a
+# reader looking at the real kernel, which is worth knowing when a
+# fixture answers something impossible.
+_RADIO_SYSFS = _SYSFS_NET
 _WAY_OUT_STATE_VERSION = 1
 _WAY_OUT_DOCUMENT_VERSION = 1
 _WAY_OUT_BORROW_VERSION = 1
@@ -11219,6 +11231,20 @@ class Beacon:
         # Every later rollback restored nothing and said every step had
         # been undone. Measured.
         displaced, already = self._radio_table_route(installing)
+        if displaced and displaced == self._radio_route:
+            # **This rung's own route from an earlier attempt**, which
+            # `already` does not catch: that test is for a route worded
+            # *identically* to the one about to be installed, and a
+            # repeat whose lease names a different gateway -- a second
+            # AP on the SSID, a DHCP reconfiguration, another open SSID
+            # -- displaces attempt 1's own default. Recording it
+            # overwrote both ledgers with the rung's own route, so the
+            # operator's was lost from each and the sweep then replayed
+            # a route whose nexthop the kernel refuses: measured, table
+            # 100 left empty and their policy-routed traffic
+            # black-holed. A repeat is this file's word for the
+            # ordinary case.
+            displaced = ""
         self._radio_displaced = displaced or self._radio_displaced
         if displaced:
             # **And on the disk**, because this process is what dies.
@@ -11529,12 +11555,19 @@ class Beacon:
                 ["ip", "route", "replace"] + displaced.split()
                 + ["table", self._RADIO_TABLE], timeout=self._RADIO_TIMEOUT)
             self._radio_displaced = ""
-            self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
-            if code != 0:
+            if code == 0:
+                self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            else:
+                # **Kept when the replay failed**, which is the opposite
+                # of what this did: the one durable record of an
+                # operator's displaced route was deleted by the attempt
+                # that could not put it back, so nothing could try
+                # again. The sweep's side of this had the rule right and
+                # this side did not -- the same species one caller over.
                 logger.warning(
-                    "way out: the radio rung could not put back the route it "
-                    "displaced in table %s (%r): %s. That route is gone "
-                    "until something else re-adds it",
+                    "way out: the radio rung could not put back the route "
+                    "it displaced in table %s (%r): %s. The record is kept, "
+                    "so the next start of this process tries again",
                     self._RADIO_TABLE, displaced, output.strip())
         # **What the kernel holds now, not what was attempted.** Six
         # commands go out above and this method reported "every step the
@@ -11603,7 +11636,13 @@ class Beacon:
                     "warning log repeats it."
                     % (problem, ", ".join(left), iface), False)
         # **The interface's state read, and the reason told apart from
-        # it.** This said "is down" whenever the rung had *run* the down
+        # it.** The clause used to read ", as this rung found it", which
+        # is a claim about the world taken from a fact about this
+        # process: in the startup sweep `_radio_raised` is always False,
+        # because the process that raised the radio is dead -- so the
+        # sentence said the rung found an interface up that its own
+        # earlier run had brought up from down. "This process did not
+        # change it" is the fact there is evidence for. This said "is down" whenever the rung had *run* the down
         # command, so a refused `ip link set down` was reported as a
         # down interface -- and the two halves are two facts: what the
         # kernel says now, and whether this rung touched it at all. An
@@ -11619,7 +11658,8 @@ class Beacon:
                 "the rung could have taken has been rolled back, the kernel "
                 "reports nothing of this rung's left on %s, and it is %s%s."
                 % (problem, iface, "up" if up else "down",
-                   "" if downed else ", as this rung found it"),
+                   "" if downed else
+                   ", which this process did not change"),
                 not (up and downed))
 
     def _way_out_bind(self, address: str) -> None:
@@ -12426,8 +12466,9 @@ class Beacon:
         they are a cost rather than a detail: the beacon keeps no task
         queue and writes nothing but persistence artefacts. This one is a
         line of JSON, it names no address, no zone and no key, and it is
-        removed when a leg delivers. The beacon writes one more -- rung
-        4's request -- and dhclient's lease; the scout writes three.
+        removed when a leg delivers. The beacon writes three more -- the
+        trail, rung 4's request and rung 3's displaced-route record --
+        and `dhclient` writes the lease; the scout writes two.
         `docs/WAY_OUT.md` has the table.
         """
         if not self._way_out_state_dir:
@@ -13073,7 +13114,8 @@ class Beacon:
             # unless this tightens it, and a symlink to a directory
             # answers `isdir` with True -- so a link planted at this name
             # would have the root beacon writing its state wherever
-            # somebody else chose. Two of the six files are written here.
+            # somebody else chose. Three of the seven files are written
+            # here.
             directory = os.path.dirname(path)
             try:
                 found = os.lstat(directory)
@@ -14965,6 +15007,18 @@ class Beacon:
                 "left is still there")
             return
         if not marked:
+            # No mark, so nothing of this rung is configured -- **and a
+            # route of an operator's may still be displaced.** The
+            # branch below deletes the marks, so without this the record
+            # outlived every chance to use it: measured, an operator's
+            # table-100 default gone for the life of the deployment with
+            # the ledger sitting in the state directory for ever.
+            if self._radio_ledger():
+                iface, _why = self._radio_iface()
+                self._radio_sweep_finish(
+                    [], iface or "", True,
+                    "no mark of this rung's was left, and a route it "
+                    "displaced was still recorded")
             return
         held = self._radio_devices_of(marked)
         if held is None:
@@ -15047,8 +15101,8 @@ class Beacon:
                 "" if not left else "; %s could not be removed"
                 % ", ".join(left),
                 radio or "this host's radio")
-            self._way_out_sweep_said(
-                marked, not left,
+            self._radio_sweep_finish(
+                marked, radio or "", not left,
                 "a source rule for an address no device holds")
             return
         # Exactly one name: more than one was refused above, and
@@ -15067,76 +15121,156 @@ class Beacon:
             # a duplicate address on an open network, and the sentence
             # names it.
             logger.warning("way out: the sweep did not finish: %s", answer)
-        # **And the route the install displaced, from the file the
-        # install wrote**, which is why that file exists: the in-memory
-        # ledger died with the process that took it, so an operator's
-        # own table-100 default was left permanently replaced by the
-        # guest gateway, with their own rule still selecting it.
-        # Measured. After the rollback, for the ordering reason the
-        # rollback's own replay carries: removing the last address on a
-        # device deletes every route through it.
-        displaced = self._way_out_read(_WAY_OUT_RADIO_ROUTE_NAME,
-                                       _WAY_OUT_RADIO_ROUTE_VERSION)
-        spec = (displaced or {}).get("spec")
-        if isinstance(spec, str) and spec:
-            code, output = self._radio_run(
-                ["ip", "route", "replace"] + spec.split()
-                + ["table", self._RADIO_TABLE], timeout=self._RADIO_TIMEOUT)
-            if code == 0:
-                logger.warning(
-                    "way out: the sweep put back the route an earlier run of "
-                    "this process displaced in table %s (%r)",
-                    self._RADIO_TABLE, spec)
-                self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
-            else:
-                rolled = False
-                logger.warning(
-                    "way out: the sweep could not put back the route an "
-                    "earlier run displaced in table %s (%r): %s. That route "
-                    "is gone until something else re-adds it",
-                    self._RADIO_TABLE, spec, output.strip())
-        # And what is still in that table afterwards, named rather than
-        # deleted: this sweep holds no ledger for a route it did not
-        # record, and a default worded as this rung words its own can be
-        # an operator's.
-        _leased, _prefix, router = _radio_lease(
-            self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME))
-        route = ""
-        if not router:
-            # The lease is read after the release, which keeps the
-            # address, the mask and the router in the block it appends
-            # -- measured against a real server. An empty one means
-            # there is no lease file, so the table cannot be asked about
-            # a route by its gateway, and saying nothing was left would
-            # be a claim this cannot support.
+        self._radio_sweep_finish(
+            marked, iface, rolled,
+            "an earlier run of this beacon left it up", answer)
+        return
+
+    def _radio_sweep_finish(self, marked: List[str], iface: str,
+                            rolled: bool, why: str,
+                            answer: str = "") -> None:
+        """Replay the install's route ledger, then write the trail line.
+
+        **Every branch of the sweep that acts ends here**, which is the
+        fix for a measured defect: the replay sat at the bottom of the
+        last branch, so the branch that deletes the marks and releases
+        the client returned *before* it -- and having deleted the marks,
+        no later sweep could reach the replay either, because the next
+        start finds nothing to sweep. An operator's own table-100
+        default was then gone for the life of the deployment with the
+        trail saying the sweep rolled everything back and left nothing.
+
+        After the branch's own commands, for the ordering reason the
+        rollback's own replay carries: removing the last address on a
+        device deletes every route through it, so a replay before that
+        is a route restored three commands too early.
+        """
+        replayed, rolled = self._radio_replay_ledger(rolled)
+        route = self._radio_route_left(iface, replayed)
+        self._way_out_sweep_said(marked, rolled, why, outcome=answer,
+                                 route_left=route)
+
+    def _radio_ledger(self) -> Optional[dict]:
+        """The route an earlier install displaced, as a document or None."""
+        found = self._way_out_read(_WAY_OUT_RADIO_ROUTE_NAME,
+                                   _WAY_OUT_RADIO_ROUTE_VERSION)
+        spec = (found or {}).get("spec")
+        if not isinstance(spec, str) or not spec.strip():
+            return None
+        return found
+
+    def _radio_replay_ledger(self, rolled: bool) -> Tuple[str, bool]:
+        """Put back the route the install recorded. `(spec, rolled)`.
+
+        The record is the file `_egress_radio` writes when its own `ip
+        route replace` displaces something, because the in-memory ledger
+        dies with the process that took it.
+
+        **It is given up on rather than retried for ever.** A record
+        naming a device that is gone, or one the kernel refuses three
+        times, was replayed at every single start -- adding a `rolled:
+        false` line to the trail and a warning to the log, about a rung
+        whose own rollback was clean, for the life of the deployment.
+        The trail is what an operator reads to decide whether the box is
+        clean, so a line that cannot come true is worse than no line.
+        """
+        found = self._radio_ledger()
+        if found is None:
+            return "", rolled
+        spec = found["spec"]
+        parts = spec.split()
+        # **The shape, before the kernel sees it.** This is the one
+        # durable input the sweep acts on, and `_way_out_ours` is its
+        # only other check -- which proves who wrote the file, not that
+        # what is in it is a route. A record this rung did not write in
+        # the shape this rung writes is not replayed: the install writes
+        # `ip route show`'s own rendering of a default, so `default` and
+        # a `dev <name>` are the two things that are always there.
+        device = (parts[parts.index("dev") + 1]
+                  if "dev" in parts and parts[-1] != "dev" else "")
+        if parts[:1] != ["default"] or not device:
             logger.warning(
-                "way out: the sweep cannot name the gateway an earlier run "
-                "used -- there is no lease to read -- so it cannot say "
-                "whether table %s still holds a route of that run's",
-                self._RADIO_TABLE)
-        if router:
-            # Both halves of that reader: `already` is the table holding
-            # exactly the route this rung installs, which is the shape
-            # this sweep is about, and `displaced` is a metric-less
-            # default worded some other way. Either is residue or an
-            # operator's, and the gateway is what makes it this rung's
-            # business at all.
-            installs = "default via %s dev %s" % (router, iface)
-            displaced, already = self._radio_table_route(installs)
-            found = installs if already else displaced
-            parts = found.split()
-            if "via" in parts and parts[parts.index("via") + 1] == router:
-                route = found
-        if route:
+                "way out: the record of a displaced route in %s is not a "
+                "shape this rung writes (%r), so it is dropped rather than "
+                "handed to `ip route replace`",
+                _WAY_OUT_RADIO_ROUTE_NAME, spec)
+            self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            return "", False
+        # **Only when sysfs can be asked at all.** `os.path.exists` on
+        # a host with no `/sys/class/net` -- a test host, a container
+        # without sysfs -- answers False for every device, which would
+        # drop every ledger as "that device is gone". The same ruling
+        # the rest of this rung carries: a reading that could not be
+        # taken is not an answer.
+        if (device and os.path.isdir(_SYSFS_NET)
+                and not os.path.exists("%s/%s" % (_SYSFS_NET, device))):
             logger.warning(
-                "way out: table %s still holds `%s` after the sweep. If an "
-                "earlier run of this process put it there it is residue; if "
-                "an operator did, it is theirs -- nothing here can tell, so "
-                "it is left", self._RADIO_TABLE, route)
-        self._way_out_sweep_said(
-            marked, rolled, "an earlier run of this beacon left it up",
-            outcome=answer,
-            route_left=route if router else "unknown: no lease to read")
+                "way out: an earlier run of this process displaced `%s` in "
+                "table %s and %s does not exist any more, so that route "
+                "cannot be put back. The record is dropped rather than "
+                "retried at every start",
+                spec, self._RADIO_TABLE, device)
+            self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            return "", False
+        code, output = self._radio_run(
+            ["ip", "route", "replace"] + parts
+            + ["table", self._RADIO_TABLE], timeout=self._RADIO_TIMEOUT)
+        if code == 0:
+            logger.warning(
+                "way out: the sweep put back the route an earlier run of "
+                "this process displaced in table %s (%r)",
+                self._RADIO_TABLE, spec)
+            self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            return spec, rolled
+        tries = found.get("tries")
+        tries = (tries if isinstance(tries, int) and tries > 0 else 0) + 1
+        if tries >= _WAY_OUT_RADIO_ROUTE_TRIES:
+            logger.warning(
+                "way out: the sweep could not put back the route an earlier "
+                "run displaced in table %s (%r) in %d starts: %s. The "
+                "record is dropped; that route is gone until something else "
+                "re-adds it", self._RADIO_TABLE, spec, tries, output.strip())
+            self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+        else:
+            logger.warning(
+                "way out: the sweep could not put back the route an earlier "
+                "run displaced in table %s (%r): %s. It will try %d more "
+                "time(s)", self._RADIO_TABLE, spec, output.strip(),
+                _WAY_OUT_RADIO_ROUTE_TRIES - tries)
+            self._way_out_write(_WAY_OUT_RADIO_ROUTE_NAME,
+                                {"version": _WAY_OUT_RADIO_ROUTE_VERSION,
+                                 "spec": spec, "tries": tries})
+        return "", False
+
+    def _radio_route_left(self, iface: str, replayed: str) -> str:
+        """Whatever metric-less default is still in this rung's table.
+
+        Named rather than deleted: this sweep holds no ledger for a
+        route it did not record, and a default worded as this rung words
+        its own can be an operator's.
+
+        **Any such default, not only one via the current lease's
+        gateway.** The gateway was the test, so the rung's own route
+        from an *earlier* lease was neither replayed nor named -- it
+        simply did not appear, and `route_left` said `""`. The route
+        this sweep has just put back is excluded, because naming it
+        two lines after saying it was restored says the opposite.
+        """
+        if not iface:
+            return ""
+        displaced, already = self._radio_table_route(
+            "default dev %s" % iface)
+        found = "" if already else displaced
+        if not found or found == replayed:
+            return ""
+        logger.warning(
+            "way out: table %s still holds `%s` after the sweep. If an "
+            "earlier run of this process put it there it is residue; if an "
+            "operator did, it is theirs -- this sweep records only what its "
+            "own install displaced, so it cannot tell, and it is left",
+            self._RADIO_TABLE, found)
+        return found
+
 
     def _radio_devices_of(self, addresses: List[str]
                           ) -> Optional[Dict[str, str]]:

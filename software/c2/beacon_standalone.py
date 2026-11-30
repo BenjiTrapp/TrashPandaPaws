@@ -9,6 +9,7 @@ Strategy:
   3. Periodically retry Sliver if it was unavailable at startup
 """
 
+import fcntl
 import logging
 import os
 import signal
@@ -36,108 +37,134 @@ LOG_DIR = Path("/opt/raccoon/logs")
 # `spent` count, so the budget an operator wrote was doubled. `/run` is
 # shared between units and is where a pid file belongs.
 PID_FILE = Path("/run/raccoon-beacon.pid")
+# The locked descriptor, for the life of the process: closing it drops
+# the lock. `None` means this process does not hold the guard.
+_HELD = None
+# Why the guard could not be created, if that is what happened -- which
+# is a different answer from "somebody else holds it".
+_UNAVAILABLE = []                                       # type: list
 
 
 def already_running() -> bool:
     """Whether another live process holds the guard. Raises nothing.
 
-    **One rule: the file names a pid that is alive.** A first version of
-    this also asked `/proc/<pid>/cmdline` whether that process looked
-    like a beacon, so that a reused pid could not disable the beacon for
-    a whole boot -- and that made the guard *stealable*: one wrong
-    answer from the heuristic and the holder's file is unlinked and
-    taken, which is the two-beacon defect this guard exists to stop.
-    Measured: a process whose cmdline the check did not recognise took a
-    guard a live beacon held. The failure directions are not
-    symmetrical, so the check is gone.
-
-    What that costs: a SIGKILLed holder whose pid is reused by anything
-    at all before either unit restarts leaves this answering True, and
-    that unit runs without a beacon until the file goes. `/run` is a
-    tmpfs, so a reboot clears it; `remove_pid` clears it on every clean
-    stop. Linux pids increment, so reuse inside the 10-60 s before a
-    restart needs ~32k intervening spawns.
+    **Nothing in production decides on this**, and that is the point:
+    asking and then taking were two decisions about one question with a
+    window between them, which is how two beacons ran. `write_pid` is
+    the decision. This is kept for an operator debugging a device, and
+    for the tests that hold the two sides of the guard against each
+    other.
     """
-    return _holder_is_alive()
+    return not _guard_is_free()
 
 
-def _holder_is_alive() -> bool:
-    """Whether the guard file names a living process. Raises nothing."""
+def _guard_is_free() -> bool:
+    """Whether the lock on the guard file can be taken right now."""
     try:
-        pid = int(PID_FILE.read_text().strip())
-    except (OSError, ValueError):
-        return False
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
+        descriptor = os.open(str(PID_FILE), os.O_RDWR | os.O_CREAT, 0o644)
     except OSError:
-        # Alive, and not ours to signal. Still alive.
+        # The file cannot even be created. Nobody holds the guard; the
+        # caller decides what to do about a `/run` it cannot write.
         return True
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+    finally:
+        os.close(descriptor)
     return True
 
 
 def write_pid() -> bool:
-    """Take the guard. False when another live process holds it.
+    """Take the guard. False when another process holds it.
 
-    **Taking it is the test**, and the answer has to be read.
-    `write_text` overwrote whatever was there, so two starters could
-    each believe they held it -- and `main.py` took no guard at all,
-    which is why that mattered: it asked `already_running()`, was told
-    no, started an embedded beacon and wrote nothing, so the
-    standalone's own check thirty seconds later
-    (`ExecStartPre=/bin/sleep 30`) also said no. Two beacons, on every
-    shipped install that can use the way out, each one's startup sweep
-    tearing down the other's live radio rung.
+    **A kernel lock, not a file's existence.** Three shapes of this were
+    wrong in a row: `write_text` overwrote whatever was there, so two
+    starters each believed they held it; `O_EXCL` alone left `main.py`
+    reading a guard it never took; and `O_EXCL` plus "unlink it if the
+    pid is dead" is a race the comment claimed it was not -- measured
+    with real processes against a stale file, **two winners in 74% of
+    400 rounds with two starters and 98% with three**, because the
+    loser unlinks the winner's fresh file and creates its own.
+    `persist.sh` installs five independent starters for this unit, so
+    that race has five ways to happen.
 
-    A file whose pid is **dead** is a guard nobody holds, and it is
-    replaced. A file whose pid is alive is never stolen.
+    `flock` has none of those failure modes: the kernel releases it when
+    the holder dies, however it dies, so there is no stale state to
+    interpret and no window between the test and the take. The
+    descriptor is kept for the life of the process on purpose -- closing
+    it would drop the lock.
+
+    `fcntl` is a stdlib module and this file is **not** the one served to
+    targets as source text; `beacon.py` is. Nothing here is subject to
+    that rule.
     """
-    for attempt in (1, 2):
-        try:
-            descriptor = os.open(str(PID_FILE),
-                                 os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            if attempt == 2 or _holder_is_alive():
-                return False
-            # Stale: its writer is gone. `unlink` then `O_EXCL` again,
-            # so the loser of a race between two starters fails the
-            # second attempt rather than overwriting the winner.
-            try:
-                PID_FILE.unlink()
-            except OSError:
-                return False
-            continue
-        except OSError:
-            return False
-        try:
-            with os.fdopen(descriptor, "w") as handle:
-                handle.write(str(os.getpid()))
-        except OSError:
-            return False
+    global _HELD
+    if _HELD is not None:
         return True
-    return False
+    try:
+        descriptor = os.open(str(PID_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        # **Not "somebody holds it".** A read-only or full `/run` meant
+        # both processes refused and the device ran no beacon at all,
+        # under a log line naming a holder that does not exist. The
+        # caller is told the difference by `guard_unavailable`.
+        _UNAVAILABLE.append(str(exc))
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(descriptor)
+        return False
+    try:
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, str(os.getpid()).encode())
+    except OSError as exc:
+        _UNAVAILABLE.append(str(exc))
+        os.close(descriptor)
+        return False
+    _HELD = descriptor
+    return True
+
+
+def guard_unavailable() -> str:
+    """Why the guard could not even be created, or "". Not "it is taken".
+
+    The two answers `write_pid()` used to fold together: a guard another
+    process holds, and a guard that cannot be written. The first means
+    "do not start a beacon"; the second means "start one and say so",
+    because a device with no beacon is a device with no way in, and that
+    is the whole premise of this feature.
+    """
+    return _UNAVAILABLE[-1] if _UNAVAILABLE else ""
 
 
 def holds_the_guard() -> bool:
-    """Whether this process is the one named in the guard file."""
-    try:
-        return int(PID_FILE.read_text().strip()) == os.getpid()
-    except (OSError, ValueError):
-        return False
+    """Whether this process holds the lock."""
+    return _HELD is not None
 
 
 def remove_pid():
-    """Drop the guard, but only when it is this process's.
-
-    `/run` outlives a unit restart where a private `/tmp` did not, so a
-    file removed by a process that does not hold it would hand the
-    guard to a third starter while the holder is still running.
-    """
-    if holds_the_guard():
-        PID_FILE.unlink(missing_ok=True)
+    """Drop the guard. The kernel would do it at exit anyway."""
+    global _HELD
+    if _HELD is None:
+        return
+    try:
+        os.ftruncate(_HELD, 0)
+        fcntl.flock(_HELD, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(_HELD)
+    except OSError:
+        pass
+    _HELD = None
+    # The file is left in place, empty: another starter's `flock` is
+    # what arbitrates, not the file's existence, and unlinking a path a
+    # second process may already hold a descriptor on is how the
+    # previous shape of this leaked two winners.
 
 
 def load_config() -> dict:
@@ -175,8 +202,20 @@ def main():
     # starts `software.main` with no delay while this unit waits 30
     # seconds, so the other process always asked first and never wrote.
     if not write_pid():
-        logger.info("another beacon process holds %s — exiting", PID_FILE)
-        sys.exit(0)
+        problem = guard_unavailable()
+        if not problem:
+            logger.info("another beacon process holds %s — exiting",
+                        PID_FILE)
+            sys.exit(0)
+        # **The guard could not be written at all**, which is not the
+        # same answer: a read-only or full `/run` used to make both
+        # processes refuse, so the device ran no beacon -- on a feature
+        # whose premise is that the beacon is the way in -- under a log
+        # line naming a holder that does not exist.
+        logger.warning(
+            "the duplicate-beacon guard %s could not be taken (%s), so this "
+            "beacon starts without one: if another is running, both are",
+            PID_FILE, problem)
 
     config = load_config()
     if not config or not config.get("c2", {}).get("enabled"):

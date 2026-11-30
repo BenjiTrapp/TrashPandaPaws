@@ -312,6 +312,17 @@ their traffic leaving by the guest SSID. Anything left in that table
 beyond the ledger is named in the log and on the trail rather than
 deleted.
 
+That record is **not** kept for ever. It names a route, in the shape
+this rung writes one, on a device that still exists; anything else is
+dropped rather than handed to `ip route replace`. A replay the kernel
+refuses is retried at the next two starts and then given up on, because
+a record that cannot come true otherwise adds a `rolled: false` line to
+the trail at every start for the life of the deployment — and the trail
+is what you read to decide whether the box is clean. Every branch of the
+sweep that *acts* replays it, including the one that finds no address
+left to remove: that branch deletes the marks, so a sweep that returned
+before the replay took the last chance to use the record with it.
+
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left
 with no IPv4 address loses every route through it, in every table; a
@@ -532,7 +543,7 @@ c2:
   way_out:
     enabled: false
     # The beacon and the scout meet here; the table further down says
-    # which six files this puts on the disk. NOT under /tmp:
+    # which seven files this puts on the disk. NOT under /tmp:
     # both implant units set PrivateTmp=true, so each process would get its
     # own and the handoff would silently never happen. The reader refuses a
     # /tmp path by name.
@@ -607,13 +618,17 @@ cat /opt/raccoon/logs/raccoon.log           # rung 4's side, from main.py
 cat /opt/raccoon/state/way_out_trail.jsonl
 ```
 
-**`beacon.log` and not `raccoon.log`** for the attempts, *when the
-standalone unit is the one running them*: `install.sh` enables
-`raccoon-beacon.service` as well, `main.py` skips its embedded beacon
-when that unit is running, and the standalone beacon logs to a file of
-its own. When it is **not** running, `main.py`'s embedded beacon makes
-the attempts and `main.py` attaches its handler to the *root* logger, so
-they land in `raccoon.log` beside rung 4's poller. Read both. (The skip itself was
+**`raccoon.log` on a shipped install**, and `beacon.log` only when the
+standalone unit is the one running the beacon. `install.sh` enables
+`raccoon-beacon.service` as well, and exactly one of the two processes
+may run a beacon — but which one wins is not a toss-up:
+`raccoon-beacon.service` waits 30 seconds before it starts and
+`raccoon-implant.service` does not, so the implant unit takes the guard
+every boot and its embedded beacon is the one making the attempts.
+`main.py` attaches its handler to the *root* logger, so they land in
+`raccoon.log` beside rung 4's poller, and `beacon.log` holds one line
+saying the guard was held. Read both anyway: the order is a
+consequence of two unit files, not a promise. (The skip itself was
 broken until two reviews measured it. The guard is a pid file; it lived
 in `/tmp`, and both units set `PrivateTmp=true`, so each saw its own
 empty `/tmp`. Moving it to `/run` was not enough either: only the
@@ -638,9 +653,10 @@ than the open window — is written precisely because that happens. If you
 pull a device for any reason, that file is the one to look for.
 
 **What this puts on the implant's disk**, under `state_dir`, 0600 in a 0700
-directory — six files and not the "two" an earlier draft of this page
-claimed, because the forensic footprint of a device built to look like an IP
-phone is the one number that has to be right:
+directory — seven files, and not the "two" an earlier draft of this page
+claimed or the "six" it said in the commit that added the seventh, because
+the forensic footprint of a device built to look like an IP phone is the one
+number that has to be right:
 
 | File | Written by | What it is |
 |---|---|---|
@@ -650,6 +666,7 @@ phone is the one number that has to be right:
 | `way_out_trail.jsonl` | the beacon | the trail, append-only, which outlives the window |
 | `way_out_identity.json` | the beacon | rung 4's request, and what came of it |
 | `way_out_radio.lease` | `dhclient` | rung 3's lease, which a later rollback reads for the prefix of an address the kernel has no rule for |
+| `way_out_radio.route` | the beacon | the route rung 3's own `ip route replace` displaced in table 100, so that a *later* process can put an operator's route back: the in-memory record died with the process that took it. Removed when the route is restored, or given up on after three starts that could not |
 
 **And what it leaves outside that directory**, which the list above does
 not cover and a reader pulling a device needs:
@@ -700,7 +717,7 @@ tightened the mode, uid 1000 could still replace `way_out_borrow.json`,
 and the next check-in went out through a proxy of their choosing with a
 `Proxy-Authorization` they wrote, followed by one arbitrary POST to any
 host they named. So a directory this process does not own is **refused**,
-not tightened, and every one of these six files is read only where this
+not tightened, and every one of these seven files is read only where this
 euid owns it and nobody else can write it — the test rung 4's request
 has always had, now on all of them. On the shipped `state_dir`, under a
 root-owned `/opt/raccoon`, no unprivileged process can win that race in

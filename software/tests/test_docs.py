@@ -3448,19 +3448,42 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.present("drop-box only", "that a generated build has none")
 
     def test_it_counts_the_files_this_puts_on_the_implants_disk(self):
-        # Five, plus a DHCP lease. The design and this page both said
-        # "two" and `beacon.py` said "the one new artefact", which
-        # understates the forensic footprint of a device built to look
-        # like an IP phone -- the one number an operator deciding whether
-        # to enable this needs to be right.
+        # The design and this page both said "two" and `beacon.py` said
+        # "the one new artefact", which understates the forensic
+        # footprint of a device built to look like an IP phone -- the
+        # one number an operator deciding whether to enable this needs
+        # to be right. It then said "six" in the commit that added the
+        # seventh, with a hand-written list of six names here that could
+        # not notice.
+        #
+        # **Read from the code, not from a literal.** Every
+        # `way_out_*`/`_WAY_OUT_*_NAME` constant the two modules carry,
+        # which is the set of names they can write.
+        import re as _re
+
         from software.scout import handoff
-        for name in (handoff.STATE_NAME, handoff.DOCUMENT_NAME,
-                     handoff.TRAIL_NAME, handoff.BORROW_NAME,
-                     handoff.IDENTITY_NAME, "way_out_radio.lease"):
+        from software.c2 import beacon as beacon_mod
+
+        names = set()
+        for module in (handoff, beacon_mod):
+            for value in vars(module).values():
+                if (isinstance(value, str)
+                        and _re.match(r"^way_out_[a-z_]+\.[a-z]+$", value)):
+                    names.add(value)
+        names.add("way_out_radio.lease")        # `dhclient` writes it
+        self.assertGreaterEqual(len(names), 7,
+                                "the readers found fewer names than this "
+                                "feature is known to write: %r" % names)
+        for name in sorted(names):
             with self.subTest(name=name):
                 self.assertIn(name, self.guide,
                               "the page does not name %r, which this "
                               "feature writes to the implant's disk" % name)
+        # And the count in the prose is that number, spelled out.
+        spelled = {5: "five", 6: "six", 7: "seven", 8: "eight",
+                   9: "nine"}[len(names)]
+        self.assertIn("%s files" % spelled, self.guide,
+                      "the page's own count is not %d" % len(names))
 
     def test_the_writer_column_of_that_table_is_the_process_that_writes(self):
         # The trail's row said "the scout" for as long as the scout wrote
@@ -3484,8 +3507,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                              line.strip())
             if found:
                 rows[found.group(1)] = found.group(2).strip().lower()
-        self.assertEqual(len(rows), 6,
-                         "the table has %d file rows, not six: %r"
+        self.assertEqual(len(rows), 7,
+                         "the table has %d file rows, not seven: %r"
                          % (len(rows), sorted(rows)))
 
         state = _scratch.scratch(self, "raccoon-doc-")
@@ -3518,17 +3541,27 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                          "the beacon wrote %r, which is not the set this "
                          "test reasons from" % sorted(written))
 
+        # A file the beacon writes on a path this test does not run --
+        # the radio rung's route ledger needs a kernel -- is checked at
+        # the **call**, not by its name: both modules define every name,
+        # because the beacon reads the scout's files, so a name proves
+        # nothing about who writes it.
+        source = (REPO / "software" / "c2" / "beacon.py").read_text()
+        constants = {value: key for key, value in vars(beacon_mod).items()
+                     if isinstance(value, str) and key.startswith("_WAY_OUT")}
         for name, writer in sorted(rows.items()):
             with self.subTest(name=name):
-                if name in written:
+                written_here = "_way_out_write(%s" % constants.get(name, "?")
+                if name in written or written_here in source:
                     self.assertIn("beacon", writer,
                                   "the beacon writes %s and the table says "
                                   "%r" % (name, writer))
                 else:
                     self.assertNotIn("beacon", writer,
                                      "the table says the beacon writes %s, "
-                                     "and running the beacon's three writing "
-                                     "paths did not produce it" % name)
+                                     "and neither running the beacon's three "
+                                     "writing paths nor its source produced "
+                                     "it" % name)
         self.assertIn("scout", rows[handoff.DOCUMENT_NAME])
         self.assertIn("scout", rows[handoff.BORROW_NAME])
         self.assertIn("dhclient", rows["way_out_radio.lease"])
@@ -3636,13 +3669,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "rung 4 still crosses at hour 7",
                    "that a quieter rung with nothing to work on does not "
                    "hold the ladder shut")
-        self.claim("`beacon.log` and not `raccoon.log`",
-                   "skips its embedded beacon",
-                   "why the attempts are in the standalone beacon's own log")
-        self.claim("when it is **not** running",
-                   "attaches its handler to the *root* logger",
-                   "where the attempts are when the embedded beacon makes "
-                   "them")
+        self.claim("`raccoon.log` on a shipped install",
+                   "only when the standalone unit is the one running",
+                   "which log the attempts are in")
+        self.claim("but which one wins is not a toss-up",
+                   "the implant unit takes the guard every boot",
+                   "which of the two processes runs the beacon")
         self.claim("now taking the guard **is** the check",
                    "never stolen from a live holder",
                    "how one beacon at a time is enforced")
@@ -3746,6 +3778,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("what the sweep does **not** do",
                    "deletes no route by guesswork",
                    "what the startup sweep leaves alone")
+        self.claim("a replay the kernel refuses",
+                   "given up on",
+                   "how long the displaced-route record lives")
+        self.claim("every branch of the sweep that *acts* replays it",
+                   "took the last chance to use the record",
+                   "which branches of the sweep replay the record")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",
@@ -3842,7 +3880,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 ("a refusal is not the end of the cycle",
                  "**next** candidate",
                  "that a refused rung does not silence the ones below"),
-                ("every one of these six files is read only where",
+                ("every one of these seven files is read only where",
                  "this euid owns it and nobody else can write it",
                  "who may write the files the implant acts on"),
                 ("the directory's mode is enforced",

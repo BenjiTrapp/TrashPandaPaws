@@ -484,11 +484,22 @@ def main():
         # use the way out, each one's startup sweep tearing down the
         # other's live radio rung, both writing one window's `spent`.
         from software.c2 import beacon_standalone
-        if not beacon_standalone.write_pid():
+        _guard_taken = beacon_standalone.write_pid()
+        _guard_problem = beacon_standalone.guard_unavailable()
+        if not _guard_taken and not _guard_problem:
             logger.info("Another beacon process holds %s — skipping "
                         "embedded C2", beacon_standalone.PID_FILE)
         else:
-            components.append(("beacon guard", _BeaconGuard()))
+            if _guard_taken:
+                components.append(("beacon guard", _BeaconGuard()))
+            else:
+                # The guard could not be **written**, which is not
+                # "somebody holds it": refusing on that left the device
+                # with no beacon at all.
+                logger.warning(
+                    "The duplicate-beacon guard %s could not be taken (%s), "
+                    "so the embedded beacon starts without one",
+                    beacon_standalone.PID_FILE, _guard_problem)
             c2_cfg = config["c2"]
             sliver_cfg = c2_cfg.get("sliver", {})
             fallback_cfg = c2_cfg.get("fallback", {})
@@ -552,7 +563,15 @@ def main():
     logger.info("Shutdown initiated")
     for name, component in reversed(components):
         logger.info("Stopping %s...", name)
-        component.stop()
+        try:
+            component.stop()
+        except Exception as exc:
+            # One component's teardown is not the others' business: this
+            # loop is what puts the bridge's MAC back, releases rung 4's
+            # identity and drops the duplicate-beacon guard, and a raise
+            # in any of them used to skip every one after it.
+            logger.error("Stopping %s raised %s; the rest of the shutdown "
+                         "continues", name, exc, exc_info=True)
 
     if config["sniffer"]["enabled"]:
         bridge.teardown_bridge()

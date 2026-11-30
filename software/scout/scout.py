@@ -465,9 +465,12 @@ class Scout(object):
         written empty, so there is nothing on the disk of a device built
         to look like an IP phone for the next reader, or the next
         investigator, to find. The beacon does the same with its own
-        window file; between them the handoff leaves only the trail,
-        which is the one artefact this design means to outlive an
-        outage, and `dhclient`'s lease.
+        window file; between them the handoff leaves the trail, which is
+        the one artefact this design means to outlive an outage,
+        `dhclient`'s lease, and -- while a route of an operator's is
+        still displaced -- the beacon's record of it, which is the one
+        file here that has to outlive a window because the process that
+        wrote it may not.
 
         Raises nothing: `handoff.remove` does not, and
         `_fresh_evidence` -- which is the first statement and does run a

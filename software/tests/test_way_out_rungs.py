@@ -529,6 +529,13 @@ class RadioCase(RungCase):
              "  option subnet-mask 255.255.255.0;\n"
              "  option routers 192.168.9.1;\n}\n")
 
+    def a_lease(self, address="192.168.9.42", mask="255.255.255.0",
+                router="192.168.9.1"):
+        """A lease block, for a repeat that lands somewhere else."""
+        return ("lease {\n  fixed-address %s;\n"
+                "  option subnet-mask %s;\n"
+                "  option routers %s;\n}\n" % (address, mask, router))
+
     def setUp(self):
         super().setUp()
         # The rung's pid file is `/run/raccoon-radio.pid` -- out of the
@@ -1090,7 +1097,7 @@ class TestTheRadioVerb(RadioCase):
         # rung 4 reads says so too.
         self.assertFalse(rolled)
         self.assertIn("it is up.", answer)
-        self.assertNotIn("as this rung found it", answer,
+        self.assertNotIn("this process did not change it", answer,
                          "the rung raised this interface, so it did not "
                          "find it up: %r" % (answer,))
         # And the flag keeps the fact, so the *next* attempt's rollback
@@ -1243,14 +1250,17 @@ class TestTheRadioVerb(RadioCase):
         self.addCleanup(patcher.stop)
         return root
 
-    def test_a_sweep_with_no_lease_says_it_cannot_check_the_table(self):
-        # The gateway comes from the lease, and with no lease there is
-        # no gateway to ask the table about -- so "no route was left"
-        # would be a claim this cannot support. Reachable: a lease file
-        # removed by hand, or a rung that never got as far as a lease
-        # while its rule and address were already on.
+    def test_a_route_left_is_named_whether_or_not_there_is_a_lease(self):
+        # The reading used to be "a default whose gateway is the
+        # *current* lease's router", so the rung's own route from an
+        # earlier lease was neither replayed nor named -- it simply did
+        # not appear, and `route_left` said `""`. It asks the table for
+        # any metric-less default on the device now, which needs no
+        # lease at all: a lease removed by hand, or a rung that never
+        # got as far as one, no longer blinds it.
         beacon = self.beacon(tap=self.open_ssid())
         self.onboard(beacon)
+        self.kernel_addresses["192.168.9.7"] = 24       # an operator's
         self.radio(beacon)
         self.assertNotIn("[error]", beacon._exec_egress("radio"))
         restarted = self.beacon(tap=self.open_ssid())
@@ -1262,12 +1272,13 @@ class TestTheRadioVerb(RadioCase):
         with self.assertLogs("raccoon.c2", level="WARNING") as logs:
             restarted._way_out_sweep_radio()
 
-        self.assertIn("no lease to read", "\n".join(logs.output))
+        self.assertIn("still holds", "\n".join(logs.output))
         swept = [entry for entry in self.trail(restarted)
                  if entry.get("event") == "sweep"][-1]
-        self.assertEqual(swept["route_left"], "unknown: no lease to read",
-                         "the trail says no route was left when it could "
-                         "not look: %r" % (swept,))
+        self.assertEqual(swept["route_left"],
+                         "default via 192.168.9.1 dev wlan0",
+                         "a route left in the table was not named: %r"
+                         % (swept,))
 
     def test_an_operators_address_in_the_same_subnet_survives_the_delete(self):
         # Deleting a **primary** address removes every secondary in its
@@ -1387,7 +1398,7 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn("[error]", answer)
         self.assertEqual([c for c in joined if c == "ip link set wlan0 down"],
                          [], joined)
-        self.assertIn("is up, as this rung found it", answer,
+        self.assertIn("is up, which this process did not change", answer,
                       "the refusal claims the interface is down, or claims "
                       "this rung raised it: %r" % answer)
 
@@ -2118,6 +2129,216 @@ class TestTheRadioVerb(RadioCase):
             os.path.exists(os.path.join(restarted._way_out_state_dir,
                                         "way_out_radio.route")),
             "the ledger file outlived the route it records")
+        # **And the route it just restored is not then reported as
+        # residue.** The trail would otherwise say "table 100 still
+        # holds <that route>" two lines after saying it put it back,
+        # which is the opposite claim about the same route.
+        swept = [entry for entry in self.trail(restarted)
+                 if entry.get("event") == "sweep"][-1]
+        self.assertEqual(swept["route_left"], "",
+                         "the route the sweep restored was reported as "
+                         "something left behind: %r" % (swept,))
+
+    def test_a_repeat_at_another_gateway_does_not_record_its_own_route(self):
+        # `already` catches a route worded **identically** to the one
+        # about to be installed, and a repeat whose lease names a
+        # different gateway -- a second AP on the SSID, a DHCP
+        # reconfiguration, another open SSID -- displaces attempt 1's
+        # own default. Recording that overwrote both ledgers with the
+        # rung's own route, so the operator's was lost from each and the
+        # sweep then replayed a route the kernel refuses: measured on a
+        # real kernel, `Nexthop has invalid gateway`, table 100 left
+        # empty, and the operator's policy-routed traffic black-holed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.assertEqual(beacon._radio_displaced, theirs)
+
+        # The second attempt's lease names another gateway.
+        self.radio(beacon, lease=self.a_lease(router="192.168.9.254"))
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        self.assertEqual(beacon._radio_displaced, theirs,
+                         "the repeat recorded this rung's own route as an "
+                         "operator's: %r" % (beacon._radio_displaced,))
+        ledger = os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.route")
+        with open(ledger, "r") as handle:
+            self.assertEqual(json.loads(handle.read())["spec"], theirs,
+                             "the durable ledger holds this rung's own "
+                             "route, so the operator's is lost from both")
+
+        beacon.stop()
+
+        self.assertIn(theirs, self.kernel_table_routes,
+                      "the operator's route was not put back: %r"
+                      % (self.kernel_table_routes,))
+
+    def test_a_ledger_outlives_the_branch_that_deletes_the_marks(self):
+        # The replay sat at the bottom of the last branch, so the branch
+        # that deletes the marks and releases the client returned
+        # *before* it -- and having deleted the marks, no later sweep
+        # could reach the replay either, because the next start finds
+        # nothing to sweep. Measured: an operator's table-100 default
+        # gone for the life of the deployment, the ledger orphaned in
+        # the state directory, and the trail saying the sweep rolled
+        # everything back and left nothing in the table.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        # Killed; and something else took the address while it was dead,
+        # so the rule is the only mark left.
+        self.kernel_addresses.clear()
+        self.kernel_table_routes[:] = []
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace %s table 100" % theirs, joined,
+                      "the branch that deletes the marks did not put the "
+                      "operator's route back: %r" % (joined,))
+        self.assertIn(theirs, self.kernel_table_routes)
+        self.assertFalse(
+            os.path.exists(os.path.join(restarted._way_out_state_dir,
+                                        "way_out_radio.route")),
+            "the ledger was orphaned in the state directory")
+
+    def test_a_ledger_whose_marks_are_gone_is_still_replayed(self):
+        # And the branch before that one: no mark at all, which is what
+        # the device looks like once something else has swept the rule
+        # too. The route is still displaced, and the record is still the
+        # only thing that knows it.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        del self.kernel_rules[:]
+        self.kernel_addresses.clear()
+        self.kernel_table_routes[:] = []
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertIn("ip route replace %s table 100" % theirs, joined,
+                      "a ledger with no marks beside it was never used: %r"
+                      % (joined,))
+        self.assertIn(theirs, self.kernel_table_routes)
+
+    def test_a_ledger_that_cannot_be_replayed_is_given_up_on(self):
+        # It was retried at every single start: a `rolled: false` line
+        # on the trail and a warning in the log, for the life of the
+        # deployment, about a rung whose own rollback was clean. The
+        # trail is what an operator reads to decide whether the box is
+        # clean, so a line that cannot come true is worse than no line.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        ledger = os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.route")
+        self.assertTrue(os.path.exists(ledger))
+
+        for start in (1, 2, 3):
+            with self.subTest(start=start):
+                restarted = self.beacon(tap=self.open_ssid())
+                self.onboard(restarted)
+                self.radio(restarted, fail_at="ip route replace")
+                restarted._way_out_sweep_radio()
+                swept = [entry for entry in self.trail(restarted)
+                         if entry.get("event") == "sweep"][-1]
+                self.assertFalse(swept["rolled"],
+                                 "a sweep that could not put the route back "
+                                 "said it finished")
+                self.assertEqual(os.path.exists(ledger), start < 3,
+                                 "the record was %s after %d failed starts"
+                                 % ("kept" if start >= 3 else "dropped",
+                                    start))
+
+    def test_a_ledger_naming_a_device_that_is_gone_is_dropped_at_once(self):
+        # The other way a record cannot come true, and the one that
+        # needs no counter: an operator's route through an interface
+        # that has since been removed.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        beacon._way_out_write("way_out_radio.route",
+                              {"version": 1,
+                               "spec": "default via 10.0.0.1 dev gone0"})
+        ledger = os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.route")
+
+        root = os.path.join(self.root, "sysfs-devices")
+        os.makedirs(os.path.join(root, "wlan0"), exist_ok=True)
+        ran = self.radio(beacon)
+        with mock.patch.object(beacon_mod, "_SYSFS_NET", root):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                beacon._way_out_sweep_radio()
+
+        self.assertIn("does not exist any more", "\n".join(logs.output))
+        self.assertFalse(os.path.exists(ledger),
+                         "a record naming a device that is gone was kept")
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route replace" in c], [],
+                         "the sweep tried a replay it knew would fail: %r"
+                         % (joined,))
+
+    def test_a_record_that_is_not_a_route_is_dropped_not_run(self):
+        # `_way_out_ours` proves who wrote the file, not that what is in
+        # it is a route -- and this is the one durable input the sweep
+        # acts on. The install writes `ip route show`'s own rendering of
+        # a default, so `default` and a `dev <name>` are always there.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        for spec in ("", "   ", "10.0.0.0/8 via 10.0.0.1 dev wlan0",
+                     "default via 10.0.0.1", "nonsense",
+                     "default via 10.0.0.1 dev"):
+            with self.subTest(spec=spec):
+                beacon._way_out_write("way_out_radio.route",
+                                      {"version": 1, "spec": spec})
+                ran = self.radio(beacon)
+                beacon._radio_replay_ledger(True)
+                joined = [" ".join(argv) for argv in ran]
+                self.assertEqual(
+                    [c for c in joined if "route replace" in c], [],
+                    "a record that is not a route reached the kernel: %r"
+                    % (joined,))
+
+    def test_the_rollback_keeps_the_ledger_when_its_replay_failed(self):
+        # The opposite of what this did: the one durable record of an
+        # operator's displaced route was deleted by the attempt that
+        # could not put it back, so nothing could try again. The sweep's
+        # side had the rule right and this side did not -- the same
+        # species one caller over.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon, fail_at="ip route replace default via 10.77.0.1")
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        ledger = os.path.join(beacon._way_out_state_dir,
+                              "way_out_radio.route")
+
+        beacon.stop()
+
+        self.assertTrue(os.path.exists(ledger),
+                        "the record was deleted by the attempt that could "
+                        "not put the route back, so nothing can try again")
 
     def test_the_rollback_takes_the_route_ledger_with_it(self):
         # The ordinary path: the process lives, puts the route back
