@@ -2440,26 +2440,111 @@ class TestOnlyOneProcessRunsTheRung(unittest.TestCase):
                          "the lock was not released, so no beacon starts "
                          "until this process exits")
 
+    def test_one_component_raising_does_not_keep_the_guard(self):
+        # The shutdown loop had no `try`, so one component's `stop()`
+        # raising skipped every component after it -- including this
+        # one, whose whole purpose is not to outlive the process, and
+        # the bridge's MAC and rung 4's identity with it.
+        from software import main as main_mod
+
+        root = _scratch.scratch(self, "raccoon-guard-")
+        guard = self.guard_at(os.path.join(root, "beacon.pid"))
+        self.assertTrue(guard.write_pid())
+
+        class Angry(object):
+            def stop(self):
+                raise RuntimeError("no")
+
+        stopped = []
+
+        class Quiet(object):
+            def stop(self):
+                stopped.append(True)
+
+        main_mod._stop_each([("beacon guard", main_mod._BeaconGuard()),
+                             ("quiet", Quiet()),
+                             ("angry", Angry())])
+
+        self.assertEqual(stopped, [True],
+                         "a component after the raising one was skipped")
+        self.assertFalse(guard.holds_the_guard(),
+                         "the guard outlived a shutdown in which another "
+                         "component raised")
+
     def test_mainpy_takes_the_guard_rather_than_only_reading_it(self):
         # The half a driven test cannot reach without two processes:
         # that `main.py` is wired to the same two calls. `write_pid`
         # before the beacon, `remove_pid` on the way out.
-        source = (REPO_ROOT / "software/main.py").read_text()
-        self.assertIn("beacon_standalone.write_pid()", source,
-                      "main.py reads the guard without taking it, which is "
-                      "how two beacons ran")
-        self.assertIn('components.append(("beacon guard", _BeaconGuard())',
-                      source,
-                      "main.py takes the guard without registering anything "
-                      "that drops it, so the guard outlives the process and "
-                      "no beacon starts until `/run` is cleared")
-        where = source.index("beacon_standalone.write_pid()")
-        # Whitespace and string continuations flattened, so a reflow of
-        # that log line does not fail a test about control flow.
-        window = re.sub(r'"\s*"', "",
-                        " ".join(source[where:where + 400].split()))
-        self.assertIn("skipping embedded C2", window,
-                      "main.py takes the guard and starts a beacon anyway")
+        #
+        # **Read from the parsed source.** This searched the file's
+        # *text*, and comments are text: `_guard_taken = True  #
+        # beacon_standalone.write_pid()` and `pass  #
+        # components.append(("beacon guard", ...))` both passed it --
+        # which is round 32's Critical restored, two beacons on every
+        # shipped install, with a green suite. Measured by mutation.
+        # The class two screens down carries the same lesson about the
+        # same mistake; this is the third reader in this file to be
+        # moved off a text scrape, and comments are not in an AST.
+        import ast
+
+        tree = ast.parse((REPO_ROOT / "software/main.py").read_text())
+        calls = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            where = node.func
+            if (isinstance(where, ast.Attribute)
+                    and isinstance(where.value, ast.Name)
+                    and where.value.id == "beacon_standalone"):
+                calls.append(where.attr)
+            elif isinstance(where, ast.Name):
+                calls.append(where.id)
+        self.assertIn("write_pid", calls,
+                      "main.py does not take the guard, which is how two "
+                      "beacons ran")
+        self.assertIn("remove_pid", calls,
+                      "main.py takes the guard and nothing drops it, so it "
+                      "outlives the process and no beacon starts until "
+                      "`/run` is cleared")
+        self.assertIn("_BeaconGuard", calls,
+                      "nothing constructs the component that drops it")
+        # And the dropper is **registered**, not merely constructed: a
+        # `_BeaconGuard()` nobody appends to `components` is never
+        # stopped.
+        registered = False
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "append"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "components"):
+                registered = registered or "_BeaconGuard" in ast.dump(node)
+        self.assertTrue(registered,
+                        "the guard's dropper is built and never registered")
+        # And the answer is **branched on**: a `main.py` that takes the
+        # guard and starts a beacon regardless is the defect this is
+        # about, so the value `write_pid()` returns has to reach an
+        # `if`. Bound to a name first, so the test follows the name.
+        taken = [node.targets[0].id for node in ast.walk(tree)
+                 if isinstance(node, ast.Assign)
+                 and isinstance(node.targets[0], ast.Name)
+                 and "write_pid" in ast.dump(node.value)]
+        self.assertTrue(taken,
+                        "the answer from write_pid() is not kept, so "
+                        "nothing can branch on it")
+        branched = [node for node in ast.walk(tree)
+                    if isinstance(node, ast.If)
+                    and any(name in ast.dump(node.test) for name in taken)
+                    # And the branch has to be the one the *beacon*
+                    # lives in: an `if` that only guards the dropper
+                    # leaves a `main.py` which takes the guard, ignores
+                    # the answer, and starts a beacon beside the live
+                    # one -- measured by mutation, with this assertion
+                    # passing.
+                    and "id='Beacon'" in ast.dump(node)]
+        self.assertTrue(branched,
+                        "main.py takes the guard and starts a beacon "
+                        "without asking whether it got it")
 
 
 class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
@@ -2508,8 +2593,13 @@ class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
         uninstall = (REPO_ROOT / "services/uninstall.sh").read_text()
         from software.c2 import beacon_standalone, sliver
 
-        # The `rm -f` lines, for the reason above.
-        removed = set(re.findall(r"rm -f (\S+)", uninstall))
+        # The `rm -f` lines, for the reason above -- **every** argument
+        # on each, not the first: a reader that took one per line said a
+        # path was missing that the script removes, which would have
+        # sent whoever read the failure to the wrong file.
+        removed = set()
+        for line in re.findall(r"rm -f (.+)", uninstall):
+            removed.update(line.split())
         paths = [str(beacon_standalone.PID_FILE), str(sliver.PID_FILE)]
         for path in paths:
             with self.subTest(path=path):
@@ -2518,6 +2608,29 @@ class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
         # And the radio rung's own client pid file, which is a constant
         # in the beacon rather than a module attribute.
         self.assertIn("/run/raccoon-radio.pid", removed)
+        # **And the state directory**, which the pid paths distracted
+        # from: `way_out_radio.route` is the one file in this feature
+        # *designed* to outlive its process, so after a complete removal
+        # it sat there waiting for the next install's first sweep to
+        # replay a route from the last deployment -- and
+        # `way_out_borrow.json` can hold a third party's captured
+        # password.
+        from software.scout import handoff
+
+        patterns = [path for path in removed if "state" in path]
+        self.assertTrue(patterns,
+                        "nothing of the state directory is removed")
+        import fnmatch
+
+        for name in (handoff.BORROW_NAME, handoff.TRAIL_NAME,
+                     handoff.STATE_NAME, handoff.DOCUMENT_NAME,
+                     handoff.IDENTITY_NAME, "way_out_radio.lease",
+                     "way_out_radio.route"):
+            with self.subTest(name=name):
+                self.assertTrue(
+                    any(fnmatch.fnmatch("/opt/raccoon/state/%s" % name,
+                                        pattern) for pattern in patterns),
+                    "%s outlives a complete removal: %r" % (name, patterns))
         self.assertIn("/run/raccoon-radio.pid",
                       (REPO_ROOT / "software/c2/beacon.py").read_text(),
                       "the path uninstall.sh removes is not the one the "

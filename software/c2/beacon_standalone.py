@@ -48,6 +48,10 @@ _UNAVAILABLE = []                                       # type: list
 def already_running() -> bool:
     """Whether another live process holds the guard. Raises nothing.
 
+    **`guard_unavailable()` beside it**, because a process that cannot
+    open the file at all learns nothing about who holds it: this answers
+    False then, and the reason is there for an operator to read.
+
     **Nothing in production decides on this**, and that is the point:
     asking and then taking were two decisions about one question with a
     window between them, which is how two beacons ran. `write_pid` is
@@ -62,9 +66,14 @@ def _guard_is_free() -> bool:
     """Whether the lock on the guard file can be taken right now."""
     try:
         descriptor = os.open(str(PID_FILE), os.O_RDWR | os.O_CREAT, 0o644)
-    except OSError:
-        # The file cannot even be created. Nobody holds the guard; the
-        # caller decides what to do about a `/run` it cannot write.
+    except OSError as exc:
+        # **Not "nobody holds it".** That was the sentence here, and it
+        # is an inference from this process's permissions to the world:
+        # measured, a euid-1000 operator asking about a root-held guard
+        # got `EACCES` and a flat "no beacon is running", which is the
+        # one use this function is kept for. The caller is told the
+        # difference, the same way `write_pid` tells it.
+        _UNAVAILABLE.append(str(exc))
         return True
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -104,6 +113,13 @@ def write_pid() -> bool:
     global _HELD
     if _HELD is not None:
         return True
+    # **This call's answer only.** The list kept every reason for ever
+    # and only its last element was ever read, so one failed create
+    # followed by a refusal from a live holder reported "could not be
+    # written" -- and `main.py` starts a beacon beside the live one on
+    # that answer. One call per process today, which is what kept it
+    # latent.
+    del _UNAVAILABLE[:]
     try:
         descriptor = os.open(str(PID_FILE), os.O_RDWR | os.O_CREAT, 0o644)
     except OSError as exc:

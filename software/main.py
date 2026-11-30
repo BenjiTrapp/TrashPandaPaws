@@ -404,6 +404,25 @@ def way_out_identity_poller(config):
     return poll
 
 
+def _stop_each(components) -> None:
+    """Stop every component, in reverse, whatever any of them does.
+
+    A function rather than a loop inside `main()` so that it can be
+    driven: this is what puts the bridge's MAC back, releases rung 4's
+    identity and drops the duplicate-beacon guard, and a raise in any
+    one of them used to skip every component after it -- including the
+    guard, whose whole purpose is not to outlive the process.
+    """
+    said = logging.getLogger("raccoon")
+    for name, component in reversed(components):
+        said.info("Stopping %s...", name)
+        try:
+            component.stop()
+        except Exception as exc:
+            said.error("Stopping %s raised %s; the rest of the shutdown "
+                       "continues", name, exc, exc_info=True)
+
+
 class _BeaconGuard(object):
     """The pid file this process holds, dropped like any other component.
 
@@ -517,6 +536,22 @@ def main():
                     logger.warning("Sliver enabled but binary not found at %s — trying fallback",
                                    sliver_cfg.get("implant_path"))
 
+            if not sliver_started and not fallback_cfg.get("enabled"):
+                # **And then nothing runs a beacon here**, so the guard
+                # this process is holding is a guard nobody needs: the
+                # standalone unit would exit 0 under
+                # `Restart=on-failure` and never be retried, and the
+                # device would have no beacon at all. Dropped rather
+                # than held, and said out loud, because that config
+                # (`sliver.enabled` with no binary, `fallback.enabled`
+                # false) is one an operator can write.
+                logger.warning(
+                    "No beacon will be started here (sliver unavailable and "
+                    "c2.fallback.enabled is false), so the duplicate-beacon "
+                    "guard is released for the standalone unit")
+                beacon_standalone.remove_pid()
+                components[:] = [entry for entry in components
+                                 if entry[0] != "beacon guard"]
             if not sliver_started and fallback_cfg.get("enabled"):
                 from software.c2.beacon import (Beacon,
                                                 beacon_config_from_fallback)
@@ -561,17 +596,7 @@ def main():
                 identity_poller = None
 
     logger.info("Shutdown initiated")
-    for name, component in reversed(components):
-        logger.info("Stopping %s...", name)
-        try:
-            component.stop()
-        except Exception as exc:
-            # One component's teardown is not the others' business: this
-            # loop is what puts the bridge's MAC back, releases rung 4's
-            # identity and drops the duplicate-beacon guard, and a raise
-            # in any of them used to skip every one after it.
-            logger.error("Stopping %s raised %s; the rest of the shutdown "
-                         "continues", name, exc, exc_info=True)
+    _stop_each(components)
 
     if config["sniffer"]["enabled"]:
         bridge.teardown_bridge()

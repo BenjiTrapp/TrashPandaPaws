@@ -312,16 +312,42 @@ their traffic leaving by the guest SSID. Anything left in that table
 beyond the ledger is named in the log and on the trail rather than
 deleted.
 
-That record is **not** kept for ever. It names a route, in the shape
-this rung writes one, on a device that still exists; anything else is
-dropped rather than handed to `ip route replace`. A replay the kernel
-refuses is retried at the next two starts and then given up on, because
-a record that cannot come true otherwise adds a `rolled: false` line to
-the trail at every start for the life of the deployment — and the trail
-is what you read to decide whether the box is clean. Every branch of the
-sweep that *acts* replays it, including the one that finds no address
-left to remove: that branch deletes the marks, so a sweep that returned
-before the replay took the last chance to use the record with it.
+That record holds **two** facts, and needs both: what the rung put in
+the table, and what it took out. Without the first, a later process
+cannot tell its own route from an operator's — measured, and the way it
+went wrong is worth knowing before you read a table after an outage: a
+killed process leaves its own default in table 100 whenever anything
+else keeps the radio's addresses alive, the next process's install read
+that as an operator's route, and a sweep after *that* installed an open
+guest network's gateway as a default inside the operator's own policy
+table and wrote a clean line on the trail.
+
+It is **not** kept for ever, and it is written **after** the command it
+records — an open network can make that command fail by handing an
+off-subnet router, and the record would otherwise outlive a
+displacement that never happened. It names a route, in the shape this
+rung writes one, on a device that still exists; anything else is dropped
+rather than handed to `ip route replace`. A replay the kernel refuses is
+retried at the next two starts and then given up on, because a record
+that cannot come true otherwise adds a `rolled: false` line to the trail
+at every start for the life of the deployment — and the trail is what
+you read to decide whether the box is clean.
+
+Every branch of the sweep that *acts* replays it, including the one that
+finds no address left to remove: that branch deletes the marks, so a
+sweep that returned before the replay took the last chance to use the
+record with it. The two branches that **refuse** to act — a mark this
+sweep cannot place, marks on more than one device — leave the record
+alone and still say what is in the table, because a trail line reading
+`route_left: ""` about a table nobody looked in is the same lie by
+omission. A table that could not be read at all is `null` there, not
+`""`.
+
+And one thing the record cannot survive: switching `c2.way_out.enabled`
+off. The state directory is then not read or written at all, so an
+operator's displaced route stays displaced with nothing left to put it
+back. Roll the rung back, or turn the block off between deployments
+rather than during one.
 
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left

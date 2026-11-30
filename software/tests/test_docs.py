@@ -3470,7 +3470,13 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 if (isinstance(value, str)
                         and _re.match(r"^way_out_[a-z_]+\.[a-z]+$", value)):
                     names.add(value)
-        names.add("way_out_radio.lease")        # `dhclient` writes it
+        # `dhclient` writes the lease, and `_WAY_OUT_RADIO_LEASE_NAME`
+        # already names it in the constants above -- so nothing is added
+        # by hand here. A hand-added name would mask the removal of the
+        # constant, which is the shape of mistake this reader replaced.
+        self.assertIn("way_out_radio.lease", names,
+                      "the lease's name is not a constant any more, so "
+                      "this reader cannot see it")
         self.assertGreaterEqual(len(names), 7,
                                 "the readers found fewer names than this "
                                 "feature is known to write: %r" % names)
@@ -3784,6 +3790,21 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("every branch of the sweep that *acts* replays it",
                    "took the last chance to use the record",
                    "which branches of the sweep replay the record")
+        self.claim("that record holds **two** facts",
+                   "what the rung put in the table, and what it took out",
+                   "what the displaced-route record holds")
+        self.claim("without the first, a later process",
+                   "tell its own route from an operator's",
+                   "why that record has two fields")
+        self.claim("the two branches that **refuse** to act",
+                   "still say what is in the table",
+                   "what a refusing sweep reports")
+        self.claim("and one thing the record cannot survive",
+                   "switching `c2.way_out.enabled` off",
+                   "what the displaced-route record cannot survive")
+        self.claim("the state directory is then not read or written",
+                   "stays displaced with nothing left to put it back",
+                   "what switching the block off costs")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",

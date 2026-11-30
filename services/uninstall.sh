@@ -50,4 +50,14 @@ rm -f /run/raccoon-radio.pid
 rm -f /tmp/.raccoon_beacon.pid
 rm -f /tmp/.raccoon_sliver.pid
 
+# The way out's state directory. `way_out_radio.route` is the one file
+# here *designed* to outlive its process -- it is how a later beacon puts
+# an operator's displaced route back -- so after a "complete removal" it
+# would otherwise sit in the state directory waiting for the next
+# install's first sweep to replay a route from the last deployment.
+# `way_out_borrow.json` is the one that can hold a third party's
+# captured password.
+rm -f /opt/raccoon/state/way_out_*.json /opt/raccoon/state/way_out_*.jsonl
+rm -f /opt/raccoon/state/way_out_radio.lease /opt/raccoon/state/way_out_radio.route
+
 echo "[+] All services and persistence removed"
