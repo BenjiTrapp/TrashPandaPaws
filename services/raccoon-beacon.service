@@ -29,7 +29,7 @@ RestartSec=60
 # default 90 s made an ordinary restart a SIGKILL mid-rollback -- and
 # the `event: rollback` trail line is appended after the rollback
 # returns, so an interrupted one leaves no line at all.
-TimeoutStopSec=330
+TimeoutStopSec=600
 
 StandardOutput=null
 StandardError=null

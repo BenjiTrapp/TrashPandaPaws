@@ -216,6 +216,26 @@ class TestTheTrailIsOnlyThisEuidsToWrite(TrailCase):
         mode = os.stat(handoff.trail_path(self.state)).st_mode & 0o777
         self.assertEqual(mode, 0o600)
 
+    def test_a_state_directory_others_may_write_is_refused_too(self):
+        # `handoff.ours` looks at the file **and** the directory, because
+        # a stranger who can write the directory can replace the file
+        # whatever its own mode says. This writer was given one of the
+        # two.
+        beacon = self.beacon()
+        beacon._way_out_append_trail({"event": "first"})
+        self.assertEqual(len(self.trail()), 1)
+        os.chmod(self.state, 0o777)
+        self.addCleanup(os.chmod, self.state, 0o700)
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            beacon._way_out_append_trail({"event": "second"})
+
+        self.assertIn("or the directory holding", "\n".join(logs.output))
+        self.assertEqual([entry["event"] for entry in self.trail()],
+                         ["first"],
+                         "a line was appended to a trail in a directory "
+                         "anybody can write")
+
     def test_a_write_that_stops_short_is_said_once(self):
         # `os.write`'s answer was discarded, so a short write -- ENOSPC
         # on a drop box whose disk has filled, which is a device that

@@ -359,29 +359,49 @@ class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
         # with one and throws it away, `credential` **installs** one for
         # every later check-in. Each is a path a request leaves by, so
         # each has to say where it goes.
-        for verb, borrow in (
-                ("portal", {"portal": A_PORTAL}),
-                ("credential", {"credentials": [A_CREDENTIAL]})):
+        judged = []
+        # **Every priced verb, from the implant's own table.** This
+        # swept a hand-written pair -- 2 of 7 -- and the sixth session
+        # builder (`_egress_select_proxy`, the verb `proxy`) was the one
+        # it missed, which is the verb that *installs* its session for
+        # every later check-in. A hand-written list is how
+        # `_egress_portal` was wrong twice.
+        # The argument each selecting verb needs to get as far as
+        # building a session; the rest take none.
+        arguments = {"proxy": "1", "credential": "1"}
+        for verb in sorted(beacon_mod.EGRESS_VERBS):
+            borrow = {"portal": A_PORTAL,
+                      "credentials": [A_CREDENTIAL]}
             with self.subTest(verb=verb):
                 beacon = self.beacon(borrow=borrow)
                 beacon._proxy_session = None
+                # A discovered candidate, so the `proxy` verb has
+                # something to select and reaches the builder this test
+                # exists for.
+                beacon._proxy._discovered = [
+                    {"url": "http://10.0.0.9:8080", "source": "test"}]
                 used = self.sessions(beacon)
                 with mock.patch.object(beacon_mod,
                                        "_way_out_on_this_network",
                                        lambda host: True):
-                    answer = beacon._exec_egress(verb)
+                    answer = beacon._exec_egress(
+                        ("%s %s" % (verb, arguments[verb])).strip()
+                        if verb in arguments else verb)
 
-                self.assertNotIn("[error]", answer)
                 installed = beacon._proxy_session
+                if "[error]" in answer and not used and installed is None:
+                    # A verb this build cannot run at all leaves no path
+                    # behind, so there is nothing here to judge. The
+                    # ones that *do* build a session are the subject,
+                    # and the assertion below refuses to pass on an
+                    # empty sweep.
+                    continue
                 if installed is not None:
                     used.append(
                         {"proxies": dict(installed.proxies or {}),
                          "trust_env": installed.trust_env,
                          "where": "installed as the active session"})
-                self.assertTrue(
-                    used,
-                    "`egress %s` neither posted with a session nor left "
-                    "one behind, so this test is not looking at it" % verb)
+                judged.append(verb)
                 for session in used:
                     self.assertTrue(
                         session["proxies"] or session["trust_env"] is False,
@@ -389,6 +409,14 @@ class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
                         "still trusts the environment, so `http_proxy` "
                         "decides where this request goes: %r"
                         % (verb, session))
+        # And the sweep looked at something: a loop that judged nothing
+        # is the test-that-cannot-fail shape this file has been bitten
+        # by twice.
+        self.assertIn("portal", judged)
+        self.assertIn("credential", judged)
+        self.assertIn("proxy", judged,
+                      "the verb that *installs* a session for every later "
+                      "check-in was not judged: %r" % (judged,))
 
 
 class TestThePortalVerb(RungCase):

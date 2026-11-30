@@ -1685,6 +1685,155 @@ class TestConfigureNetwork(unittest.TestCase):
             "-lf /run/raccoon-nac.leases br0", timeout=90)
 
 
+class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
+    """The identity commands answer, and the answer is read.
+
+    `_run_quiet` returns a bool and every command in `stop()` that
+    undoes the *identity* threw it away, zeroed its own `_*_taken`
+    field, and fell through to one unconditional "original MAC
+    restored, bridge transparent".
+
+    Measured on a real kernel, with the bridge wearing the victim's MAC
+    `aa:bb:cc:dd:ee:ff` and its address `10.7.0.50/24` and the kernel
+    refusing the restore (`RTNETLINK answers: Cannot assign requested
+    address`): the bridge kept **both**, the log claimed otherwise,
+    `main._stop_the_sequence` answered `"torn-down"`, the operator
+    clause said "has been torn down", and because every field was
+    cleared a second `stop()` could put nothing back. That is the one
+    irreversible rung leaving the device wearing an authenticated
+    workstation's MAC and its IP on an 802.1X port -- a second address
+    on a port that has seen one, which this file calls a NAC violation
+    -- with three records saying it did not.
+
+    `_route_displaced` already carried the ruling ("a route the teardown
+    cannot put back must not be one it claims to have kept"). It was
+    applied to the routes and to nothing else.
+    """
+
+    def refusing(self, *refuse):
+        """A bypass whose named commands the kernel refuses."""
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.254"
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac._phase = "active"
+        nac._installed = True
+        nac._rewrite_attempted = True
+        nac._mac_taken = "00:11:22:33:44:55"
+        nac._address_taken = "10.0.0.254/24"
+        nac._route_taken = "10.0.0.1"
+        nac._lease_taken = True
+        return nac
+
+    def test_each_identity_command_the_kernel_refuses_is_kept_and_said(self):
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        for refuse, field, says in (
+                ("ip link set dev", "_mac_taken", "still wearing"),
+                ("ip addr del", "_address_taken", "still on"),
+                ("ip route del", "_route_taken", "still in the main table"),
+                ("dhclient -r", "_lease_taken", "is not released")):
+            with self.subTest(refused=refuse):
+                nac = self.refusing()
+                ran = []
+
+                def quiet(command, timeout=None):
+                    ran.append(command)
+                    return not command.startswith(refuse)
+
+                with patch.object(nac_mod, "_run_quiet", quiet),                         patch.object(nac_mod, "_run",
+                                     lambda *a, **k: _completed()),                         patch.object(nac_mod, "_keep_addr_read",
+                                     lambda _d: None),                         patch.object(type(nac), "_bridge_mac",
+                                     lambda _s: "aa:bb:cc:dd:ee:ff"):
+                    with self.assertLogs("raccoon.nac", level="ERROR") as logs:
+                        stopped = main_mod._stop_the_sequence(nac)
+
+                said = "\n".join(logs.output)
+                self.assertIn(says, said,
+                              "the teardown does not say what it left: %r"
+                              % said)
+                self.assertNotIn("bridge transparent", said)
+                self.assertTrue(
+                    getattr(nac, field),
+                    "%s was cleared by a command the kernel refused, so a "
+                    "later stop cannot try again" % field)
+                self.assertEqual(
+                    stopped, "failed",
+                    "the one durable record of an irreversible move says "
+                    "the teardown finished")
+                self.assertIn(
+                    "may still be on the bridge",
+                    main_mod._stopped_clause(stopped, True))
+                self.assertTrue(nac._installed,
+                                "a bypass with the host's identity still on "
+                                "the bridge reports nothing installed")
+
+    def test_a_teardown_that_works_still_says_so(self):
+        # The other side, so the reading above cannot be what makes
+        # every teardown in this file report a failure.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True),                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()),                 patch.object(nac_mod, "_keep_addr_read", lambda _d: None),                 patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            stopped = main_mod._stop_the_sequence(nac)
+
+        self.assertEqual(stopped, "torn-down")
+        self.assertFalse(nac._installed)
+        self.assertEqual(
+            [nac._mac_taken, nac._address_taken, nac._route_taken,
+             nac._lease_taken], [None, None, None, False])
+
+    def test_the_bridges_own_address_settles_whether_the_mac_came_back(self):
+        # The write may be accepted and the bridge may still not be
+        # wearing what was asked for -- a bridge takes the lowest of its
+        # ports' addresses on its own. So the fact that settles it is
+        # what sysfs says afterwards, which is the reading `_bridge_mac`
+        # exists for and the one that works where `ip` is missing.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True),                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()),                 patch.object(nac_mod, "_keep_addr_read", lambda _d: None),                 patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "aa:bb:cc:dd:ee:ff"):
+            with self.assertLogs("raccoon.nac", level="ERROR"):
+                stopped = main_mod._stop_the_sequence(nac)
+
+        self.assertEqual(stopped, "failed",
+                         "the command was accepted and the bridge is still "
+                         "wearing the host's address")
+        self.assertEqual(nac._mac_taken, "00:11:22:33:44:55")
+
+    def test_the_lease_release_is_bounded_like_the_acquire(self):
+        # `_run_quiet`'s own docstring: `timeout` is for "the one
+        # command here that waits on the network ... a `subprocess.run`
+        # with no deadline cannot be interrupted at all, so a wedged
+        # client would leave the identity half-taken for ever." The
+        # acquire passed it and the release did not, so a wedged release
+        # blocked the teardown past the unit's `TimeoutStopSec` and
+        # systemd killed it in the middle.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        seen = []
+
+        def quiet(command, timeout=None):
+            seen.append((command, timeout))
+            return True
+
+        with patch.object(nac_mod, "_run_quiet", quiet),                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()),                 patch.object(nac_mod, "_keep_addr_read", lambda _d: None),                 patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            nac.stop()
+
+        release = [timeout for command, timeout in seen
+                   if command.startswith("dhclient -r")]
+        self.assertEqual(release, [nac_mod._NAC_DHCP_TIMEOUT],
+                         "the release has no deadline, so a wedged client "
+                         "blocks the teardown for ever: %r" % (seen,))
+
+
 class TestStopCanActuallyStopIt(unittest.TestCase):
     """`stop()` sets a flag, and the sequence has to read it.
 

@@ -10797,6 +10797,27 @@ class Beacon:
         # which is where an operator sees what they did.
         session = self._bound_session()
         self._proxy_session = session
+        # **`trust_env` off, like its five siblings.** `get_urllib_proxies`
+        # cannot answer empty from here -- the line above writes
+        # `_active_proxy` and that reader returns a dict for any `chosen`
+        # -- so the `or {}` is unreachable today. But this verb
+        # *installs* the session it builds, for every later check-in, and
+        # with `proxies` empty and `trust_env` true `_build_opener`
+        # installs `urllib`'s default handler, which is `http_proxy` from
+        # the environment. That is exactly how `_egress_portal` was wrong
+        # twice, and an invariant holding by a property of a collaborator
+        # rather than by the line that states it is what made both
+        # rounds possible.
+        #
+        # A mutation that deletes this line **cannot be killed**, and
+        # that is recorded here rather than engineered away, as three
+        # other by-construction survivors on this branch are: with
+        # `proxies` non-empty `_build_opener` never consults `trust_env`,
+        # so the behaviour is identical with or without it. What the
+        # test does pin is the property -- a session either names its
+        # proxy or refuses the environment -- which is the thing a
+        # seventh builder would break.
+        session.trust_env = False
         session.proxies = self._proxy.get_urllib_proxies() or {}
         return ("Proxy selected: %s (%s)%s. Not a test of it: the next "
                 "check-in through it is, and a leg that still fails reports "
@@ -13216,14 +13237,32 @@ class Beacon:
                 # to cite because the scout's old writer for this name
                 # was scratch-and-replace. Read from the descriptor
                 # already open, so there is nothing to race against.
-                stat = os.fstat(descriptor)
-                if stat.st_uid != os.geteuid() or stat.st_mode & 0o022:
+                # `owner`, not `stat`: this file imports the `stat`
+                # module at the top and five sibling methods read it, so
+                # binding that name here shadowed it for the rest of
+                # this scope.
+                owner = os.fstat(descriptor)
+                # **And the directory**, which `handoff.ours` looks at
+                # and this did not: a stranger who can write the state
+                # directory can replace the file whatever its own mode
+                # says, so a file test alone is half the question. Five
+                # siblings ask both; the commit that added this one
+                # called it "the trail's missing ownership test" and
+                # gave it one of the two.
+                try:
+                    where = os.stat(self._way_out_state_dir)
+                except OSError:
+                    where = None
+                if (owner.st_uid != os.geteuid() or owner.st_mode & 0o022
+                        or where is None or where.st_uid != os.geteuid()
+                        or where.st_mode & 0o022):
                     logger.warning(
-                        "way out: the trail %s is not this euid's to write "
-                        "or is writable by others (uid %d, mode %#o), so "
-                        "nothing is appended: a trail somebody else can "
-                        "write is not evidence of anything",
-                        path, stat.st_uid, stat.st_mode & 0o777)
+                        "way out: the trail %s, or the directory holding "
+                        "it, is not this euid's to write or is writable by "
+                        "others (file uid %d mode %#o), so nothing is "
+                        "appended: a trail somebody else can write is not "
+                        "evidence of anything",
+                        path, owner.st_uid, owner.st_mode & 0o777)
                     return      # the `finally` below closes it
                 line = (json.dumps(entry, sort_keys=True, default=str)
                         + "\n").encode("utf-8")
@@ -14252,12 +14291,18 @@ class Beacon:
             # until it runs -- so it declines only what is **guaranteed**
             # for every gateway: a typed default at tos 0 with no other
             # route in the table, which every address resolves to. Any
-            # other route in that table means some gateway would work,
-            # and the only honest answer is then to try. The residual is
-            # the one shape that costs an attempt it did not need --
-            # `broadcast 10.9.0.0/24` covering the lease's gateway --
-            # and that is the right direction to be wrong in: it spends
-            # one climb on the reversible rung rather than skipping it.
+            # other route in that table means this reader cannot
+            # *prove* the refusal, so the only honest answer is to try.
+            # Not "some gateway would work", which is what this comment
+            # used to claim and is false: measured, with `broadcast
+            # default dev d0` **and** `broadcast 10.9.0.0/24 dev d0` in
+            # the table, every gateway is refused -- inside the prefix
+            # and outside it -- and this declines nothing. So the
+            # residual is the shapes that still cost an attempt they did
+            # not need, and that is the right direction to be wrong in:
+            # it spends one climb on the reversible rung rather than
+            # skipping it, and skipping it walks the ladder to the
+            # irreversible rung having never tried the reversible one.
             blocked = ("broadcast", "anycast", "multicast")
             code, output = self._radio_run(
                 ["ip", "route", "show", "table", self._RADIO_TABLE],

@@ -3740,6 +3740,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("but which one wins is not a toss-up",
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
+        self.claim("**every one of those commands' answers is read**",
+                   "the teardown *failed* rather than that it finished",
+                   "that a refused teardown step is not reported as done")
+        self.claim("two residues it cannot be precise about",
+                   "removes the first rule matching each spec",
+                   "what the teardown cannot be precise about")
         self.claim("so a killed publish leaves the whole file",
                    "a name a `ls` does not show",
                    "the scratch files a killed write leaves")
@@ -3942,7 +3948,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "a reader pulling a device needs",
                    "that the page lists the residue outside the state "
                    "directory")
-        self.denies("so the teardown deletes exactly what it added",
+        self.denies("so the teardown deletes what it added by name",
                     "flush the bridge, which",
                     "that the teardown does not flush")
         self.claim("a request that could not be written is reported as the "

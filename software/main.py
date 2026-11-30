@@ -134,6 +134,12 @@ def _stop_the_sequence(bypass) -> str:
     is the one durable record of an irreversible move. `"nothing"`,
     `"torn-down"`, `"failed"`.
 
+    And `"failed"` is not only a raise. `stop()`'s commands that undo
+    the identity answer a bool rather than raising, so until it reported
+    what it could not undo this answer was `torn-down` over a bridge
+    still wearing the host's MAC and its address. `_teardown_left` is
+    that report.
+
     Never raises: both callers run on this process's own thread, and a
     teardown that cannot run must not cost the record of an irreversible
     move.
@@ -143,6 +149,16 @@ def _stop_the_sequence(bypass) -> str:
         return "nothing"
     try:
         bypass.stop()
+        # **And what the teardown says it left**, which is the half this
+        # answer could not see: `"failed"` and its sentence were
+        # reachable only when `stop()` *raised*, and the commands that
+        # undo the identity do not raise -- they answer a bool that was
+        # thrown away. Measured on a real kernel: the bridge kept the
+        # victim's MAC and its address while this answered `torn-down`
+        # and `trigger.taken`'s detail said so, which is the one durable
+        # record of an irreversible move.
+        if getattr(bypass, "_teardown_left", None):
+            return "failed"
         return "torn-down"
     except Exception as exc:
         logging.getLogger("raccoon").error(

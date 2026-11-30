@@ -27,10 +27,23 @@ RestartSec=10
 # stays the backstop. What it cannot recover is the *trail*: the
 # `event: rollback` line is appended after the rollback returns, so an
 # interrupted teardown leaves no line at all and an operator reads a
-# rung taken up and never brought down. 330 s gives the bounded
-# teardown room to finish and report, and systemd still kills a
-# genuinely stuck process.
-TimeoutStopSec=330
+# rung taken up and never brought down.
+#
+# **600 and not 330, because this unit's teardown is three components
+# and not one.** `_stop_each` walks them in sequence, and on a shipped
+# install this unit holds the duplicate-beacon guard and runs the
+# embedded beacon as well as the bridge:
+#
+#   the radio rung's rollback   ~305 s  (ten commands at 30 s, +5 s join)
+#   nac_bypass.stop()           ~130 s  (the DHCP release at 60 s, the
+#                                        rest bounded by the kernel)
+#   bridge teardown              ~30 s
+#
+# 330 was one component's budget on a unit that owns three. Each
+# summand is bounded -- the DHCP release carries
+# `_NAC_DHCP_TIMEOUT` now, which it did not -- so this is a sum and
+# not a guess, and systemd still kills a genuinely stuck process.
+TimeoutStopSec=600
 
 StandardOutput=journal
 StandardError=journal

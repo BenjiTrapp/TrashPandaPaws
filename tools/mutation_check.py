@@ -75,43 +75,128 @@ import subprocess
 import sys
 
 # What `unittest` prints when it ran: `Ran 0 tests` is a selection that
-# matched nothing, which is not a test's verdict about anything.
+# matched nothing, which is not a test's verdict about anything. The
+# **last** match, because a test that dumps a captured nested run prints
+# one of these too -- and a first-match read turned a genuine detection
+# into "the selection matched no tests".
 _RAN = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
-# And what it prints instead when a module would not load. `unittest`
-# turns an import failure into a synthetic failing test called
-# `_FailedTest`, so the exit status is the same one a real assertion
-# failure gives.
+# And how many of those were skipped. A skip is not a verdict either,
+# which is the same argument this file makes about an exit status: a
+# selection whose tests all skip reported `baseline green` and then
+# `SURVIVED` for every mutation, exit 0. None of the way-out modules
+# skips, and twelve others in this suite do.
+_SKIPPED = re.compile(r"skipped=(\d+)")
+# And what it prints when the *selection* could not be built: `unittest`
+# turns a loader failure into a synthetic failing test called
+# `_FailedTest`, whose exit status is the one a real assertion failure
+# gives.
 #
-# **This marker only**, and not the exception names. `SyntaxError`,
-# `ImportError` and `ModuleNotFoundError` all appear in the traceback of
-# a mutation a test genuinely *caught* -- a broken lazy import inside a
-# function is the ordinary case -- so matching those would turn a real
-# detection into "no verdict", which is this fix making the same mistake
-# in the other direction. `_FailedTest` is unittest's own name for "the
-# loader could not build this test", and nothing else produces it: it
-# appears nowhere in a full green run of this suite (5133 tests,
-# measured).
+# **Narrow on purpose**, and narrower in practice than the name
+# suggests. Measured on 3.9 and 3.11: a module-level import of a target
+# this tool has just broken produces a bare traceback and **no summary
+# line at all**, so `_FailedTest` never appears -- it fires only for a
+# selection naming a module that does not exist. What actually catches
+# the broken-target case is `_compiles` below for a syntax break and the
+# `no summary line` branch for the rest. The marker is kept because a
+# mis-typed selection is a real mistake a reviewer makes and it is the
+# only thing that names it.
 _DID_NOT_LOAD = ("_FailedTest",)
+
+
+def _compiles(target: pathlib.Path, text: str) -> bool:
+    """Whether the mutated text is still Python. True for a non-`.py`.
+
+    **A mutation that breaks the file's syntax exercises nothing**, and
+    this tool reported it as `caught` -- the strongest claim it makes --
+    whenever the selection imported the target *lazily*, which every
+    way-out test does for `software/main.py` (`from software import main`
+    inside the test body). The import then raised inside each test, each
+    test failed, the exit status was non-zero, and no assertion about
+    any behaviour had run. Measured, before and after:
+
+        lazily-imported target, syntax break    caught     -> NO VERDICT
+        module-level import, same break         NO VERDICT (unchanged)
+
+    Asked by compiling rather than by reading the child's output,
+    because that is deterministic and does not depend on how the
+    selection happens to import the file.
+    """
+    if target.suffix != ".py":
+        return True
+    try:
+        compile(text, str(target), "exec")
+        return True
+    except SyntaxError:
+        return False
+
+
+def _importable(target: pathlib.Path, timeout: int):
+    """Whether a child can import the target. None if it never could.
+
+    The other half of the same hole, and the half `_compiles` cannot
+    see: `this is not python` is a *valid expression statement*, so it
+    compiles and then raises `NameError` when the module is imported.
+    Every test that imports the target lazily then fails, the exit
+    status is non-zero, and the tool said `caught` about a line no
+    assertion exercised.
+
+    Calibrated on the **baseline**: if the target cannot be imported as
+    a module even unmutated -- a script, a file outside a package, a
+    module with side effects a bare import will not survive -- this
+    answers `None` and the check is skipped, so the probe can never
+    turn a whole run into "no verdict" for a reason that has nothing to
+    do with the mutations.
+    """
+    try:
+        name = target.resolve().with_suffix("").relative_to(
+            pathlib.Path.cwd().resolve())
+    except (ValueError, OSError):
+        return None
+    module = ".".join(name.parts)
+    try:
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", "import %s" % module],
+            capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+    except subprocess.TimeoutExpired:
+        return None
+    return done.returncode == 0
 
 
 def run(target: pathlib.Path, tests: str, mutations, timeout=600):
     sidecar = target.with_suffix(target.suffix + ".mutation-backup")
-    original = target.read_text()
-    sidecar.write_text(original)
-    cache = pathlib.Path(importlib.util.cache_from_source(str(target)))
+    # **Bytes, not text.** `read_text`/`write_text` translate newlines,
+    # so a CRLF target came back LF from a fully successful run and the
+    # sidecar held the translated copy too -- which makes the docstring's
+    # "restored from it" untrue for exactly the file a reviewer would
+    # need it for, and leaves `git status` dirty after a clean run.
+    original = target.read_bytes()
+    sidecar.write_bytes(original)
+    text = original.decode("utf-8")
 
-    def write(text):
-        target.write_text(text)
+    def write(data):
+        target.write_bytes(data if isinstance(data, bytes)
+                           else data.encode("utf-8"))
         # Before any child runs, so nothing can read the bytecode of the
         # text that was there a moment ago.
-        try:
-            cache.unlink()
-        except OSError:
-            pass
+        #
+        # **Every optimisation variant**, because
+        # `cache_from_source`'s default comes from *this* process's
+        # `sys.flags.optimize` and the child inherits only the
+        # environment -- so under `python3 -O tools/mutation_check.py`
+        # the parent unlinked `opt-1` while the child read the plain
+        # one. Measured: 2 of 8 caught under `-O`, 8 of 8 without it.
+        for level in ("", "1", "2"):
+            try:
+                pathlib.Path(importlib.util.cache_from_source(
+                    str(target), optimization=level)).unlink()
+            except (OSError, ValueError):
+                pass
 
     def restore(*_args):
         write(original)
         sidecar.unlink(missing_ok=True)
+
 
     def bail(signum, _frame):
         restore()
@@ -128,11 +213,16 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
             print("  BASELINE IS NOT GREEN (%s) -- nothing measured" % why,
                   flush=True)
             return 1
-        print("  baseline green (%s)" % why, flush=True)
+        # Whether a bare `import` of this target works at all, asked
+        # once on the unmutated file so the probe below cannot misread
+        # a target that was never importable that way.
+        loads = _importable(target, timeout)
+        print("  baseline green (%s%s)"
+              % (why, "" if loads else ", import not probed"), flush=True)
 
         caught = survived = missing = unusable = 0
         for name, find, replace in mutations:
-            found = original.count(find)
+            found = text.count(find)
             if found != 1:
                 print("  %-44s PATTERN %s" % (
                     name, "NOT FOUND" if not found
@@ -140,8 +230,19 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                          "applied to the first)" % found), flush=True)
                 missing += 1
                 continue
-            write(original.replace(find, replace, 1))
+            mutated = text.replace(find, replace, 1)
+            if not _compiles(target, mutated):
+                print("  %-44s NO VERDICT (the mutation is not Python, so "
+                      "nothing ran)" % name, flush=True)
+                unusable += 1
+                continue
+            write(mutated)
             try:
+                if loads and _importable(target, timeout) is False:
+                    print("  %-44s NO VERDICT (the mutated module will not "
+                          "import, so no assertion ran)" % name, flush=True)
+                    unusable += 1
+                    continue
                 verdict, why = _verdict(tests, timeout)
             finally:
                 write(original)
@@ -201,16 +302,20 @@ def _verdict(tests: str, timeout: int):
         # "caught" is a claim about a test.
         return "unusable", "no verdict in %ds" % timeout
     output = done.stderr + done.stdout
-    ran = _RAN.search(output)
+    seen = _RAN.findall(output)
     if any(mark in output for mark in _DID_NOT_LOAD):
-        return "unusable", "the module did not load"
-    if ran is None:
+        return "unusable", "the selection could not be built"
+    if not seen:
         return "unusable", "no summary line"
-    if ran.group(1) == "0":
+    ran = int(seen[-1])
+    if ran == 0:
         return "unusable", "the selection matched no tests"
+    skipped = _SKIPPED.findall(output)
+    if skipped and int(skipped[-1]) >= ran:
+        return "unusable", "all %d tests skipped" % ran
     if done.returncode == 0:
-        return "passed", "%s tests" % ran.group(1)
-    return "failed", "%s tests" % ran.group(1)
+        return "passed", "%d tests" % ran
+    return "failed", "%d tests" % ran
 
 
 def main(argv=None):
