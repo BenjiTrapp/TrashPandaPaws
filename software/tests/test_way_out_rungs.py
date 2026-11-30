@@ -565,6 +565,25 @@ class RadioCase(RungCase):
                                     self.pid_path)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # **And a sysfs tree with this case's radio in it**, for the
+        # whole case rather than only where `sysfs()` is called. The
+        # per-device readers ask the real `/sys/class/net` otherwise,
+        # which is a different answer on a machine that has one: CI
+        # (Linux) failed five of this class's tests that pass on a
+        # macOS host, because the ledger's device check reads "does
+        # `wlan0` exist" and on Linux the honest answer about the *real*
+        # kernel is no. A fixture that asks the host about a device the
+        # fixture invented is not a fixture.
+        self.sysfs_root = os.path.join(self.root, "sysfs-case")
+        os.makedirs(os.path.join(self.sysfs_root, "wlan0"), exist_ok=True)
+        for name, text in (("operstate", "down\n"), ("flags", "0x1002\n")):
+            with open(os.path.join(self.sysfs_root, "wlan0", name),
+                      "w") as handle:
+                handle.write(text)
+        patcher = mock.patch.object(beacon_mod, "_RADIO_SYSFS",
+                                    self.sysfs_root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def radio(self, beacon, fail_at=None, lease=None):
         """Record every argv, and answer as the kernel would.
