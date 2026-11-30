@@ -364,6 +364,21 @@ only knows `/opt/raccoon/state`. If you moved it, remove it by hand —
 `way_out_borrow.json` is the file that can hold a third party's captured
 password.
 
+**What counts as "a route this rung would displace" is the kernel's
+key, not the spelling.** Two things live in that key and are easy to
+miss by reading `ip route show`: a route at a different `metric` or a
+different `tos` is a *different* route and is left alone — measured,
+both coexist with this rung's own and `ip route replace` does not touch
+them. And a **non-unicast** default shares the key exactly:
+`blackhole default`, `unreachable default`, `prohibit default` and
+`throw default` are printed with the type first, so a reader looking for
+`default` at the start of the line misses them, while `ip route add
+default via … table 100` beside one answers `File exists` and `replace`
+destroys it. A fail-closed table 100 — *"if the VPN is down, drop it"* —
+is one of the commonest reasons to have one, so that is the shape this
+rung has to get right: it records the kill-switch, puts it back, and
+`ip route replace blackhole default table 100` is how.
+
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left
 with no IPv4 address loses every route through it, in every table; a
