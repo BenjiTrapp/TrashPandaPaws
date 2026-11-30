@@ -816,7 +816,17 @@ class NACBypass:
         # one route it exists to put back: it caught an unrelated route
         # through another interface and left the device with no way off
         # the box on every path that does not install a replacement.
-        self._route_displaced = _displaced_routes(self.bridge)
+        # **Merged, not assigned**, which is the reading
+        # `configure_network` three screens down already takes: a legs
+        # list the *previous* `stop()` could not replay is the one
+        # record of an operator's -- or the host's -- lost default
+        # route, and assigning here dropped it, so the next teardown
+        # would not even name it. Measured: after a failed stop the
+        # ledger held one leg and a second `apply_rewrite_rules` left
+        # it empty.
+        for leg in _displaced_routes(self.bridge):
+            if leg not in self._route_displaced:
+                self._route_displaced.append(leg)
         # **And the IPv6 addresses of the bridge and of every device that
         # goes down with it**, which `ip link set <bridge> down` drops:
         # `keep_addr_on_down` defaults to 0, so a static IPv6 management
@@ -1353,6 +1363,24 @@ class NACBypass:
             # upstream NIC's and a bridge takes the lowest of its ports',
             # so writing that was a change of its own -- on the refusal
             # path, where nothing had been changed at all.
+            # **What this bounce is about to delete, before it runs.**
+            # The third destructive command in this file and the only
+            # one without the read-then-merge its two siblings have
+            # (`start()` "before the bounce that deletes it", and
+            # `configure_network` "what `ip route replace` is about to
+            # delete"). `ip link set <bridge> down` removes every route
+            # whose device is the bridge -- measured, and `up` brings
+            # back only the connected one -- so a **second** `stop()`
+            # bounced the link with `_route_displaced` already emptied
+            # by the first one's successful replay, deleted the host's
+            # own default again, replayed nothing, and answered
+            # `torn-down` with "has been torn down" on the one durable
+            # record of an irreversible move. That path is reachable
+            # whenever the first stop failed and left `_installed` true,
+            # which is exactly what the new ledger makes happen.
+            for leg in _displaced_routes(self.bridge):
+                if leg not in self._route_displaced:
+                    self._route_displaced.append(leg)
             _run_quiet(f"ip link set {self.bridge} down")
             wrote = _run_quiet(
                 f"ip link set dev {self.bridge} address {self._mac_taken}")
@@ -1448,6 +1476,7 @@ class NACBypass:
             # value for all of them: an operator who had already raised
             # it on the bridge and not on its VLAN child is not asking a
             # teardown to level the two.
+            left = {}
             for device, was in self._keep_addr_was.items():
                 if was is not None and not _keep_addr_write(device, was):
                     logger.warning(
@@ -1459,7 +1488,18 @@ class NACBypass:
                     self._teardown_left.append(
                         "%s is still this rung's setting and not the %r it "
                         "had" % (_keep_addr_path(device), was))
-            self._keep_addr_was = None
+                    left[device] = was
+            # **Only the devices that failed are kept**, which is the
+            # rule the route loop below already follows. This was
+            # `= None` unconditionally, so the first stop was honest --
+            # `failed`, with every device named -- and then threw away
+            # the record of *what to put back*; a second stop answered
+            # `torn-down`, `phase: idle` and "has been torn down" over a
+            # bridge and every VLAN child still carrying this rung's
+            # IPv6 setting, with nothing left that could restore it.
+            # Measured across two stops, and the mutation that deletes
+            # this line survived 476 tests.
+            self._keep_addr_was = left or None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
         #

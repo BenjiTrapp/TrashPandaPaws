@@ -1888,6 +1888,119 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         self.assertIn("is still this rung's setting",
                       "; ".join(nac._teardown_left))
 
+    def test_a_second_stop_after_a_failure_is_not_a_clean_one(self):
+        # The ledger the first stop keeps is what the *second* one needs,
+        # and three records were thrown away regardless of whether the
+        # step worked. Measured across two stops: the first was honest
+        # (`failed`, every device named) and the second answered
+        # `torn-down`, `phase: idle` and "has been torn down" over a
+        # bridge still carrying this rung's settings, with nothing left
+        # that could restore them.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._keep_addr_was = {"br0": "1", "br0.100": "0"}
+
+        def never(device, value):
+            return False
+
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write", never), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            with self.assertLogs("raccoon.nac", level="WARNING"):
+                first = main_mod._stop_the_sequence(nac)
+            self.assertEqual(first, "failed")
+            self.assertEqual(nac._keep_addr_was, {"br0": "1", "br0.100": "0"},
+                             "the record of what to put back was thrown "
+                             "away by the stop that could not put it back")
+
+            # The second stop, which only happens because the first
+            # left `_installed` true.
+            with self.assertLogs("raccoon.nac", level="WARNING"):
+                second = main_mod._stop_the_sequence(nac)
+
+        self.assertEqual(second, "failed",
+                         "the second stop called the device clean while "
+                         "every setting was still this rung's")
+        self.assertEqual(nac._phase, "failed")
+
+    def test_the_second_stops_bounce_keeps_the_routes_it_deletes(self):
+        # `ip link set <bridge> down` removes every route whose device
+        # is the bridge -- measured, and `up` brings back only the
+        # connected one. So a second `stop()` bounced the link with
+        # `_route_displaced` already emptied by the first one's
+        # successful replay, deleted the host's own default again,
+        # replayed nothing, and answered `torn-down`. This is the third
+        # destructive command in the file and was the only one without
+        # the read-then-merge its two siblings have.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        kernel = [("", "default via 10.0.0.1 dev br0")]
+        replayed = []
+
+        def displaced(_bridge):
+            return list(kernel)
+
+        def run(command, check=False, timeout=None):
+            if command.startswith("ip route replace"):
+                replayed.append(command)
+            return _completed()
+
+        def quiet(command, timeout=None):
+            if command == "ip link set br0 down":
+                del kernel[:]           # what the bounce does
+            return not command.startswith("ip link set dev")
+
+        nac = self.refusing()
+        with patch.object(nac_mod, "_run_quiet", quiet), \
+                patch.object(nac_mod, "_run", run), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes", displaced), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "aa:bb:cc:dd:ee:ff"):
+            with self.assertLogs("raccoon.nac", level="ERROR"):
+                main_mod._stop_the_sequence(nac)
+
+        self.assertIn("ip route replace default via 10.0.0.1 dev br0",
+                      replayed,
+                      "the bounce deleted the host's own default route and "
+                      "nothing put it back: %r" % (replayed,))
+
+    def test_a_second_start_keeps_a_leg_the_last_stop_could_not_replay(self):
+        # The one record of an operator's -- or the host's -- lost
+        # default route, dropped by the next attempt, so the next
+        # teardown would not even name it.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._route_displaced = [("", "default via 10.0.0.1 dev br0")]
+        with patch.object(
+                    nac_mod, "_displaced_routes",
+                    lambda _b: [("", "default via 10.9.0.1 dev br0")]
+                ), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "aa:bb:cc:dd:ee:ff"):
+            # The bridge takes the host's address, so the rewrite
+            # succeeds and does **not** fall through to `stop()` -- what
+            # is under test is the merge at the top, not a teardown.
+            nac.apply_rewrite_rules()
+
+        self.assertIn(("", "default via 10.0.0.1 dev br0"),
+                      nac._route_displaced,
+                      "a leg the last stop could not replay was dropped by "
+                      "the next attempt: %r" % (nac._route_displaced,))
+
     def test_a_teardown_that_works_still_says_so(self):
         # The other side, so the readings above cannot be what makes
         # every teardown in this file report a failure.

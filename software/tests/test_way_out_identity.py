@@ -303,6 +303,32 @@ class TestTheLatchIsNotDemotedByALaterWrite(IdentityCase):
         self.assertIn("shut down", self.request()["detail"],
                       "the newer detail was not kept")
 
+    def test_a_victim_mac_without_a_take_is_not_a_taken_identity(self):
+        # `identity_taken()` gates on `started is True`, and nothing
+        # drove that gate: the mutation that drops it survived 259
+        # tests. The guard is unreachable through today's callers --
+        # only the `started=True` one passes `victim_mac` -- and
+        # `taken()`'s own comment warns that "a sixth caller costs the
+        # one durable record", so the gate is the thing that would
+        # catch it.
+        from software.scout.trigger import IdentityTrigger
+        from software.scout import handoff
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        record = self.request()
+        record["taken"] = 1.0
+        record["victim_mac"] = "aa:bb:cc:dd:ee:ff"
+        record["started"] = False
+        handoff.write_private_json(
+            handoff.identity_path(self.state), record)
+
+        self.assertFalse(trigger.was_started())
+        self.assertIsNone(
+            trigger.identity_taken(),
+            "a MAC written beside `started: false` was read as a taken "
+            "identity, so a restore would arm against a host nothing took")
+
     def test_a_first_write_that_took_nothing_still_says_so(self):
         # The other side: `started` false stays false until something
         # actually takes the identity, or the one-shot would arm the

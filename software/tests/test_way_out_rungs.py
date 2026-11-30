@@ -829,6 +829,9 @@ class RadioCase(RungCase):
         # the route is gone again. A test that seeds the list has, by
         # construction, used the table.
         self.kernel_table_used = False
+        # Every `(argv, timeout)` the fake was asked to run, for the one
+        # test that adds the deadlines up against the unit's budget.
+        self.radio_timeouts = []
         # What this host calls its routing tables, when it calls them
         # anything: iproute2 prints `lookup guest` for table 100 if
         # `rt_tables.d` names it, measured -- and a reader that matched
@@ -1059,6 +1062,11 @@ class RadioCase(RungCase):
         def run(argv, timeout=30):
             host_sysfs()
             ran.append(list(argv))
+            # **And the deadline each command carries**, because the
+            # teardown's worst case is the sum of them and the unit
+            # file's `TimeoutStopSec` has to bound it. Recorded rather
+            # than asserted here: one test adds them up.
+            self.radio_timeouts.append((list(argv), timeout))
             # **The refusal first, and before the two reads as well.**
             # It used to sit under them, so a test could not model a
             # kernel that would not answer `ip -o addr show` -- which is
@@ -3435,6 +3443,54 @@ class TestTheRadioVerb(RadioCase):
                       "the teardown dropped a route one command could put "
                       "back: %r" % (joined,))
         self.assertIsNone(beacon._radio_ledger())
+
+    def test_the_rollbacks_worst_case_fits_the_units_stop_budget(self):
+        # The teardown's cost grows with the addresses on the radio --
+        # two commands per candidate -- and at `_RADIO_TIMEOUT` the
+        # worst case passed `raccoon-implant.service`'s
+        # `TimeoutStopSec` at four addresses, where systemd SIGKILLs
+        # mid-rollback and the `event: rollback` trail line is never
+        # written. The two per-address commands are `ip rule del` and
+        # `ip addr del`, which the kernel answers from its own tables,
+        # so they carry a shorter deadline. Held against the unit file
+        # so the two cannot drift.
+        import re
+
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        for addresses in (1, 4, 8):
+            with self.subTest(addresses=addresses):
+                self.kernel_addresses.clear()
+                self.kernel_rules[:] = []
+                for index in range(addresses):
+                    self.kernel_addresses["192.168.9.%d" % (40 + index)] = 24
+                    self.kernel_rules.append(
+                        ("192.168.9.%d" % (40 + index), "100", "29999"))
+                ran = self.radio(beacon)
+                del self.radio_timeouts[:]
+                beacon._radio_rollback_report(
+                    "wlan0", "192.168.9.42", "measuring the worst case")
+
+                worst = float(sum(timeout for _argv, timeout
+                                  in self.radio_timeouts))
+                del ran[:]
+                budget = int(re.search(
+                    r"^TimeoutStopSec=(\d+)",
+                    (REPO_ROOT / "services"
+                     / "raccoon-implant.service").read_text(),
+                    re.MULTILINE).group(1))
+                # The other two components of the same teardown, from
+                # the unit's own comment: `nac_bypass.stop()` at ~100 s
+                # and the bridge at ~1 s.
+                self.assertLess(
+                    worst + 101, budget,
+                    "the rollback's worst case with %d address(es) is %.0f s "
+                    "and the unit allows %d s for three components, so "
+                    "systemd kills it mid-teardown"
+                    % (addresses, worst, budget))
 
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then

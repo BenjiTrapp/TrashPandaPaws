@@ -36,13 +36,17 @@ RestartSec=10
 # than reasoned, after a review found all three of the previous
 # comment's numbers wrong:
 #
-#   the radio rung's rollback   ~300 s   measured: `Beacon.stop()` runs
-#       it on the stopping thread, *after* `join(timeout=5)`, and it
-#       issued 10 commands through `_radio_run`, every one bounded at
-#       `_RADIO_TIMEOUT = 30`. The count is not fixed -- the
-#       address-removal loop runs two commands per candidate -- so this
-#       is 30 s times however many addresses the radio carries, plus
-#       eight.
+#   the radio rung's rollback   ~320 s   measured: `Beacon.stop()` runs
+#       it on the stopping thread, *after* `join(timeout=5)`. Nine
+#       commands at `_RADIO_TIMEOUT = 30` whatever the device looks
+#       like, plus **two per address** the radio still carries -- and
+#       those two are `ip rule del` and `ip addr del`, which the kernel
+#       answers from its own tables and which now carry
+#       `_RADIO_KERNEL_TIMEOUT = 5` rather than 30. So the worst case
+#       is 10N + 270 and not 60N + 270, which is what passed 600 s at
+#       four addresses. A review measured both numbers; the previous
+#       comment said "10 commands" and "plus eight", and both were off
+#       by one.
 #   nac_bypass.stop()           ~100 s   measured: one command waits on
 #       the network, the DHCP release, now bounded at
 #       `_NAC_DHCP_TIMEOUT = 90` (not the 60 the previous comment
@@ -50,8 +54,12 @@ RestartSec=10
 #       `ip`, `ebtables`, `arptables`, `iptables`, `sysctl` -- answer in
 #       milliseconds or fail fast.
 #   bridge teardown              ~1 s    measured at 0.05 s; the ~30 s
-#       the previous comment claimed is not bounded by anything in it,
+#       an earlier comment claimed is not bounded by anything in it,
 #       because nothing in it waits.
+#
+# 270 + 10N + 100 + 1, which is inside 600 for any N up to 22 -- more
+# addresses than a radio interface can carry from this rung, whose own
+# install writes one.
 #
 # The 5 s `join` is not a bound on the rollback: the beacon's *loop*
 # thread is abandoned there (it is a daemon and dies with the

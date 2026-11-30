@@ -20,6 +20,14 @@ the ones this project learned the hard way:
     more than once is refused rather than applied to the first match.
     Both of these made this tool report the *opposite* of the truth; the
     two sections below are what they cost.
+  * **`SURVIVED` is "no test in this selection changed verdict", and
+    not "no test covers this line".** An *equivalent* mutant -- one
+    that changes the text and not the behaviour, `>` for `>=` on a
+    boundary no test sits on -- is executed on every run and still
+    survives. Measured. The distinction matters because a reviewer who
+    reads the stronger claim writes a second test for a line that
+    already has one, or reads a survivor as proof that behaviour is
+    untested when it is the mutation that is inert.
   * **A verdict comes from a test's verdict, not from an exit status.**
     `unittest` exits non-zero for a module that would not import and for
     a selection that matched nothing, and either of those read as
@@ -28,6 +36,12 @@ the ones this project learned the hard way:
 
     python3 tools/mutation_check.py software/c2/listeners/smb.py \\
         software.tests.test_listeners.TestTheSmbListener mutations.json
+
+**The exit status answers "did the instrument reach a verdict for every
+entry", and nothing else.** `2 caught, 2 survived` is 0; one missing
+pattern or one `NO VERDICT` is 1. So `mutation_check.py ... && echo ok`
+prints `ok` over a file where every mutation survived -- the status is a
+check on the *spec*, not on the code. Read the lines.
 
 ## Why the child runs with `-B` and an empty `__pycache__`
 
@@ -220,7 +234,17 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # Whether a bare `import` of this target works at all, asked
         # once on the unmutated file so the probe below cannot misread
         # a target that was never importable that way.
-        loads = _importable(target, timeout)
+        # A file that is not Python has no module name to probe, and
+        # the two checks the probe exists for -- a syntax break and an
+        # import-time raise -- cannot happen to it either. Refusing the
+        # run for that made every non-`.py` target unmeasurable, which
+        # took away the one way to tell whether a *documentation* claim
+        # is pinned by behaviour or only by a text scrape: this branch
+        # mutates `docs/WAY_OUT.md`, the unit files and the installers
+        # against `test_docs` for exactly that, and "prose satisfying a
+        # text-scraping test" is a live species here.
+        loads = True if target.suffix != ".py" else _importable(target,
+                                                                timeout)
         if loads is not True:
             # **Refused, not noted.** The first form of this printed
             # ", import not probed" and carried on -- and with `loads`
@@ -246,13 +270,16 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # binds a socket, starts a thread -- answers True then False,
         # and every mutation after it reads `NO VERDICT`, which is what
         # this function's own docstring said could never happen.
-        if _importable(target, timeout) is not True:
+        if target.suffix == ".py" and _importable(target,
+                                                  timeout) is not True:
             print("  THE IMPORT PROBE IS NOT REPEATABLE -- importing this "
                   "file twice does not answer the same way, so the probe "
                   "cannot tell a broken mutation from a side effect",
                   flush=True)
             return 1
-        print("  baseline green (%s)" % why, flush=True)
+        print("  baseline green (%s%s)"
+              % (why, "" if target.suffix == ".py"
+                 else ", not a Python file: import not probed"), flush=True)
 
         caught = survived = missing = unusable = 0
         for name, find, replace in mutations:
@@ -272,7 +299,8 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                 continue
             write(mutated)
             try:
-                if _importable(target, timeout) is not True:
+                if (target.suffix == ".py"
+                        and _importable(target, timeout) is not True):
                     print("  %-44s NO VERDICT (the mutated module will not "
                           "import, so no assertion ran)" % name, flush=True)
                     unusable += 1

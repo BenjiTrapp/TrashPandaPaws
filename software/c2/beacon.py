@@ -11232,6 +11232,17 @@ class Beacon:
     # runs on the beacon thread, and a `dhclient` that never returned would
     # cost the implant its loop.
     _RADIO_TIMEOUT = 30
+    # **The commands that do not wait on a network**, which is every
+    # `ip rule` and `ip addr` this rung runs: the kernel answers them
+    # from its own tables, so 30 s is a deadline for a hang and not for
+    # a slow answer -- and they are the two the rollback runs *per
+    # address*, which is what made the teardown's worst case grow
+    # without a bound. Measured: the fixed part of the rollback is nine
+    # commands and each address adds two, so at `_RADIO_TIMEOUT` the
+    # worst case was 60N + 270 and passed this unit's 600 s stop budget
+    # at four addresses. At 5 s it is 10N + 270, which stays inside it
+    # for any N a device can reach.
+    _RADIO_KERNEL_TIMEOUT = 5
 
     def _radio_run(self, argv: List[str], timeout: int = 30):
         """One command, as `(returncode, output)`. Never raises.
@@ -11884,7 +11895,7 @@ class Beacon:
             if not candidate:
                 continue
             self._radio_run(self._radio_rule("del", candidate),
-                            timeout=self._RADIO_TIMEOUT)
+                            timeout=self._RADIO_KERNEL_TIMEOUT)
             # **And the address only at a prefix the kernel gave.**
             # `bits` is None for an address that has a rule and is not
             # on the interface -- the kernel answered the rule read and
@@ -11910,7 +11921,8 @@ class Beacon:
             promote = self._radio_promote(iface, "1")
             self._radio_run(["ip", "addr", "del",
                              "%s/%d" % (candidate, bits),
-                             "dev", iface], timeout=self._RADIO_TIMEOUT)
+                             "dev", iface],
+                            timeout=self._RADIO_KERNEL_TIMEOUT)
             if promote is not None:
                 self._radio_promote(iface, promote)
         self._radio_run(["iw", "dev", iface, "disconnect"],
