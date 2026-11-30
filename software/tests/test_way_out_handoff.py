@@ -1734,6 +1734,98 @@ class TestTheWayOutBlock(WayOutCase):
         self.assertGreater(24 * quiet[1] - 33 * quiet[2],
                            taken["ev_threshold"])
 
+    def test_a_configuration_that_collapses_the_ladder_is_refused(self):
+        # The hour-0 check asks whether a loud rung *starts* available,
+        # and the curve is what carries a rung from refused to allowed:
+        # `points_per_hour` has a floor, for the mistake that closes the
+        # gate for ever, and no ceiling at all. So a number an operator
+        # writing "a channel back after a day is worth a great deal"
+        # reaches easily put **rung 4 in the first hour dark**, six
+        # hours before this feature's own page says it can be reached,
+        # with no warning at read time. Measured by walking the gate
+        # over the cycle count:
+        #
+        #   points_per_hour: 5 (shipped)  credential 1 h, radio 5 h, identity 7 h
+        #   points_per_hour: 13           credential 1 h, radio 2 h, identity 3 h
+        #   points_per_hour: 20           credential 1 h, radio 2 h, identity 2 h
+        #   points_per_hour: 33           credential 1 h, radio 1 h, identity 1 h
+        #
+        # The reader refused every mistake that costs availability and
+        # accepted the one that spends the port, which is the wrong way
+        # round for the rung this page calls irreversible.
+        for value in (20, 33, 100, 100000):
+            with self.subTest(points_per_hour=value):
+                self.logged.records = []
+                message = self.refused(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state",
+                     "points_per_hour": value})
+                self.assertIn("collapse the ladder", message)
+                self.assertIn("points_per_hour", message,
+                              "the refusal does not name the setting that "
+                              "caused it: %r" % message)
+
+        # And the ones that keep a ladder are accepted, with the
+        # crossings strictly increasing -- which is what the page's own
+        # table says and what this check is for.
+        for value in (1, 5, 13):
+            with self.subTest(points_per_hour=value):
+                policy = beacon_mod.read_way_out_policy(
+                    {"enabled": True, "state_dir": "/opt/raccoon/state",
+                     "points_per_hour": value})
+                self.assertTrue(policy["enabled"],
+                                "a ladder this reader should keep was "
+                                "refused")
+                hours = [
+                    beacon_mod._way_out_hours_for(
+                        policy, *beacon_mod._WAY_OUT_ROWS[
+                            beacon_mod._WAY_OUT_ROW_OF[rung]][1:])
+                    for rung in sorted(beacon_mod._WAY_OUT_ROW_OF)]
+                self.assertEqual(hours, sorted(set(hours)),
+                                 "the crossings are not strictly "
+                                 "increasing: %r" % (hours,))
+
+    def test_the_crossing_hour_is_the_first_hour_that_crosses(self):
+        # The gate's comparison is strict (`>`), so a rung whose points
+        # exactly equal what it needs has **not** crossed -- and a
+        # crossing computed with `ceil` instead of `floor + 1` is one
+        # hour early on every boundary where the two land together.
+        # Pinned as the property rather than through a configuration
+        # whose verdict happens to flip, because the arithmetic is what
+        # the refusal above rests on.
+        for extra in ({}, {"points_per_hour": 13},
+                      {"risk_coefficient": 50},
+                      {"risk_coefficient": 32, "points_per_hour": 4},
+                      {"ev_threshold": -5}, {"points_max": 60}):
+            policy = beacon_mod.read_way_out_policy(
+                dict({"enabled": True, "state_dir": "/opt/raccoon/state"},
+                     **extra))
+            if not policy["enabled"]:
+                continue            # refused for another reason; not this
+            base = beacon_mod._WAY_OUT_ROWS[beacon_mod._WAY_OUT_ROW_OF[
+                min(beacon_mod._WAY_OUT_ROW_OF)]][0]
+            for rung in sorted(beacon_mod._WAY_OUT_ROW_OF):
+                row = beacon_mod._WAY_OUT_ROW_OF[rung]
+                _points, success, detect = beacon_mod._WAY_OUT_ROWS[row]
+                hours = beacon_mod._way_out_hours_for(policy, success, detect)
+                if hours == float("inf"):
+                    continue
+                need = (policy["risk_coefficient"] * detect
+                        + policy["ev_threshold"])
+
+                def crosses(at):
+                    points = min(policy["points_max"],
+                                 base + policy["points_per_hour"] * at)
+                    return points * success > need
+
+                with self.subTest(row=row, hours=hours, **extra):
+                    self.assertTrue(crosses(hours),
+                                    "the hour this answers does not cross")
+                    if hours:
+                        self.assertFalse(
+                            crosses(hours - 1),
+                            "the hour before it crosses too, so this is "
+                            "not the first")
+
     def test_a_ladder_whose_loud_rungs_stay_shut_is_an_operators_choice(self):
         # The other side of the same rule, and the reason it checks the
         # *quietest* rung and not all three: a configuration under which

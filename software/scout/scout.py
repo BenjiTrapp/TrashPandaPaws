@@ -722,7 +722,15 @@ class Scout(object):
             return None
         ports = {self._iface_mac(self.upstream),
                  self._iface_mac(self.downstream)}
-        if None in ports or not ports:
+        # **Both readable**, asked as that one question. This read
+        # `None in ports or not ports`, and `ports` is a set literal of
+        # two elements: it is never empty, so the second arm could not
+        # be reached by anything. `all()` states the property the
+        # branch is about rather than naming the one falsy answer
+        # `_iface_mac` happens to give today -- it coerces a blank
+        # `address` file to `None`, and this guard does not have to
+        # know that to be right.
+        if not all(ports):
             # Both ports have to be readable for "neither port's" to
             # mean anything. Unreadable answers "not taken", which keeps
             # the bridge's own address as this implant's -- the reading
@@ -885,15 +893,82 @@ class Scout(object):
         except Exception as exc:
             logger.warning("scout: the capture on %s stopped: %s",
                            self.bridge, exc)
-            if wanted != BPF_FILTER:
+            if wanted != BPF_FILTER and not self._filter_compiles(wanted):
+                # **Only when the filter is the thing that failed**,
+                # which this inferred from "`sniff` raised" -- a
+                # statement about this process read as a statement about
+                # libpcap. Measured: the keyword compiles on every
+                # interface this will ever run on, and the thing that
+                # actually raised in testing was `Interface 'br0' not
+                # found`, which is reachable on an ordinary boot. The
+                # scout unit is `After=raccoon-implant.service`, which
+                # is ordering and not readiness, and `main.py` builds
+                # the bridge with nine `ip` commands after its own exec
+                # -- so a reboot *during* an outage has the scout
+                # capturing before `br0` exists, and this dropped the
+                # one direction the page promises in bold, silently and
+                # for the life of the process. A `systemctl restart
+                # raccoon-implant` does it too, because `bridge_tap`
+                # deletes the bridge on the way down.
+                #
+                # The consequence is the leak this method's own
+                # docstring describes: after rung 4 the bridge wears the
+                # host's MAC, so `own_mac` cannot tell this implant's
+                # frames from the host's, and the implant's own proxy
+                # password and the team server's name become the host's
+                # evidence.
                 logger.warning(
-                    "scout: the next capture drops 'inbound' from the "
-                    "filter. If this libpcap refused it, every slice until "
-                    "now collected nothing -- and without it a frame this "
+                    "scout: this libpcap refused 'inbound', so the next "
+                    "capture drops it from the filter -- every slice until "
+                    "now collected nothing, and without it a frame this "
                     "implant sent on %s is kept, which only "
                     "Evidence.own_mac then drops, and it cannot once rung 4 "
                     "is active", self.bridge)
                 self._capture_filter = BPF_FILTER
+
+    def _filter_compiles(self, wanted: str) -> bool:
+        """Whether libpcap takes this filter. True when it cannot be asked.
+
+        The question the drop-back used to answer by inference.
+
+        **Asked twice, with everything but the filter held constant.**
+        One compile cannot tell "libpcap refuses this keyword" from
+        "there is no such interface" -- and the second is the state that
+        made the inference wrong in the first place, so a single answer
+        would have replaced one wrong inference with another. A filter
+        libpcap certainly knows is compiled against the same interface:
+        if that fails too, the interface is the problem and `inbound`
+        stays.
+        
+        Not `linktype=` instead, though it looks tidier: measured, this
+        libpcap's support for `inbound` on `DLT_EN10MB` differs between
+        the platform this runs on and the platform it is developed on,
+        so that form would answer a question about the wrong host and
+        make this method's verdict depend on where it executes.
+
+        `True` for "could not be asked" -- a scapy without the helper --
+        because the filter is not what failed then either, and keeping
+        `inbound` is the side that does not leak.
+        """
+        try:
+            from scapy.arch.common import compile_filter
+        except ImportError:
+            return True
+        try:
+            compile_filter(wanted, iface=self.bridge)
+            return True
+        except Exception as exc:
+            try:
+                compile_filter("ip", iface=self.bridge)
+            except Exception:
+                logger.warning(
+                    "scout: libpcap could not be asked about the filter on "
+                    "%s (%s), so 'inbound' is kept", self.bridge, exc)
+                return True
+            logger.warning(
+                "scout: this libpcap will not compile %r on %s (%s)",
+                wanted, self.bridge, exc)
+            return False
 
     def run(self, interval: float) -> None:
         """Collect and publish for as long as the beacon is stuck.

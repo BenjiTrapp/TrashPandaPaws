@@ -181,6 +181,28 @@ class TestWhatCountsAsAnAnswer(ValidationCase):
         got = self.validated({"verb": "gsocket", "why": "x" * 5000})
         self.assertLessEqual(len(got["why"]), 500)
 
+    def test_an_argument_is_kept_short_too(self):
+        # `why` was cut to 500 and this field was bounded by nothing --
+        # and it is the one that *crosses two process boundaries into a
+        # command*: the handoff document, the beacon's reader, `egress
+        # <verb> <argument>`, and the append-only trail, which is the
+        # one artefact this design means to outlive an outage. Every
+        # verb that selects with an argument selects with something
+        # short: an SSID is at most 32 bytes, a credential is an index,
+        # a proxy is `host:port`.
+        got = self.validated({"verb": "proxy", "argument": "A" * 50000})
+        self.assertLessEqual(len(got["argument"]),
+                             model_mod._ARGUMENT_MAX,
+                             "an answer from a model this implant does not "
+                             "control went through unbounded")
+
+        # And collapsed, like `why`: newlines in a field that is logged
+        # and written to a line-oriented trail let one answer look like
+        # several entries.
+        got = self.validated(
+            {"verb": "proxy", "argument": "one\n\ttwo   three\r\nfour"})
+        self.assertEqual(got["argument"], "one two three four")
+
     def test_the_allowed_set_is_the_beacons_own(self):
         # One vocabulary and not two: the scout may import the beacon, and
         # the beacon may not import the scout -- so this is the direction

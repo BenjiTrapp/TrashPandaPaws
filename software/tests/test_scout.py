@@ -218,6 +218,63 @@ class TestWhatItPublishes(ScoutCase):
         self.assertEqual(asked["tap"], published["tap"])
 
 
+class TestAKilledPublishLeavesNothingBehind(ScoutCase):
+    def test_a_half_written_file_goes_with_the_one_it_was_becoming(self):
+        # `write_private_json` writes to `.<name>.XXXXXX` beside the
+        # target and renames, and it unlinks its own scratch on any
+        # exception -- but **not** on a `SIGKILL` or a power cut between
+        # the two, which is the ordinary way a drop box stops. So a
+        # killed publish left a file holding the whole borrow file,
+        # third party's proxy password and all, under a name nothing
+        # here removed and a name the operator page's recovery list does
+        # not give. A device built to look like an IP phone, with a
+        # dotted file in its state directory for the next investigator.
+        secret = {"credentials": [{"kind": "proxy-basic", "user": "alice",
+                                   "secret": "s3cret"}]}
+        handoff.write_borrow(self.root, secret)
+        target = handoff.borrow_path(self.root)
+        name = os.path.basename(target)
+
+        # What a kill between `mkstemp` and `os.replace` leaves: the
+        # writer's own prefix, its own mode, its own contents.
+        for suffix in ("ab12cd", "zz9"):
+            scratch = os.path.join(self.root, ".%s.%s" % (name, suffix))
+            with open(scratch, "w") as handle:
+                json.dump(secret, handle)
+            os.chmod(scratch, 0o600)
+
+        # And a file of somebody else's that merely sits in the same
+        # directory, which this must not touch.
+        theirs = os.path.join(self.root, "operator-notes.txt")
+        with open(theirs, "w") as handle:
+            handle.write("not ours\n")
+
+        handoff.remove(target)
+
+        left = sorted(entry for entry in os.listdir(self.root)
+                      if entry.startswith("." + name))
+        self.assertEqual(left, [],
+                         "a half-written copy of the file that carries a "
+                         "third party's password was left on the disk: %r"
+                         % (left,))
+        self.assertFalse(os.path.exists(target))
+        self.assertTrue(os.path.exists(theirs),
+                        "the sweep took a file that is not this writer's")
+
+    def test_a_state_directory_that_cannot_be_listed_raises_nothing(self):
+        # `handoff.remove`'s contract is that it raises nothing, and it
+        # is reached from all three places a window can end -- including
+        # one inside the publishing loop, which has no guard of its own
+        # for this.
+        missing = os.path.join(self.root, "gone", "way_out_borrow.json")
+        handoff.remove(missing)     # no directory at all
+
+        handoff.write_borrow(self.root, {"credentials": []})
+        os.chmod(self.root, 0o500)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        handoff.remove(handoff.borrow_path(self.root))
+
+
 class TestTheCredentialsStayOutOfTheDocument(ScoutCase):
     AUTH = ("Proxy-Authorization: Basic Y29ycFxhbGljZTpzM2NyZXQ=")
 
@@ -846,9 +903,16 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
 
         module = type(sys)("scapy.all")
         module.sniff = sniff
-        with mock.patch.dict(sys.modules, {"scapy.all": module}):
-            scout.capture_slice(seconds=0)
-            scout.capture_slice(seconds=0)
+        # **And libpcap agrees that the filter is what it refused.** The
+        # drop-back used to fire on any exception at all, which is a
+        # statement about libpcap inferred from a statement about this
+        # process -- so the condition is asked rather than assumed, and
+        # this test has to stand it up. `_filter_compiles` has its own
+        # tests; here it is the premise.
+        with mock.patch.object(scout, "_filter_compiles", lambda _f: False):
+            with mock.patch.dict(sys.modules, {"scapy.all": module}):
+                scout.capture_slice(seconds=0)
+                scout.capture_slice(seconds=0)
 
         self.assertEqual(asked, ["inbound and (%s)" % evidence_mod.BPF_FILTER,
                                  evidence_mod.BPF_FILTER],
@@ -868,7 +932,7 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
         scout = self.scout()
 
         def sniff(**_kwargs):
-            raise Exception("the interface went away")
+            raise Exception("Cannot set filter: Failed to compile")
 
         module = type(sys)("scapy.all")
         module.sniff = sniff
@@ -882,12 +946,120 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
         handler = Collect()
         scout_mod.logger.addHandler(handler)
         self.addCleanup(scout_mod.logger.removeHandler, handler)
-        with mock.patch.dict(sys.modules, {"scapy.all": module}):
-            for _ in range(3):
-                scout.capture_slice(seconds=0)
+        with mock.patch.object(scout, "_filter_compiles", lambda _f: False):
+            with mock.patch.dict(sys.modules, {"scapy.all": module}):
+                for _ in range(3):
+                    scout.capture_slice(seconds=0)
 
-        dropped = [line for line in collected if "drops 'inbound'" in line]
+        dropped = [line for line in collected if "drops it from" in line]
         self.assertEqual(len(dropped), 1, collected)
+
+    def test_a_capture_that_fails_for_any_other_reason_keeps_inbound(self):
+        # The drop-back read "sniff raised" as "libpcap refused the
+        # keyword" -- a statement about the world taken from a statement
+        # about this process. The keyword compiles on every interface
+        # this will ever run on; what actually raises is `Interface
+        # 'br0' not found`, and that is reachable on an ordinary boot:
+        # `raccoon-scout.service` is `After=raccoon-implant.service`,
+        # which is ordering and not readiness, and `main.py` builds the
+        # bridge after its own exec -- so a reboot **during an outage**
+        # has the scout capturing before `br0` exists. A `systemctl
+        # restart raccoon-implant` does it too, because `bridge_tap`
+        # deletes the bridge on the way down.
+        #
+        # The cost was the leak this method's own docstring describes:
+        # after rung 4 the bridge wears the host's MAC, so `own_mac`
+        # cannot tell this implant's frames from the host's, and the
+        # implant's own proxy password and the team server's name become
+        # the host's evidence -- silently, for the life of the process,
+        # with the page promising the opposite in bold.
+        import logging
+        import sys
+
+        from software.scout import evidence as evidence_mod
+        from software.scout import scout as scout_mod
+
+        collected = []
+
+        class Collect(logging.Handler):
+            def emit(self, record):
+                collected.append(record.getMessage())
+
+        for stops_it in ("Interface 'br0' not found !",
+                         "the interface went away",
+                         "[Errno 1] Operation not permitted"):
+            with self.subTest(stops_it=stops_it):
+                scout = self.scout()
+                asked = []
+
+                def sniff(**kwargs):
+                    asked.append(kwargs["filter"])
+                    raise Exception(stops_it)
+
+                module = type(sys)("scapy.all")
+                module.sniff = sniff
+                del collected[:]
+                handler = Collect()
+                scout_mod.logger.addHandler(handler)
+                self.addCleanup(scout_mod.logger.removeHandler, handler)
+                with mock.patch.dict(sys.modules, {"scapy.all": module}):
+                    for _ in range(3):
+                        scout.capture_slice(seconds=0)
+
+                self.assertEqual(
+                    asked,
+                    ["inbound and (%s)" % evidence_mod.BPF_FILTER] * 3,
+                    "a capture that stopped for a reason that is not the "
+                    "filter cost this implant the one direction the page "
+                    "promises: %r" % (asked,))
+                self.assertEqual(
+                    [line for line in collected if "drops it from" in line],
+                    [], collected)
+
+    def test_the_filter_check_asks_libpcap_and_not_the_interface(self):
+        # One compile cannot tell "this libpcap refuses the keyword"
+        # from "there is no such interface", and the second is the state
+        # that made the inference wrong in the first place -- so a
+        # single answer would have replaced one wrong inference with
+        # another. A filter libpcap certainly knows is compiled against
+        # the same interface: if that fails too, the interface is the
+        # problem and `inbound` stays.
+        import sys
+
+        scout = self.scout()
+        tried = []
+
+        def refuse_everything(expression, **_kwargs):
+            tried.append(expression)
+            raise Exception("Interface 'br0' not found !")
+
+        def refuse_the_keyword(expression, **_kwargs):
+            tried.append(expression)
+            if expression.startswith("inbound"):
+                raise Exception("inbound/outbound not supported")
+
+        module = type(sys)("scapy.arch.common")
+        for answer, expected, label in (
+                (refuse_everything, True, "the interface is the problem"),
+                (refuse_the_keyword, False, "the filter is the problem")):
+            with self.subTest(label=label):
+                del tried[:]
+                module.compile_filter = answer
+                with mock.patch.dict(sys.modules,
+                                     {"scapy.arch.common": module}):
+                    self.assertIs(
+                        scout._filter_compiles("inbound and ip"), expected,
+                        "%s, and this answered otherwise" % label)
+                self.assertEqual(tried[0], "inbound and ip")
+                self.assertEqual(len(tried), 2,
+                                 "the question was asked once, which cannot "
+                                 "tell the two apart: %r" % (tried,))
+
+        # And a scapy with no helper at all keeps `inbound`, because the
+        # filter is not what failed then either.
+        bare = type(sys)("scapy.arch.common")
+        with mock.patch.dict(sys.modules, {"scapy.arch.common": bare}):
+            self.assertTrue(scout._filter_compiles("inbound and ip"))
 
     def test_a_ports_own_permanent_entry_is_not_a_device_on_it(self):
         # Measured against a real bridge: `bridge fdb show br br0 dev

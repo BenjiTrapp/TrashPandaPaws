@@ -267,11 +267,34 @@ def remove(path: str) -> None:
     MAC, IP, proxies and resolvers; nothing else would ever have removed
     either. The beacon removes its own window with
     `Beacon._way_out_clear_state`.
+
+    **And any half-written copy of the same file.**
+    `write_private_json` writes to `.<name>.XXXXXX` beside the target
+    and renames, and it unlinks its own scratch on any exception -- but
+    not on a `SIGKILL` or a power cut between the two, which is the
+    ordinary way a drop box stops. So a killed publish left a file
+    holding the whole document, or the whole borrow file with a third
+    party's proxy password in it, under a name nothing here removed and
+    under a name the operator page's recovery list does not give. This
+    is the one reader that knows the prefix, because it is the writer's
+    own.
     """
     try:
         os.unlink(path)
     except OSError:
         pass
+    directory, name = os.path.split(path)
+    scratch = "." + name + "."
+    try:
+        leftovers = os.listdir(directory or ".")
+    except OSError:
+        return
+    for found in leftovers:
+        if found.startswith(scratch):
+            try:
+                os.unlink(os.path.join(directory, found))
+            except OSError:
+                pass
 
 
 def _ensure_dir(directory: str) -> None:

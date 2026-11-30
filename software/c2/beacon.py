@@ -2836,7 +2836,104 @@ def _way_out_keeps_a_ladder(policy: dict) -> None:
                    points * success - coefficient * detect, threshold,
                    _way_out_least_coefficient(threshold, reach),
                    ", and this model's estimate" if reach else ""))
+    # Reachability first, because "nothing crosses" and "they all cross
+    # together" are both true of a policy that opens nothing, and the
+    # sibling rule names the setting an operator has to change.
     _way_out_keeps_it_reachable(policy)
+    _way_out_keeps_the_rungs_apart(policy, reach)
+
+
+def _way_out_keeps_the_rungs_apart(policy: dict, reach: float) -> None:
+    """Refuse a configuration that collapses the ladder into one hour.
+
+    **The check above asks about hour 0 only**, and the curve is what
+    carries a rung from refused to allowed: `points_per_hour` has a
+    floor, for the mistake that closes the gate for ever, and no
+    ceiling at all. So `points_per_hour: 33` -- a number an operator
+    writing "a channel back after a day is worth a great deal" reaches
+    easily, with the rows' own points at 20 -- was accepted and put
+    **rung 4 in the first hour dark**, six hours before this feature's
+    own page says it can be reached, with no warning at read time.
+    Measured by walking the gate over the cycle count:
+
+        points_per_hour: 5   (shipped)  credential 1 h, radio 5 h, identity 7 h
+        points_per_hour: 13             credential 1 h, radio 2 h, identity 3 h
+        points_per_hour: 20             credential 1 h, radio 2 h, identity 2 h
+        points_per_hour: 33             credential 1 h, radio 1 h, identity 1 h
+
+    The reader refused every mistake that costs availability and
+    accepted the one that spends the port -- which is the wrong way
+    round for a rung the page calls irreversible, and the same shape
+    `_way_out_keeps_it_reachable` was written for in the other
+    direction.
+
+    So the property is stated: each priced rung must cross **strictly
+    later** than the one below it. That is what "the ladder" means, it
+    is what the page's crossing table says, and it is computed from
+    `_WAY_OUT_ROWS` so it cannot drift when the table moves.
+    """
+    crossings = []
+    for rung in sorted(_WAY_OUT_ROW_OF):
+        if rung <= _WAY_OUT_UNGATED_RUNG:
+            continue
+        row = _WAY_OUT_ROW_OF[rung]
+        _points, prior, detect = _WAY_OUT_ROWS[row]
+        success = min(_WAY_OUT_P_MAX, prior + reach)
+        crossings.append((rung, row,
+                          _way_out_hours_for(policy, success, detect)))
+    for (below, lower, early), (rung, row, late) in zip(crossings,
+                                                        crossings[1:]):
+        # A rung the curve never reaches is not a collapse: that is the
+        # reachability rule's finding, and it names the setting to
+        # change. A quieter rung that never opens while a louder one
+        # does is caught here, because `early` is then `inf` and `late`
+        # is not.
+        if early == float("inf") and late == float("inf"):
+            continue
+        if late <= early:
+            raise ValueError(
+                "c2.way_out's numbers collapse the ladder: rung %d (%s) "
+                "opens after %g hour(s) dark and rung %d (%s) after %g, so "
+                "the louder move is available no later than the quieter "
+                "one. points_per_hour %g is what carries a rung from "
+                "refused to allowed, and it has a floor rather than a "
+                "ceiling -- lower it, or raise risk_coefficient, so that "
+                "each rung opens strictly after the one below it"
+                % (below, lower, early, rung, row, late,
+                   float(policy["points_per_hour"])))
+
+
+def _way_out_hours_for(policy: dict, success: float,
+                       detect: float) -> float:
+    """Whole hours dark before a rung with these priors crosses.
+
+    The inverse of `_way_out_points` for one row, as a closed form for
+    the reason `_way_out_least_coefficient` is one: this runs on the
+    startup path of three processes and must not be able to hang
+    instead of printing its refusal -- and `points_max` has no upper
+    bound, so a loop over the curve is not bounded by anything an
+    operator cannot write.
+
+    The gate's own comparison is strict (`>`), so a rung whose points
+    exactly equal what it needs has **not** crossed, and this answers
+    the first whole hour that does. `inf` for a ceiling the curve never
+    reaches, which `_way_out_keeps_it_reachable` refuses by its own
+    rule.
+    """
+    # The same expression `_way_out_points` starts its curve from --
+    # the quietest priced rung's own points -- rather than a second
+    # constant that could drift from it.
+    base = float(_WAY_OUT_ROWS[_WAY_OUT_ROW_OF[
+        min(_WAY_OUT_ROW_OF)]][0])
+    per_hour = float(policy["points_per_hour"])
+    ceiling = float(policy["points_max"])
+    need = (float(policy["risk_coefficient"]) * detect
+            + float(policy["ev_threshold"])) / success
+    if base > need:
+        return 0.0
+    if ceiling <= need:
+        return float("inf")
+    return float(math.floor((need - base) / per_hour) + 1)
 
 
 def _way_out_keeps_it_reachable(policy: dict) -> None:
@@ -11414,7 +11511,29 @@ class Beacon:
         body = portal.get("body")
         content_type = portal.get("content_type") or \
             "application/x-www-form-urlencoded"
-        session = self._proxy_session or self._bound_session()
+        # **A fresh session, never the active one.** This read
+        # `self._proxy_session or ...`, so on any build whose session
+        # already carries proxies -- `proxy.mode: auto` after discovery
+        # found one, and every `proxy.ntlm` build from boot, whose relay
+        # listener `_way_out_bind` goes out of its way to keep -- the
+        # replay went **through the proxy**, with a third party's
+        # `Proxy-Authorization` on it, and the 200 it reported came from
+        # the proxy rather than from the portal. Measured end to end
+        # against a listener: `POST http://portal.lan/login` arrived at
+        # 127.0.0.1 with `proxy_auth` set, `portal.lan` was never asked,
+        # and this verb answered "Captive portal answered at
+        # http://portal.lan/login, as the host answered it" -- which
+        # goes on the trail verbatim.
+        #
+        # The host sent that form **direct**, on port 80, to a private
+        # address: that is how the scout saw it at all. Through a proxy
+        # it is a different request, to a different peer, with an
+        # absolute-URI request line. `_bound_session` is the reader for
+        # "switching the path out" and its own docstring names this
+        # caller and says why the headers must not come along; it keeps
+        # the one field that has to survive a path switch, which is the
+        # radio rung's source bind.
+        session = self._bound_session()
         try:
             response = session.post_raw(
                 url, body.encode("utf-8"),
@@ -12203,11 +12322,19 @@ class Beacon:
             if why_not:
                 logger.warning("way out: %s (%r), so it is not put back",
                                why_not, displaced)
-                refused = "%s, so it is not put back" % why_not
                 self._radio_displaced = ""
-                self._radio_ledger_forget_displacement(
-                    self._radio_ledger() or {"installed": installed_route,
-                                             "displaced": displaced})
+                # The same reading its sibling in the sweep takes: a
+                # sentence about the record is a claim about the disk.
+                if self._radio_ledger_forget_displacement(
+                        self._radio_ledger()
+                        or {"installed": installed_route,
+                            "displaced": displaced}):
+                    refused = "%s, so it is not put back" % why_not
+                else:
+                    refused = ("%s, so it is not put back -- and the "
+                               "displacement could not be dropped from the "
+                               "record, which this process cannot write, so "
+                               "the next start will try again" % why_not)
             elif holds is None or (holds and holds != installed_route):
                 logger.warning(
                     "way out: this rung displaced `%s` in table %s and that "
@@ -13069,7 +13196,7 @@ class Beacon:
             # the rollback drops the bind and refuses the rest, and this
             # claimed in the verb's answer and in the trail that the rung
             # had been rolled back first.
-            _answer, done = self._radio_rollback_report(
+            answer, done = self._radio_rollback_report(
                 iface or "", self._way_out_source,
                 "rung 4 takes the host's identity on the tapped port, so "
                 "the radio rung's scoped route and source bind cannot stay")
@@ -13078,12 +13205,32 @@ class Beacon:
                           "rung's effect is on the tapped port, and a "
                           "source bind to the radio's lease would have "
                           "sent every socket past it.")
-            else:
+            elif iface is None:
+                # The one shape this literal was written for, and the
+                # only one it is true of: with no radio in sysfs the
+                # rollback drops the bind and refuses every step, so an
+                # address, an association and a client may indeed be on
+                # an interface nothing here can name.
                 rolled = (" The radio rung could not be rolled back: the "
                           "source bind was dropped, so this rung's traffic "
                           "will use the tapped port, but an address, an "
                           "association and a DHCP client may be left on "
                           "the radio -- the warning log says why.")
+            else:
+                # **And otherwise the rollback's own sentence**, because
+                # `done` is False for four reasons and that literal is
+                # true of one of them. A route the replay would not take
+                # back, a device that is gone, a table that could not be
+                # read: measured, each of those left an *empty* radio --
+                # no rule, no address, no client -- and this told
+                # whoever recovers the device to go looking for all
+                # three, at the moment of the one irreversible move, in
+                # the verb's answer and on the trail. The comment above
+                # claimed this sentence came from the rollback's answer
+                # while that answer was bound to `_answer` and thrown
+                # away.
+                rolled = " The radio rung's teardown did not finish: %s" % (
+                    answer.split(". ", 1)[-1] if ". " in answer else answer)
         self._way_out_write(_WAY_OUT_IDENTITY_NAME, {
             "version": _WAY_OUT_STATE_VERSION,
             "requested": time.time(),
@@ -14377,12 +14524,29 @@ class Beacon:
             # verb already has four of them -- no radio, no document, no
             # open SSID, a named SSID that is not open. The fifth was
             # measured a round after the other three became reachable.
-            held, _already = self._radio_table_route("")
+            # **Its own reading, not the displacement reader's.**
+            # `_radio_table_route` skips every entry with a `metric` or
+            # a `tos` -- rightly, for the question *it* answers, since
+            # those are different keys this install cannot displace --
+            # and the blocking question has a different key again:
+            # measured, `broadcast default dev X metric 50` blocks the
+            # install exactly as the metric-less one does, and survives
+            # the attempt, so it blocks for ever. A `tos` one does not
+            # block at all. So the one dimension the reader throws away
+            # is the one that matters here, and reusing it declined
+            # nothing on the device where this refusal was needed most.
             blocked = ("broadcast", "anycast", "multicast")
-            if held and held.split()[0] in blocked:
-                return ("table %s holds `%s`, and the kernel refuses this "
-                        "rung's gateway while a route of that type is there"
-                        % (self._RADIO_TABLE, held))
+            code, output = self._radio_run(
+                ["ip", "route", "show", "table", self._RADIO_TABLE],
+                timeout=self._RADIO_TIMEOUT)
+            if code == 0:
+                for line in output.splitlines():
+                    words = line.split()
+                    if words[:1] and words[0] in blocked:
+                        return ("table %s holds `%s`, and the kernel "
+                                "refuses this rung's gateway while a route "
+                                "of that type is there"
+                                % (self._RADIO_TABLE, line.strip()))
         elif verb == "proxy":
             # Only against a list that exists. `_egress_select_proxy`
             # falls back to a fresh discovery when `_proxy.proxies` is
@@ -16190,7 +16354,20 @@ class Beacon:
         if why_not:
             logger.warning("way out: %s (%r in %s)", why_not,
                            found["displaced"], _WAY_OUT_RADIO_ROUTE_NAME)
-            self._radio_ledger_forget_displacement(found)
+            # **And whether the drop stuck.** This threw the write's
+            # answer away and said "the displacement is dropped" on the
+            # trail, which is the one line an operator reads to learn
+            # the route is no longer claimed -- so on a read-only `/opt`
+            # or a full disk the sentence was false and the record came
+            # back at the next start to say it again, for ever.
+            # `_radio_ledger_tried` was given this ruling in the same
+            # round and this arm was not: the same two lines, one
+            # caller over.
+            if not self._radio_ledger_forget_displacement(found):
+                return ("", False,
+                        "%s, and the displacement could not be dropped from "
+                        "the record, which this process cannot write, so the "
+                        "next start will try again" % why_not)
             return "", False, "%s, so the displacement is dropped" % why_not
         holds, _already = self._radio_table_route("")
         if holds is None or (holds and holds != found["installed"]):
@@ -16323,11 +16500,59 @@ class Beacon:
             # takes the nexthop object with it, so there the id names
             # nothing by the time the replay runs. Rung 3 bounces
             # nothing of the operator's.
-            at = parts.index("nhid")
-            if at + 1 >= len(parts):
+            #
+            # **Only the nexthop specification comes off, not the
+            # route's attributes.** The first form of this rebuilt the
+            # spec as everything before `nhid` plus the id, which threw
+            # away every token the kernel prints *after* the resolved
+            # hop -- and those are the route, not the nexthop.
+            # Measured, four shapes, each put back verbatim once the
+            # attributes ride along:
+            #
+            #   default nhid 7 via A dev d0 src S
+            #   default nhid 7 via A dev d0 proto static src S mtu 1400
+            #   default nhid 9 dev d0 src S          (a device-only object)
+            #   default nhid 10 src S nexthop ... nexthop ...   (a group)
+            #
+            # So `ip route replace table 100 default nhid 7 src S` is rc
+            # 0 and restores `src S`, and the old rebuild emitted
+            # `default nhid 7`: an operator's preferred source address
+            # silently dropped from a route this rung claims to have put
+            # back. `src` is the one that bites -- it decides which
+            # address the host's own traffic leaves by -- and `mtu` is
+            # the one that breaks a tunnel.
+            if parts.count("nhid") > 1 or parts.index("nhid") + 1 >= len(
+                    parts):
                 return "", ("the record of a route this rung displaced names "
-                            "an `ip nexthop` object with no id")
-            return "%s nhid %s" % (" ".join(parts[:at]), parts[at + 1]), ""
+                            "an `ip nexthop` object oddly")
+            rebuilt, at = [], 0
+            while at < len(parts):
+                word = parts[at]
+                if word == "nexthop":
+                    # A group's legs, on `ip route show`'s continuation
+                    # lines: the kernel re-derives every one of them
+                    # from the id, and naming them beside it is the
+                    # same refusal as naming one `via`.
+                    break
+                # `via` and `dev`, and not `weight`: a weight is only
+                # ever printed on a `nexthop` leg, which the break
+                # above has already taken -- and `ip route add default
+                # nhid 7 weight 5` is `Error: either "to" is duplicate,
+                # or "weight" is a garbage`, exit 255, so the kernel
+                # cannot produce one here either. Measured. A `weight`
+                # stood in this tuple and nothing could reach it.
+                if word in ("via", "dev"):
+                    at += 2
+                    # `via inet6 <addr>` and `via inet <addr>`: the
+                    # family word sits between, so a two-token skip
+                    # would leave the address behind as an attribute.
+                    if (word == "via" and at - 1 < len(parts)
+                            and parts[at - 1] in ("inet", "inet6")):
+                        at += 1
+                    continue
+                rebuilt.append(word)
+                at += 1
+            return " ".join(rebuilt), ""
         # **Only when sysfs can be asked at all.** `os.path.exists` on a
         # host with no `/sys/class/net` -- a test host, a container
         # without sysfs -- answers False for every device, which would
