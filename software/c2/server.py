@@ -232,6 +232,89 @@ class ServerCrypto:
         return dict(sorted(payload.items()))
 
 
+def load_sequence_floors(data_dir) -> None:
+    """Read the floors a previous process recorded, or start empty.
+
+    The entry this closes said "the cache and the counter are both per
+    running server: a restart forgets them". For the **cache** that is
+    harmless -- it is a bound, and a fresh bound is a fresh fortnight. For
+    the counter it is a hole: an implant's own number keeps climbing while
+    the server is down, so a forgotten floor accepts every number below
+    the implant's current one. This is the half the server can close
+    alone, because the place to write it is the operator's data directory
+    and not a target's disk.
+
+    Every value is checked rather than trusted. The file sits in a
+    directory an operator edits, `bool` is an `int` in Python, and a float
+    or a string would compare in ways that are not a floor -- so a shape
+    that is not a whole positive number is dropped and said, which is the
+    opposite of the failure that would matter: a bogus *high* floor would
+    silently refuse a healthy implant for ever.
+    """
+    global _sequence_floor_file
+    _sequence_floor_file = Path(data_dir) / SEQUENCE_FLOOR_FILE
+    agent_sequences.clear()
+    if not _sequence_floor_file.exists():
+        return
+    try:
+        held = json.loads(_sequence_floor_file.read_text())
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "replay floor file %s could not be read (%s); starting with no "
+            "floors, so a captured envelope is refused by the nonce cache "
+            "until each agent's next check-in records one again",
+            _sequence_floor_file, exc)
+        return
+    if not isinstance(held, dict):
+        logger.warning(
+            "replay floor file %s does not hold an object; starting with no "
+            "floors", _sequence_floor_file)
+        return
+    dropped = []
+    for key, value in held.items():
+        if (isinstance(key, str) and key.strip()
+                and not isinstance(value, bool) and isinstance(value, int)
+                and 1 <= value <= 2 ** 53):
+            agent_sequences[key] = value
+        else:
+            dropped.append(key)
+    if dropped:
+        logger.warning(
+            "replay floor file %s held %d entr%s that is not a floor (%s); "
+            "dropped rather than trusted -- a bogus high floor would refuse "
+            "a healthy implant for ever",
+            _sequence_floor_file, len(dropped),
+            "y" if len(dropped) == 1 else "ies",
+            ", ".join(sorted(map(str, dropped))[:5]))
+
+
+def _save_sequence_floors() -> None:
+    """Write the floors, atomically, or say why not.
+
+    Called when a floor advances rather than on a timer: the value of a
+    floor is that it is never behind what the server has already
+    accepted, and a floor written later than the envelope it came from is
+    a floor that a crash can leave behind.
+    """
+    path = _sequence_floor_file
+    if path is None:
+        return
+    try:
+        tmp = str(path) + ".new"
+        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(handle, json.dumps(agent_sequences).encode())
+        finally:
+            os.close(handle)
+        os.replace(tmp, str(path))
+    except OSError as exc:
+        logger.warning(
+            "replay floors could not be written to %s (%s); this server's "
+            "floors are in memory only, so a restart would accept a "
+            "captured envelope again until each agent's next check-in",
+            path, exc)
+
+
 def sequence_refused(payload: dict) -> bool:
     """True when this payload's `seq` has already been used or is not one.
 
@@ -276,6 +359,7 @@ def sequence_refused(payload: dict) -> bool:
     agent_sequences[key] = seq
     while len(agent_sequences) > AGENT_SEQUENCES_MAX:
         agent_sequences.pop(next(iter(agent_sequences)))
+    _save_sequence_floors()
     return False
 
 
@@ -352,6 +436,14 @@ DISPATCHES_MAX = 500
 # oldest key's floor, which costs that key its counter and nothing else --
 # the nonce cache still stands under it.
 AGENT_SEQUENCES_MAX = 1024
+# Where the sequence floors are written down, under the server's own data
+# directory. Its own file and not `state.json`, because that one holds the
+# whole state and is written on the result and scan paths only -- floors in
+# it would persist *sometimes*, which is a promise this could not keep.
+SEQUENCE_FLOOR_FILE = "replay-floors.json"
+# Set by `create_app`. None means "nothing to write to", which is what
+# keeps every test that calls `sequence_refused` directly untouched.
+_sequence_floor_file: Optional[Path] = None
 # How many decrypted envelopes are remembered, so a captured one cannot be
 # replayed. Three numbers, because one was not enough to say what is
 # promised.
@@ -1374,6 +1466,11 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
                listener_token: Optional[str] = None,
                supervisor=None, tunnel_supervisor=None,
                carrier_supervisor=None) -> Flask:
+    # The floors a previous process recorded. Here rather than in
+    # `_load_state`, because `create_app` is what every entry point goes
+    # through -- the CLI, the tests and the lab -- and a floor that only
+    # the CLI reads would be a floor the lab could not prove.
+    load_sequence_floors(data_dir)
     app = Flask(__name__)
     # Before anything reads a body. Werkzeug refuses past this with 413
     # without buffering the rest, which is the whole point: an

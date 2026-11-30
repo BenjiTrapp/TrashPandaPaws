@@ -36,6 +36,7 @@ accepted again.
 
 import base64
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -540,6 +541,151 @@ class TestASequenceThatDoesNotIncreaseIsRefused(ReplayCase):
                                  content_type="application/json")
         self.assertEqual(refused.get_json(), noise.get_json())
         self.assertEqual(refused.status_code, noise.status_code)
+
+
+class TestTheCounterSurvivesAServerRestart(unittest.TestCase):
+    """The floors are written down, so a restart does not reopen the window.
+
+    The entry said "the cache and the counter are both per running
+    server: a restart forgets them, as it forgets `results`". For the
+    cache that is unavoidable and harmless -- it is a bound, and a fresh
+    bound is a fresh fortnight. For the **counter** it is neither: an
+    implant's own number keeps climbing across the server's restart, so a
+    forgotten floor is a window in which every number below the implant's
+    current one is accepted again. That is the one piece of this the
+    server could fix on its own, because the place to write it is the
+    operator's data directory and not a target's disk.
+
+    Its own file rather than `state.json`, and the reason is a promise
+    this could not otherwise keep: `_save_state` writes the whole state
+    and is called on the result and scan paths only, so floors in it
+    would persist *sometimes*. A small file of its own is written whenever
+    a floor advances.
+    """
+
+    def setUp(self):
+        self.data_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.data_dir, ignore_errors=True)
+        for store in (server_mod.agents, server_mod.task_queues,
+                      server_mod.history, server_mod.results,
+                      server_mod.dispatches, server_mod.agent_sequences):
+            store.clear()
+            self.addCleanup(store.clear)
+        self.addCleanup(setattr, server_mod, "_sequence_floor_file", None)
+
+    def app(self):
+        crypto = server_mod.ServerCrypto(KEY)
+        app = server_mod.create_app(crypto, TOKEN, self.data_dir)
+        app.config["TESTING"] = True
+        return crypto, app.test_client()
+
+    def send(self, client, crypto, payload):
+        return client.post("/api/v1/beacon",
+                           data=json.dumps(crypto.wrap(payload)),
+                           content_type="application/json")
+
+    def register(self, client, crypto, implant="implant-1", seq=None):
+        body = {"action": "register", "id": implant, "hostname": "h",
+                "user": "u"}
+        if seq is not None:
+            body["seq"] = seq
+        return crypto.unwrap(self.send(client, crypto, body).get_json())
+
+    def test_a_used_number_is_still_refused_after_a_restart(self):
+        # The claim, end to end: two apps over one data directory.
+        crypto, client = self.app()
+        agent_id = self.register(client, crypto)["agent_id"]
+        payload = {"action": "beacon", "agent_id": agent_id, "seq": 11}
+        self.assertNotEqual(self.send(client, crypto, payload).get_json(),
+                            COVER)
+
+        # The restart: module state cleared, a second app over the same
+        # directory, which is what a restarted process is.
+        server_mod.agent_sequences.clear()
+        crypto2, client2 = self.app()
+        self.assertEqual(self.send(client2, crypto2, payload).get_json(),
+                         COVER,
+                         "a number used before the restart was accepted "
+                         "after it")
+
+    def test_a_higher_number_still_goes_through_after_a_restart(self):
+        # A floor that survives must not wedge the implant whose number
+        # kept climbing while the server was down.
+        crypto, client = self.app()
+        agent_id = self.register(client, crypto)["agent_id"]
+        self.send(client, crypto, {"action": "beacon",
+                                   "agent_id": agent_id, "seq": 11})
+        server_mod.agent_sequences.clear()
+        crypto2, client2 = self.app()
+        self.assertNotEqual(
+            self.send(client2, crypto2, {"action": "beacon",
+                                         "agent_id": agent_id,
+                                         "seq": 12}).get_json(), COVER)
+
+    def test_the_file_is_written_when_a_floor_advances(self):
+        crypto, client = self.app()
+        agent_id = self.register(client, crypto)["agent_id"]
+        self.send(client, crypto, {"action": "beacon",
+                                   "agent_id": agent_id, "seq": 4})
+        path = self.data_dir / server_mod.SEQUENCE_FLOOR_FILE
+        self.assertTrue(path.exists(), "no floor file was written")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(path.read_text()).get(agent_id), 4)
+
+    def test_no_file_is_written_when_nothing_uses_a_counter(self):
+        # The default. A fleet that sends no `seq` must leave no file,
+        # or the opt-in would not be one.
+        crypto, client = self.app()
+        agent_id = self.register(client, crypto)["agent_id"]
+        for _ in range(3):
+            self.send(client, crypto, {"action": "beacon",
+                                       "agent_id": agent_id})
+        self.assertFalse((self.data_dir / server_mod.SEQUENCE_FLOOR_FILE
+                          ).exists())
+
+    def test_a_damaged_file_loads_as_empty_and_says_so(self):
+        (self.data_dir / server_mod.SEQUENCE_FLOOR_FILE).write_text("{oops")
+        with self.assertLogs("raccoon.c2.server", "WARNING") as logs:
+            crypto, client = self.app()
+        self.assertEqual(server_mod.agent_sequences, {})
+        self.assertTrue(any("floor" in line.lower() for line in logs.output),
+                        logs.output)
+        # And it still works from there.
+        agent_id = self.register(client, crypto)["agent_id"]
+        self.assertNotEqual(
+            self.send(client, crypto, {"action": "beacon",
+                                       "agent_id": agent_id,
+                                       "seq": 1}).get_json(), COVER)
+
+    def test_shapes_that_are_not_floors_are_dropped_not_trusted(self):
+        # The file is on the operator's disk and hand-editable like every
+        # other file there. A string, a float or a negative number is not
+        # a floor and must not become one.
+        path = self.data_dir / server_mod.SEQUENCE_FLOOR_FILE
+        path.write_text(json.dumps({"good": 7, "str": "9", "float": 1.5,
+                                    "neg": -3, "bool": True, "none": None,
+                                    "list": [1]}))
+        with self.assertLogs("raccoon.c2.server", "WARNING"):
+            self.app()
+        self.assertEqual(server_mod.agent_sequences, {"good": 7})
+
+    def test_a_file_that_is_not_an_object_loads_as_empty(self):
+        for content in ("[1, 2]", '"x"', "7", "null"):
+            with self.subTest(content=content):
+                server_mod.agent_sequences.clear()
+                (self.data_dir / server_mod.SEQUENCE_FLOOR_FILE
+                 ).write_text(content)
+                with self.assertLogs("raccoon.c2.server", "WARNING"):
+                    self.app()
+                self.assertEqual(server_mod.agent_sequences, {})
+
+    def test_the_file_is_bounded_like_the_record_it_holds(self):
+        crypto, client = self.app()
+        for n in range(server_mod.AGENT_SEQUENCES_MAX + 10):
+            self.register(client, crypto, implant="implant-%d" % n, seq=1)
+        held = json.loads(
+            (self.data_dir / server_mod.SEQUENCE_FLOOR_FILE).read_text())
+        self.assertLessEqual(len(held), server_mod.AGENT_SEQUENCES_MAX)
 
 
 class TestTheTwoHalvesMeet(ReplayCase):

@@ -1210,9 +1210,24 @@ made here in writing rather than by quietly relabelling a bullet.
 
   The remaining route nobody can take is the other one: refusing anything
   *older than a window* needs a timestamp inside the message and
-  therefore the implant's clock, and the implant is a Pi with no RTC. The
-  cache and the counter are both per running server: a restart forgets
-  them, as it forgets `results`.
+  therefore the implant's clock, and the implant is a Pi with no RTC.
+
+  **A restart used to forget both, and now forgets only the one it can
+  afford to.** For the cache that is harmless: it is a bound, and a fresh
+  bound is a fresh fortnight. For the counter it was a hole — an implant's
+  own number keeps climbing while the server is down, so a forgotten floor
+  accepts every number below the implant's current one. That is the half
+  the server could close alone, because the place to write it is the
+  **operator's** data directory and not a target's disk:
+  `load_sequence_floors` reads `replay-floors.json` in `create_app`, and a
+  floor is written there, atomically and at mode 0600, the moment it
+  advances. Its own file rather than `state.json`, because that one holds
+  the whole state and is written on the result and scan paths only, so
+  floors in it would persist *sometimes*. Every value is checked on the way
+  in rather than trusted — the file sits in a directory an operator edits,
+  and a bogus *high* floor would silently refuse a healthy implant for
+  ever. A fleet that sends no `seq` writes no file at all, which is what
+  keeps the opt-in one.
 - **`ldap3` is old, and cannot be removed from the image.** Its last stable
   release is 2.9.1 (July 2021), with only release candidates of 2.10.2 since,
   the newest in April 2026: slow rather than abandoned, which is softer than
