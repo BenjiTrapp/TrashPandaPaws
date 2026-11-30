@@ -152,7 +152,7 @@ def ours(path: str) -> Optional[bool]:
     group or other -- on the file and on the directory holding it.
 
     **`None` for a file that is not there**, which is not a refusal:
-    five of these six files are absent for most of a deployment, and a
+    six of these seven files are absent for most of a deployment, and a
     reader that logged "somebody else can write this" about each of them
     said something false 2,880 times a day at the shipped poll -- and
     buried the one line that would have meant it.

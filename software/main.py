@@ -405,6 +405,39 @@ def way_out_identity_poller(config):
     return poll
 
 
+def _stop_each(components) -> None:
+    """Stop every component, in reverse, whatever any of them does.
+
+    A function rather than a loop inside `main()` so that it can be
+    driven: this is what puts the bridge's MAC back, releases rung 4's
+    identity and drops the duplicate-beacon guard, and a raise in any
+    one of them used to skip every component after it -- including the
+    guard, whose whole purpose is not to outlive the process.
+    """
+    said = logging.getLogger("raccoon")
+    for name, component in reversed(components):
+        said.info("Stopping %s...", name)
+        try:
+            component.stop()
+        except Exception as exc:
+            said.error("Stopping %s raised %s; the rest of the shutdown "
+                       "continues", name, exc, exc_info=True)
+
+
+class _BeaconGuard(object):
+    """The pid file this process holds, dropped like any other component.
+
+    A component rather than an `atexit` hook, because `main()` already
+    stops its components in reverse on the way out and a guard that
+    outlived the process would disable the beacon until the next reboot
+    -- `/run` survives a unit restart where a private `/tmp` did not.
+    """
+
+    def stop(self):
+        from software.c2 import beacon_standalone
+        beacon_standalone.remove_pid()
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="Raccoon Implant")
@@ -460,10 +493,33 @@ def main():
         components.append(("cover", cover))
 
     if config["c2"]["enabled"]:
-        from software.c2.beacon_standalone import already_running as beacon_already_running
-        if beacon_already_running():
-            logger.info("Standalone beacon already running — skipping embedded C2")
+        # **Take the guard, do not only read it.** This asked
+        # `already_running()` and wrote nothing, so it never held
+        # anything: `raccoon-beacon.service` carries
+        # `ExecStartPre=/bin/sleep 30` and this unit has no delay, so on
+        # every boot this process asked first, was told "no beacon",
+        # started an embedded one and left no trace -- and thirty
+        # seconds later the standalone asked the same question and got
+        # the same answer. Two beacons on every shipped install that can
+        # use the way out, each one's startup sweep tearing down the
+        # other's live radio rung, both writing one window's `spent`.
+        from software.c2 import beacon_standalone
+        _guard_taken = beacon_standalone.write_pid()
+        _guard_problem = beacon_standalone.guard_unavailable()
+        if not _guard_taken and not _guard_problem:
+            logger.info("Another beacon process holds %s — skipping "
+                        "embedded C2", beacon_standalone.PID_FILE)
         else:
+            if _guard_taken:
+                components.append(("beacon guard", _BeaconGuard()))
+            else:
+                # The guard could not be **written**, which is not
+                # "somebody holds it": refusing on that left the device
+                # with no beacon at all.
+                logger.warning(
+                    "The duplicate-beacon guard %s could not be taken (%s), "
+                    "so the embedded beacon starts without one",
+                    beacon_standalone.PID_FILE, _guard_problem)
             c2_cfg = config["c2"]
             sliver_cfg = c2_cfg.get("sliver", {})
             fallback_cfg = c2_cfg.get("fallback", {})
@@ -481,6 +537,22 @@ def main():
                     logger.warning("Sliver enabled but binary not found at %s — trying fallback",
                                    sliver_cfg.get("implant_path"))
 
+            if not sliver_started and not fallback_cfg.get("enabled"):
+                # **And then nothing runs a beacon here**, so the guard
+                # this process is holding is a guard nobody needs: the
+                # standalone unit would exit 0 under
+                # `Restart=on-failure` and never be retried, and the
+                # device would have no beacon at all. Dropped rather
+                # than held, and said out loud, because that config
+                # (`sliver.enabled` with no binary, `fallback.enabled`
+                # false) is one an operator can write.
+                logger.warning(
+                    "No beacon will be started here (sliver unavailable and "
+                    "c2.fallback.enabled is false), so the duplicate-beacon "
+                    "guard is released for the standalone unit")
+                beacon_standalone.remove_pid()
+                components[:] = [entry for entry in components
+                                 if entry[0] != "beacon guard"]
             if not sliver_started and fallback_cfg.get("enabled"):
                 from software.c2.beacon import (Beacon,
                                                 beacon_config_from_fallback)
@@ -525,9 +597,7 @@ def main():
                 identity_poller = None
 
     logger.info("Shutdown initiated")
-    for name, component in reversed(components):
-        logger.info("Stopping %s...", name)
-        component.stop()
+    _stop_each(components)
 
     if config["sniffer"]["enabled"]:
         bridge.teardown_bridge()

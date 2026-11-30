@@ -10,7 +10,17 @@ User=root
 WorkingDirectory=/opt/raccoon
 ExecStartPre=/bin/sleep 30
 ExecStart=/opt/raccoon/venv/bin/python -m software.c2.beacon_standalone
-Restart=always
+# **on-failure, not always**, which is the ruling raccoon-scout.service
+# already carries: this process exits 0 on purpose when another beacon
+# holds the duplicate guard, and with the implant unit taking that guard
+# before this one's 30-second delay is over, that is what happens on
+# every boot of a shipped install. Restart=always turned a deliberate
+# exit into a python start plus a journal Started/Stopped pair every
+# ~90 seconds for the life of the deployment, on a device whose design
+# argues about its forensic footprint -- and it filled beacon.log with
+# "another beacon process holds ..." until the rotation dropped
+# everything else.
+Restart=on-failure
 RestartSec=60
 
 StandardOutput=null

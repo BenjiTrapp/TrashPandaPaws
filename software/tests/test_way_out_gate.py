@@ -1363,6 +1363,32 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
         self.assertTrue(beacon._egress_act())
         self.assertEqual(asked, ["gsocket"])
 
+    def test_the_decline_says_why_a_capture_is_not_usable(self):
+        # The owner applies five conditions and this sentence listed
+        # four, so a window whose only capture names a proxy **off this
+        # network** got a log line that is false about all four fields
+        # it has -- which sends whoever reads it to the scout's capture
+        # when the answer is where the proxy is. The verb's own answer
+        # was corrected a round earlier; its sibling here was not, which
+        # is the species this review keeps finding.
+        from software.scout import handoff
+
+        beacon = self.beacon(hours_dark=24,
+                             policy=self.rules("credential", "gsocket"),
+                             gsocket=True)
+        handoff.write_borrow(beacon._way_out_state_dir, {
+            "credentials": [{"kind": "proxy-basic", "user": "corp\\alice",
+                             "secret": "s3cret", "where": "8.8.8.8:3128"}],
+            "portal": None})
+        reason = beacon._egress_nothing_to_work_on("credential")
+
+        self.assertIn("is usable", reason,
+                      "the decline does not say the capture is unusable: %r"
+                      % reason)
+        self.assertIn("on this network", reason,
+                      "the decline lists four conditions the capture meets "
+                      "and not the fifth it fails: %r" % reason)
+
     def test_a_previous_outages_borrow_file_declines_as_well(self):
         # The window stamp is `_egress_borrow`'s, so the decline asks it
         # rather than reading the file itself -- one owner for "is this

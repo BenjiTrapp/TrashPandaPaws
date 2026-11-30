@@ -3391,19 +3391,48 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.present("drop-box only", "that a generated build has none")
 
     def test_it_counts_the_files_this_puts_on_the_implants_disk(self):
-        # Five, plus a DHCP lease. The design and this page both said
-        # "two" and `beacon.py` said "the one new artefact", which
-        # understates the forensic footprint of a device built to look
-        # like an IP phone -- the one number an operator deciding whether
-        # to enable this needs to be right.
+        # The design and this page both said "two" and `beacon.py` said
+        # "the one new artefact", which understates the forensic
+        # footprint of a device built to look like an IP phone -- the
+        # one number an operator deciding whether to enable this needs
+        # to be right. It then said "six" in the commit that added the
+        # seventh, with a hand-written list of six names here that could
+        # not notice.
+        #
+        # **Read from the code, not from a literal.** Every
+        # `way_out_*`/`_WAY_OUT_*_NAME` constant the two modules carry,
+        # which is the set of names they can write.
+        import re as _re
+
         from software.scout import handoff
-        for name in (handoff.STATE_NAME, handoff.DOCUMENT_NAME,
-                     handoff.TRAIL_NAME, handoff.BORROW_NAME,
-                     handoff.IDENTITY_NAME, "way_out_radio.lease"):
+        from software.c2 import beacon as beacon_mod
+
+        names = set()
+        for module in (handoff, beacon_mod):
+            for value in vars(module).values():
+                if (isinstance(value, str)
+                        and _re.match(r"^way_out_[a-z_]+\.[a-z]+$", value)):
+                    names.add(value)
+        # `dhclient` writes the lease, and `_WAY_OUT_RADIO_LEASE_NAME`
+        # already names it in the constants above -- so nothing is added
+        # by hand here. A hand-added name would mask the removal of the
+        # constant, which is the shape of mistake this reader replaced.
+        self.assertIn("way_out_radio.lease", names,
+                      "the lease's name is not a constant any more, so "
+                      "this reader cannot see it")
+        self.assertGreaterEqual(len(names), 7,
+                                "the readers found fewer names than this "
+                                "feature is known to write: %r" % names)
+        for name in sorted(names):
             with self.subTest(name=name):
                 self.assertIn(name, self.guide,
                               "the page does not name %r, which this "
                               "feature writes to the implant's disk" % name)
+        # And the count in the prose is that number, spelled out.
+        spelled = {5: "five", 6: "six", 7: "seven", 8: "eight",
+                   9: "nine"}[len(names)]
+        self.assertIn("%s files" % spelled, self.guide,
+                      "the page's own count is not %d" % len(names))
 
     def test_the_writer_column_of_that_table_is_the_process_that_writes(self):
         # The trail's row said "the scout" for as long as the scout wrote
@@ -3427,8 +3456,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                              line.strip())
             if found:
                 rows[found.group(1)] = found.group(2).strip().lower()
-        self.assertEqual(len(rows), 6,
-                         "the table has %d file rows, not six: %r"
+        self.assertEqual(len(rows), 7,
+                         "the table has %d file rows, not seven: %r"
                          % (len(rows), sorted(rows)))
 
         state = _scratch.scratch(self, "raccoon-doc-")
@@ -3461,17 +3490,51 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                          "the beacon wrote %r, which is not the set this "
                          "test reasons from" % sorted(written))
 
+        # A file the beacon writes on a path this test does not run --
+        # the radio rung's route ledger needs a kernel -- is checked at
+        # the **call**, not by its name: both modules define every name,
+        # because the beacon reads the scout's files, so a name proves
+        # nothing about who writes it.
+        # **The calls, from the parsed source.** This searched the
+        # file's *text* for `_way_out_write(<CONSTANT>`, and a comment
+        # quoting that call satisfies it -- proved by mutation: with the
+        # only real call commented out, the test stayed green because
+        # the text had moved into the comment. And `constants.get(name,
+        # "?")` made a removed constant flip the assertion to its
+        # opposite instead of failing. This is the sixth reader in this
+        # suite moved off a text scrape.
+        import ast
+
+        tree = ast.parse((REPO / "software" / "c2" / "beacon.py").read_text())
+        constants = {value: key for key, value in vars(beacon_mod).items()
+                     if isinstance(value, str) and key.startswith("_WAY_OUT")}
+        written_by_name = set()
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "_way_out_write"
+                    and node.args
+                    and isinstance(node.args[0], ast.Name)):
+                written_by_name.add(node.args[0].id)
         for name, writer in sorted(rows.items()):
             with self.subTest(name=name):
-                if name in written:
+                constant = constants.get(name)
+                self.assertTrue(
+                    constant or name in written
+                    or "scout" in writer or "dhclient" in writer,
+                    "the page's table names %r and no constant in beacon.py "
+                    "holds that name, so this test cannot tell who writes "
+                    "it" % name)
+                if name in written or constant in written_by_name:
                     self.assertIn("beacon", writer,
                                   "the beacon writes %s and the table says "
                                   "%r" % (name, writer))
                 else:
                     self.assertNotIn("beacon", writer,
                                      "the table says the beacon writes %s, "
-                                     "and running the beacon's three writing "
-                                     "paths did not produce it" % name)
+                                     "and neither running the beacon's three "
+                                     "writing paths nor its source produced "
+                                     "it" % name)
         self.assertIn("scout", rows[handoff.DOCUMENT_NAME])
         self.assertIn("scout", rows[handoff.BORROW_NAME])
         self.assertIn("dhclient", rows["way_out_radio.lease"])
@@ -3579,9 +3642,15 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "rung 4 still crosses at hour 7",
                    "that a quieter rung with nothing to work on does not "
                    "hold the ladder shut")
-        self.claim("`beacon.log` and not `raccoon.log`",
-                   "skips its embedded beacon",
-                   "why the attempts are in the standalone beacon's own log")
+        self.claim("`raccoon.log` on a shipped install",
+                   "only when the standalone unit is the one running",
+                   "which log the attempts are in")
+        self.claim("but which one wins is not a toss-up",
+                   "the implant unit takes the guard every boot",
+                   "which of the two processes runs the beacon")
+        self.claim("now taking the guard **is** the check",
+                   "never stolen from a live holder",
+                   "how one beacon at a time is enforced")
         self.claim("and neither does a move this host has nothing for",
                    "declined before the attempt",
                    "that a guaranteed refusal is declined and not made")
@@ -3673,6 +3742,52 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("so the beacon asks the kernel at startup",
                    "rolled back before the first cycle",
                    "when the startup sweep acts")
+        self.claim("there is **no check that nothing is bound to it**",
+                   "a bind lives in a process's memory",
+                   "why the sweep cannot check for a bind")
+        self.claim("that is why exactly one process on the device",
+                   "guard had to move out of a private `/tmp`",
+                   "why only one beacon may run with this on")
+        self.claim("what the sweep does **not** do",
+                   "deletes no route by guesswork",
+                   "what the startup sweep leaves alone")
+        self.claim("a replay the kernel refuses",
+                   "given up on",
+                   "how long the displaced-route record lives")
+        self.claim("every branch of the sweep that *acts* replays it",
+                   "took the last chance to use the record",
+                   "which branches of the sweep replay the record")
+        self.claim("that record holds **two** facts",
+                   "what the rung put in the table, and what it took out",
+                   "what the displaced-route record holds")
+        self.claim("without the first, a later process",
+                   "tell its own route from an operator's",
+                   "why that record has two fields")
+        self.claim("the two branches that **refuse** to act",
+                   "still say what is in the table",
+                   "what a refusing sweep reports")
+        self.claim("and one thing the record **does** survive",
+                   "switching `c2.way_out.enabled` off",
+                   "what the displaced-route record survives")
+        self.claim("that is safe now and was not",
+                   "over the route **this rung installed**",
+                   "what the replay will and will not overwrite")
+        self.claim("a table the kernel will not read",
+                   "does not exist at all is empty",
+                   "how an unreadable and an absent table differ")
+        self.claim("a custom `state_dir` is also outside",
+                   "only knows `/opt/raccoon/state`",
+                   "what uninstall.sh does not reach")
+        self.claim("if you moved it, remove it by hand",
+                   "can hold a third party's captured",
+                   "why a moved state directory matters")
+        self.claim("the kernel's own cleanup is **per device and per last "
+                   "address**",
+                   "loses every route through it",
+                   "when the kernel removes a device's routes itself")
+        self.claim("and a `del` takes more than it names",
+                   "promote_secondaries",
+                   "why the rollback raises a kernel flag for one command")
         self.claim("nor does it flush a table",
                    "nothing reserves those tables",
                    "that the rung-4 teardown flushes no NAT table")
@@ -3762,7 +3877,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 ("a refusal is not the end of the cycle",
                  "**next** candidate",
                  "that a refused rung does not silence the ones below"),
-                ("every one of these six files is read only where",
+                ("every one of these seven files is read only where",
                  "this euid owns it and nobody else can write it",
                  "who may write the files the implant acts on"),
                 ("the directory's mode is enforced",
