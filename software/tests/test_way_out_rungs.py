@@ -369,6 +369,17 @@ class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
         # The argument each selecting verb needs to get as far as
         # building a session; the rest take none.
         arguments = {"proxy": "1", "credential": "1"}
+        # **The build has every leg**, so a verb the *fixture* refuses
+        # cannot hide a session builder inside it. The first form left
+        # `gsocket`, `radio` and `identity` declined before their code
+        # ran -- 7 looped, 3 asserted -- so a builder added in any of
+        # those three would not have failed the suite. All three are
+        # sessionless today (checked by reading: `_egress_gsocket`
+        # spawns a child, `_egress_identity` writes one file, and
+        # `_egress_radio` goes through `_way_out_bind`, whose four
+        # branches all turn `trust_env` off), and the point is that the
+        # loop reaches them.
+        reached = []
         for verb in sorted(beacon_mod.EGRESS_VERBS):
             borrow = {"portal": A_PORTAL,
                       "credentials": [A_CREDENTIAL]}
@@ -389,6 +400,7 @@ class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
                         if verb in arguments else verb)
 
                 installed = beacon._proxy_session
+                reached.append((verb, "[error]" not in answer))
                 if "[error]" in answer and not used and installed is None:
                     # A verb this build cannot run at all leaves no path
                     # behind, so there is nothing here to judge. The
@@ -417,6 +429,35 @@ class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
         self.assertIn("proxy", judged,
                       "the verb that *installs* a session for every later "
                       "check-in was not judged: %r" % (judged,))
+        # And every verb in the implant's own table was offered to the
+        # loop, so a **new** verb cannot be added without appearing
+        # here.
+        self.assertEqual(sorted(verb for verb, _ok in reached),
+                         sorted(beacon_mod.EGRESS_VERBS),
+                         "the loop did not reach every verb: %r" % (reached,))
+        # **And exactly these three are declined by this fixture**, not
+        # "some are". `gsocket` needs a carrier the build does not have,
+        # `radio` an SSID and `identity` a scout document -- so a
+        # session builder added inside one of them would not fail this
+        # test, and the honest answer is to name them and say why each
+        # is sessionless today rather than to claim a reach this fixture
+        # does not have:
+        #
+        #   `_egress_gsocket` spawns `gs-netcat` through `_gsocket_start`
+        #       and posts nothing.
+        #   `_egress_identity` writes one file.
+        #   `_egress_radio` builds its session through `_way_out_bind`,
+        #       whose four branches turn `trust_env` off on every fresh
+        #       one and restore the stash on the unbind.
+        #
+        # If that list changes, this assertion fails and whoever changed
+        # it has to say which of the three now builds a session.
+        self.assertEqual(
+            sorted(verb for verb, ok in reached if not ok),
+            ["gsocket", "identity", "radio"],
+            "the set of verbs this fixture cannot run has changed, so the "
+            "reading above about each of them needs re-checking: %r"
+            % (reached,))
 
 
 class TestThePortalVerb(RungCase):

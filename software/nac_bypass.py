@@ -490,6 +490,11 @@ class NACBypass:
         # `stop()` ends at `_phase = "idle"`, the same phase as "never
         # started".
         self._rewrite_attempted = False
+        # What a teardown could not undo, as sentences for whoever
+        # recovers the device. Declared here with its siblings rather
+        # than created inside `stop()`, so a reader of this list sees
+        # every field that answers for the device's state.
+        self._teardown_left = []
         # And whether something is installed **now**, which is the
         # present-tense question a teardown has to ask. The two differ in
         # exactly the state that matters: the read-back refusal and the
@@ -1317,9 +1322,23 @@ class NACBypass:
         # nothing is written back, which is the same rule the IPv6
         # setting above follows.
         if self._bridge_nf_was is not None:
-            _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=%s"
-                       % self._bridge_nf_was)
-            self._bridge_nf_was = None
+            # **And its answer is read, like the four above.** This was
+            # the one restoring step in `stop()` with no record of any
+            # kind: `_run_quiet`'s bool discarded, the field zeroed, and
+            # not even a warning -- on a device where `sysctl` may not
+            # be installed at all, which `_run_quiet`'s own docstring
+            # names. An operator who had `bridge-nf-call-iptables` on
+            # kept this rung's value for ever, and the rule two screens
+            # up is "a teardown puts a setting back, it does not choose
+            # one".
+            if _run_quiet("sysctl -w net.bridge.bridge-nf-call-iptables=%s"
+                          % self._bridge_nf_was):
+                self._bridge_nf_was = None
+            else:
+                self._teardown_left.append(
+                    "net.bridge.bridge-nf-call-iptables is still this "
+                    "rung's value and not the %r it had"
+                    % self._bridge_nf_was)
         try:
             from pathlib import Path
             state = Path("/tmp/.raccoon_bridge_nf_state")
@@ -1345,14 +1364,27 @@ class NACBypass:
             # already reads from one file, for the device where `ip` is
             # missing.
             now = self._bridge_mac()
-            if wrote and (now is None or now == self._mac_taken.lower()):
+            # **sysfs settles it, and `wrote` is only the fallback.**
+            # The first form was `wrote and (...)`, which made the exit
+            # status an independent veto -- so a refused write over a
+            # bridge that already carried the right address answered
+            # `failed`, `_installed` stayed true, and the operator clause
+            # sent somebody to recover a device that was clean. And the
+            # sentence it built read "still wearing X ... instead of X"
+            # and called this implant's **own** restored address "the
+            # downstream host's". Measured on a real bridge.
+            if now is not None:
+                back = now == self._mac_taken.lower()
+            else:
+                back = wrote           # sysfs unreadable: all there is
+            if back:
                 self._mac_taken = None
             else:
                 self._teardown_left.append(
-                    "%s is still wearing %s, the downstream host's address, "
-                    "instead of %s"
-                    % (self.bridge, now or "an address nothing here can "
-                       "read", self._mac_taken))
+                    "%s is wearing %s and not the %s this rung took it from"
+                    % (self.bridge,
+                       now or "an address nothing here can read",
+                       self._mac_taken))
 
         # **And the default routes this sequence displaced, last of the
         # three.** `ip route replace default` deleted one silently and
@@ -1370,6 +1402,7 @@ class NACBypass:
         # not be one it claims to have kept, and the only way to keep
         # that promise against a printer nobody here controls is to look
         # at what the kernel said.
+        kept = []
         for flag, route in self._route_displaced:
             command = ("ip %sroute replace %s"
                        % (flag + " " if flag else "", route))
@@ -1379,6 +1412,9 @@ class NACBypass:
                 logger.warning(
                     "nac_bypass: `%s` could not be run, so this route is "
                     "not back: %s", command, exc)
+                self._teardown_left.append(
+                    "the route %r this sequence displaced is not back" % route)
+                kept.append((flag, route))
                 continue
             if done.returncode != 0:
                 logger.warning(
@@ -1387,7 +1423,26 @@ class NACBypass:
                     "something else re-adds it",
                     route, command, (done.stderr or "").strip()
                     or "exit %d" % done.returncode)
-        self._route_displaced = []
+                # **And it reaches the answer, not only the log.** This
+                # loop is the precedent `stop()`'s own docstring cites
+                # -- "a route the teardown cannot put back must not be
+                # one it claims to have kept" -- and it read the exit
+                # status, warned, and then cleared the whole list and
+                # let `_stop_the_sequence` answer `torn-down`. So the
+                # ruling was applied to the *log* here and to the
+                # *answer* nowhere, and on a drop box the displaced
+                # route is the host's own default: a refused replay with
+                # `_route_taken` already deleted leaves the device with
+                # no way off the box at all, under "has been torn down"
+                # in the one durable record of an irreversible move.
+                # Measured on a real kernel, and the mutation that kept
+                # the list survived 141 tests.
+                self._teardown_left.append(
+                    "the route %r this sequence displaced is not back" % route)
+                kept.append((flag, route))
+        # Only the legs that replayed are forgotten, so a later stop
+        # tries the rest rather than nothing.
+        self._route_displaced = kept
         if self._keep_addr_was is not None:
             # Each device back to **what it was**, which is not the same
             # value for all of them: an operator who had already raised
@@ -1399,6 +1454,11 @@ class NACBypass:
                         "nac_bypass: %s could not be put back to %r, so this "
                         "teardown has left its own setting on %s",
                         _keep_addr_path(device), was, device)
+                    # The third sibling: its answer was read and warned
+                    # about and still did not reach the verdict.
+                    self._teardown_left.append(
+                        "%s is still this rung's setting and not the %r it "
+                        "had" % (_keep_addr_path(device), was))
             self._keep_addr_was = None
 
         # Re-enable EAPOL forwarding (was not flushed from filter table)
@@ -1429,8 +1489,13 @@ class NACBypass:
         # three lines above.
         self._go_live()
 
-        self._phase = "idle"
         if self._teardown_left:
+            # **Not `idle`.** `status` reports the phase and nothing
+            # else about this, so after a failed teardown it read
+            # exactly like a clean one and like an object that never
+            # started -- on a bridge still wearing the host's MAC and
+            # its IP.
+            self._phase = "failed"
             self._installed = True
             logger.error(
                 "nac_bypass: the teardown could not undo %d of the things it "
@@ -1439,6 +1504,7 @@ class NACBypass:
                 "again",
                 len(self._teardown_left), "; ".join(self._teardown_left))
             return
+        self._phase = "idle"
         self._installed = False
         logger.info("NAC bypass rules cleared, original MAC restored, bridge transparent")
 

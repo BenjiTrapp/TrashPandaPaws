@@ -164,7 +164,23 @@ class IdentityTrigger(object):
         if request is None:
             request = {"version": handoff.STATE_VERSION}
         request["taken"] = time.time()
-        request["started"] = bool(started)
+        # **Adopted upward only**, which is the rule
+        # `_way_out_publish_state` applies to the window's `spent` one
+        # file over. `started` defaults False and was written
+        # unconditionally, so one ordinary `taken(detail)` turned
+        # `was_started()` True -> False and `identity_taken()` from the
+        # host's MAC -> None: the restore path disarmed for an implant
+        # that has already taken an authenticated workstation's
+        # address, with the one-shot meaning there is nothing left to
+        # try. `victim_mac` is kept for exactly that reason -- "it is
+        # the record of an irreversible move" -- and became unreachable,
+        # because `identity_taken()` gates on `started is True`.
+        #
+        # Every caller today is guarded by `if not attempt["restoring"]`
+        # and the active path always passes `started=True`, so the field
+        # exposure was nil. The defect is that nothing here enforced it,
+        # and a sixth caller costs the one durable record.
+        request["started"] = bool(started) or request.get("started") is True
         # Which host's identity was taken, so a restore can refuse a
         # different one. Kept rather than overwritten with "" by a later
         # write, because it is the record of an irreversible move.

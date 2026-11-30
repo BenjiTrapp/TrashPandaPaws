@@ -128,6 +128,11 @@ def _compiles(target: pathlib.Path, text: str) -> bool:
         return True
     except SyntaxError:
         return False
+    except ValueError:
+        # `compile` raises this for a null byte in the source, which is
+        # not a syntax error and used to propagate out of `run()` and
+        # lose the whole run. Not Python either way.
+        return False
 
 
 def _importable(target: pathlib.Path, timeout: int):
@@ -140,12 +145,11 @@ def _importable(target: pathlib.Path, timeout: int):
     status is non-zero, and the tool said `caught` about a line no
     assertion exercised.
 
-    Calibrated on the **baseline**: if the target cannot be imported as
-    a module even unmutated -- a script, a file outside a package, a
-    module with side effects a bare import will not survive -- this
-    answers `None` and the check is skipped, so the probe can never
-    turn a whole run into "no verdict" for a reason that has nothing to
-    do with the mutations.
+    Calibrated on the **baseline**, twice, and the run is *refused*
+    when it cannot be calibrated rather than carrying on without it:
+    skipping the check is how round 43's false `caught` came back for
+    every target this cannot name as a module, which is every target
+    when the tool is run from anywhere but the repository root.
     """
     try:
         name = target.resolve().with_suffix("").relative_to(
@@ -217,8 +221,38 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # once on the unmutated file so the probe below cannot misread
         # a target that was never importable that way.
         loads = _importable(target, timeout)
-        print("  baseline green (%s%s)"
-              % (why, "" if loads else ", import not probed"), flush=True)
+        if loads is not True:
+            # **Refused, not noted.** The first form of this printed
+            # ", import not probed" and carried on -- and with `loads`
+            # falsy the per-mutation probe below is skipped, so round
+            # 43's false `caught` came straight back for any target
+            # this cannot name as a module. Measured: the same tool, the
+            # same target, the same import-breaking mutation, run from
+            # the repository root and from a scratch directory with an
+            # absolute path, answered `NO VERDICT` and `caught`. A
+            # reviewer invoking it from anywhere but the root got the
+            # strongest claim this tool makes over a run where no
+            # assertion executed, at exit 0.
+            print("  THE IMPORT PROBE COULD NOT BE CALIBRATED (%s) -- a "
+                  "mutation that breaks this file's import would read as "
+                  "`caught`, so nothing is measured. Run from the "
+                  "repository root."
+                  % ("the target is not importable as a module from %s"
+                     % pathlib.Path.cwd() if loads is None
+                     else "it does not import even unmutated"), flush=True)
+            return 1
+        # Asked **twice**, because one sample is not a calibration: a
+        # target whose import is not idempotent -- it writes a file,
+        # binds a socket, starts a thread -- answers True then False,
+        # and every mutation after it reads `NO VERDICT`, which is what
+        # this function's own docstring said could never happen.
+        if _importable(target, timeout) is not True:
+            print("  THE IMPORT PROBE IS NOT REPEATABLE -- importing this "
+                  "file twice does not answer the same way, so the probe "
+                  "cannot tell a broken mutation from a side effect",
+                  flush=True)
+            return 1
+        print("  baseline green (%s)" % why, flush=True)
 
         caught = survived = missing = unusable = 0
         for name, find, replace in mutations:
@@ -238,7 +272,7 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                 continue
             write(mutated)
             try:
-                if loads and _importable(target, timeout) is False:
+                if _importable(target, timeout) is not True:
                     print("  %-44s NO VERDICT (the mutated module will not "
                           "import, so no assertion ran)" % name, flush=True)
                     unusable += 1

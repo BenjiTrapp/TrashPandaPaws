@@ -32,17 +32,32 @@ RestartSec=10
 # **600 and not 330, because this unit's teardown is three components
 # and not one.** `_stop_each` walks them in sequence, and on a shipped
 # install this unit holds the duplicate-beacon guard and runs the
-# embedded beacon as well as the bridge:
+# embedded beacon as well as the bridge. Each summand measured rather
+# than reasoned, after a review found all three of the previous
+# comment's numbers wrong:
 #
-#   the radio rung's rollback   ~305 s  (ten commands at 30 s, +5 s join)
-#   nac_bypass.stop()           ~130 s  (the DHCP release at 60 s, the
-#                                        rest bounded by the kernel)
-#   bridge teardown              ~30 s
+#   the radio rung's rollback   ~300 s   measured: `Beacon.stop()` runs
+#       it on the stopping thread, *after* `join(timeout=5)`, and it
+#       issued 10 commands through `_radio_run`, every one bounded at
+#       `_RADIO_TIMEOUT = 30`. The count is not fixed -- the
+#       address-removal loop runs two commands per candidate -- so this
+#       is 30 s times however many addresses the radio carries, plus
+#       eight.
+#   nac_bypass.stop()           ~100 s   measured: one command waits on
+#       the network, the DHCP release, now bounded at
+#       `_NAC_DHCP_TIMEOUT = 90` (not the 60 the previous comment
+#       claimed while citing the constant by name). The rest --
+#       `ip`, `ebtables`, `arptables`, `iptables`, `sysctl` -- answer in
+#       milliseconds or fail fast.
+#   bridge teardown              ~1 s    measured at 0.05 s; the ~30 s
+#       the previous comment claimed is not bounded by anything in it,
+#       because nothing in it waits.
 #
-# 330 was one component's budget on a unit that owns three. Each
-# summand is bounded -- the DHCP release carries
-# `_NAC_DHCP_TIMEOUT` now, which it did not -- so this is a sum and
-# not a guess, and systemd still kills a genuinely stuck process.
+# The 5 s `join` is not a bound on the rollback: the beacon's *loop*
+# thread is abandoned there (it is a daemon and dies with the
+# interpreter), and the rollback runs on the thread calling `stop()`.
+# Measured, because the previous comment said the 90 s default was what
+# cut the rollback short and that was never true.
 TimeoutStopSec=600
 
 StandardOutput=journal

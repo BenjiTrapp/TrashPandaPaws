@@ -256,6 +256,67 @@ class TestTheTrigger(IdentityCase):
         trigger.taken("nothing to record")
 
 
+class TestTheLatchIsNotDemotedByALaterWrite(IdentityCase):
+    """`started: true` is adopted upward only, like the window's `spent`.
+
+    `taken()`'s `started` argument defaults False and was written
+    unconditionally, so one ordinary `taken(detail)` turned
+    `was_started()` True -> False and `identity_taken()` from the host's
+    MAC -> None. `victim_mac` is kept for exactly that reason -- its own
+    docstring says "it is the record of an irreversible move" -- and
+    became unreachable, because `identity_taken()` gates on `started is
+    True`.
+
+    In the field: the implant has taken an authenticated workstation's
+    MAC, `main.py` puts its own back on shutdown, and with the restore
+    path disarmed the next boot sees a port latched to the victim's
+    address now showing the implant's own -- with the one-shot meaning
+    there is nothing left to try. That is the harm `was_started()`
+    exists to prevent.
+
+    Every caller today is guarded by `if not attempt["restoring"]` and
+    the active path always passes `started=True`, so the exposure was
+    nil. The defect was that nothing in `taken()` enforced it.
+    """
+
+    def test_a_later_write_cannot_demote_a_taken_identity(self):
+        from software.scout.trigger import IdentityTrigger
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        trigger.taken("nac_bypass took aa:bb:cc:dd:ee:ff", started=True,
+                      victim_mac="aa:bb:cc:dd:ee:ff")
+        self.assertTrue(trigger.was_started())
+        self.assertEqual(trigger.identity_taken(), "aa:bb:cc:dd:ee:ff")
+
+        # An ordinary later write, of the shape three callers make.
+        trigger.taken("the implant shut down 12 s into the sequence")
+
+        self.assertTrue(
+            trigger.was_started(),
+            "one later `taken(detail)` disarmed the restore path for an "
+            "implant that has already taken the host's identity")
+        self.assertEqual(
+            trigger.identity_taken(), "aa:bb:cc:dd:ee:ff",
+            "the MAC is kept and became unreachable, because "
+            "`identity_taken()` gates on `started`")
+        self.assertIn("shut down", self.request()["detail"],
+                      "the newer detail was not kept")
+
+    def test_a_first_write_that_took_nothing_still_says_so(self):
+        # The other side: `started` false stays false until something
+        # actually takes the identity, or the one-shot would arm the
+        # restore path for a sequence that never ran.
+        from software.scout.trigger import IdentityTrigger
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        trigger.taken("nac_bypass did not take the host's identity")
+
+        self.assertFalse(trigger.was_started())
+        self.assertIsNone(trigger.identity_taken())
+
+
 class TestMainStartsTheBypassOnRequest(IdentityCase):
     """The poll in `software/main.py`, which owns the component.
 

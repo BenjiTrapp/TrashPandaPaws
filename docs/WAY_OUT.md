@@ -541,20 +541,29 @@ the state directory and `software/main.py` polls it.
   drop an IPv4 address. So the teardown deletes what it added by name,
   releases the lease it took, and does **not** flush the bridge — a
   flush takes an operator's own address with it, which is why neither
-  client here runs `dhclient`'s own script. **Every one of those
-  commands' answers is read**: a step the kernel refuses leaves its own
-  record set, so a later stop can try again, the log names what is
-  still on the bridge, and rung 4's answer and the trail say the
+  client here runs `dhclient`'s own script. **Every step's answer is
+  read** — all seven of them: the MAC, the address, the route, the
+  lease, the `bridge-nf` setting, each `keep_addr_on_down`, and each
+  default route the sequence displaced. A step the kernel refuses
+  leaves its own record set, so a later stop on the same object can try
+  again; the log names what is still on the bridge; `status` reports
+  the phase as `failed`; and rung 4's answer and the trail say the
   teardown *failed* rather than that it finished. This used to be one
   unconditional "original MAC restored, bridge transparent" over a
-  bridge still wearing the host's MAC and its address — measured.
-  Two residues it cannot be precise about: the four `OUTPUT … -j DROP`
+  bridge still wearing the host's MAC and its address — measured, and
+  then measured again one round later with the exit status read for
+  four of the seven and the answer still saying `torn-down`.
+
+  The residues it cannot be precise about: the four `OUTPUT … -j DROP`
   rules come off by spec, so a teardown that installed none of them
   removes the first rule matching each spec whoever added it (an
   in-memory ledger would be worse — a fresh process after a restart
   would then leave this implant's own egress dropped for good, and
-  `iptables` cannot say who added a rule); and a lease release that
-  does not reach the server leaves the lease held until it expires. **Nor does it flush a
+  `iptables` cannot say who added a rule); a lease release that does
+  not reach the server leaves the lease held until it expires; and
+  "a later stop can try again" is true of the object and not of the
+  system — a restart builds a new one and the ledger is gone, so what
+  the log said is all that is left. **Nor does it flush a
   table.** It used to run `ebtables -t nat -F` and `iptables -t nat -F`,
   which take every NAT rule on the device — an operator's `MASQUERADE`
   for their own uplink, a `DNAT` for a listener — on a device where

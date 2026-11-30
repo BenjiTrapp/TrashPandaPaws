@@ -105,9 +105,11 @@ def _check_agent_beacon_conflict(config) -> None:
 def _stop_the_sequence(bypass) -> str:
     """Stop a running NAC bypass; say which of three things happened.
 
-    Two callers in rung 4 -- a restore that finds a different host on the
-    port, and the deadline -- and both want the same two things in the
-    same order.
+    **Three** callers in rung 4 -- a restore that finds a different host
+    on the port, the deadline, and the shutdown hook, whose own
+    docstring calls itself "the third caller of `_stop_the_sequence`"
+    -- and all three want the same two things in the same order. Two,
+    in this sentence, until a review counted them.
 
     **`_running` first and always**, because that is the half that stops
     the sequence: `_run_sequence` reads the flag twice, the second time
@@ -132,7 +134,7 @@ def _stop_the_sequence(bypass) -> str:
     address still on the bridge" the same answer, and both callers print
     a sentence from it -- one of them into `trigger.taken`'s `why`, which
     is the one durable record of an irreversible move. `"nothing"`,
-    `"torn-down"`, `"failed"`.
+    `"torn-down"`, `"failed"`. All three callers print from it.
 
     And `"failed"` is not only a raise. `stop()`'s commands that undo
     the identity answer a bool rather than raising, so until it reported
@@ -140,9 +142,9 @@ def _stop_the_sequence(bypass) -> str:
     still wearing the host's MAC and its address. `_teardown_left` is
     that report.
 
-    Never raises: both callers run on this process's own thread, and a
-    teardown that cannot run must not cost the record of an irreversible
-    move.
+    Never raises: all three callers run on this process's own thread,
+    and a teardown that cannot run must not cost the record of an
+    irreversible move.
     """
     bypass._running = False
     if not getattr(bypass, "_installed", False):

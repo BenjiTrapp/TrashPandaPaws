@@ -3740,10 +3740,18 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("but which one wins is not a toss-up",
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
-        self.claim("**every one of those commands' answers is read**",
+        self.claim("**every step's answer is read**",
+                   "all seven of them",
+                   "that every teardown step's answer is read")
+        self.claim("a step the kernel refuses leaves its own record set",
                    "the teardown *failed* rather than that it finished",
                    "that a refused teardown step is not reported as done")
-        self.claim("two residues it cannot be precise about",
+        # **Anchored without the number**, and the number checked
+        # separately. The first form anchored on "two residues it cannot
+        # be precise about" -- so correcting the count to the real one
+        # failed the suite, which is the pins-the-defect shape this file
+        # has been bitten by. Measured.
+        self.claim("the residues it cannot be precise about",
                    "removes the first rule matching each spec",
                    "what the teardown cannot be precise about")
         self.claim("so a killed publish leaves the whole file",
