@@ -2410,6 +2410,200 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn(theirs, self.kernel_table_routes,
                       "this test needs the operator's route untouched")
 
+    def test_a_record_with_nothing_displaced_does_not_outlive_the_rung(self):
+        # The ordinary deployment displaces nothing -- an empty table
+        # 100 -- and the record's removal was gated on a displacement,
+        # so the file became immortal: `installed` alone is a truthy
+        # record, and the sweep's "no mark was left, and a route it
+        # displaced was still recorded" branch then wrote `rolled: true`
+        # on the trail at **every start, for ever**, about a route
+        # nobody displaced. Measured over three restarts. That is the
+        # harm the give-up counter exists to stop, one branch over, as a
+        # positive claim rather than a complaint.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.assertEqual(self.kernel_table_routes, [])
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        record = beacon._radio_ledger()
+        self.assertEqual(record["displaced"], "",
+                         "this test is about an install that displaced "
+                         "nothing: %r" % (record,))
+
+        beacon.stop()
+
+        self.assertIsNone(beacon._radio_ledger(),
+                          "the record outlived the rung whose route it "
+                          "describes")
+        # And three starts afterwards say nothing about a sweep, because
+        # there is nothing to sweep.
+        for start in (1, 2, 3):
+            with self.subTest(start=start):
+                again = self.beacon(tap=self.open_ssid())
+                self.onboard(again)
+                self.radio(again)
+                again._way_out_sweep_radio()
+                self.assertEqual(
+                    [entry for entry in self.trail(again)
+                     if entry.get("event") == "sweep"], [],
+                    "a clean box wrote a sweep line claiming a route had "
+                    "been displaced and rolled back")
+
+        # And the same state reached the other way, which is the one the
+        # file exists for: a process **killed** after an install that
+        # displaced nothing, so the record is still there and its
+        # `displaced` is empty. The sweep's branch asked whether a
+        # record existed rather than whether a route had been
+        # displaced, so this is where the false line came from.
+        killed = self.beacon(tap=self.open_ssid())
+        self.onboard(killed)
+        self.radio(killed)
+        self.assertNotIn("[error]", killed._exec_egress("radio"))
+        self.assertEqual(killed._radio_ledger()["displaced"], "")
+        del self.kernel_rules[:]            # something else took the marks
+        self.kernel_addresses.clear()
+
+        after = self.beacon(tap=self.open_ssid())
+        self.onboard(after)
+        ran = self.radio(after)
+        after._way_out_sweep_radio()
+
+        self.assertEqual(
+            [entry for entry in self.trail(after)
+             if entry.get("event") == "sweep"], [],
+            "a record of an install that displaced nothing was reported "
+            "as a route rolled back")
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route replace" in c], [])
+
+    def test_the_replay_will_not_take_out_a_route_it_does_not_know(self):
+        # The record carries `installed` for exactly this question --
+        # it is how a later process tells its own route from an
+        # operator's -- and the install asked it while the replay did
+        # not. Measured: an operator's *newer* default, put in table 100
+        # after the install and before the sweep, destroyed by `ip route
+        # replace` of a route from the last deployment, with
+        # `route_left: ""` and a clean line on the trail. The window is
+        # unbounded -- a power cut, or the block turned off and on
+        # between deployments, which the page tells an operator to do.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        # The process is killed, and the operator puts a different route
+        # in that table before the next one starts.
+        newer = "default via 10.88.0.9 dev wlan0"
+        self.kernel_table_routes[:] = [newer]
+        self.kernel_addresses["10.88.0.1"] = 24
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        ran = self.radio(restarted)
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            restarted._way_out_sweep_radio()
+
+        joined = [" ".join(argv) for argv in ran]
+        self.assertEqual([c for c in joined if "route replace" in c], [],
+                         "the replay took out a route it does not know: %r"
+                         % (joined,))
+        self.assertEqual(self.kernel_table_routes, [newer],
+                         "the operator's newer route was destroyed")
+        self.assertIn("neither this rung's own route nor nothing",
+                      "\n".join(logs.output))
+        swept = [entry for entry in self.trail(restarted)
+                 if entry.get("event") == "sweep"][-1]
+        self.assertEqual(swept["route_left"], newer,
+                         "the sweep said nothing about the route it found "
+                         "instead: %r" % (swept,))
+        self.assertFalse(swept["rolled"])
+        self.assertIsNotNone(
+            restarted._radio_ledger(),
+            "the record of a displacement nothing has put back was dropped")
+
+    def test_a_repeats_clean_stop_puts_back_the_first_attempts_route(self):
+        # The file carried a displacement across a repeat and the
+        # in-memory ledger did not, so in a **second** process -- the
+        # ordinary case, since the file exists because the first one
+        # died -- the rollback replayed nothing, removed nothing, and
+        # returned "every step the rung could have taken has been rolled
+        # back". That is the path with no next start to heal it:
+        # `systemctl stop`, an operator pulling the box, and a complete
+        # removal, which now deletes the record.
+        first = self.beacon(tap=self.open_ssid())
+        self.onboard(first)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.kernel_addresses["10.77.0.9"] = 24     # keeps their route alive
+        self.radio(first)
+        self.assertNotIn("[error]", first._exec_egress("radio"))
+
+        second = self.beacon(tap=self.open_ssid())
+        self.onboard(second)
+        self.radio(second, lease=self.a_lease(router="192.168.9.254"))
+        self.assertNotIn("[error]", second._exec_egress("radio"))
+        self.assertEqual(second._radio_displaced, theirs,
+                         "the second process never learned what the first "
+                         "one displaced: %r" % (second._radio_displaced,))
+
+        second.stop()
+
+        self.assertIn(theirs, self.kernel_table_routes,
+                      "a repeat's clean stop abandoned the operator's "
+                      "route: %r" % (self.kernel_table_routes,))
+        self.assertIsNone(second._radio_ledger())
+
+    def test_the_give_up_count_is_not_reset_by_a_later_install(self):
+        # `displaced` is carried across a later install's write and
+        # `tries` was not, so three starts that could not put a route
+        # back got a fresh budget from the next successful rung-3
+        # attempt -- an unbounded bound, on a device that keeps climbing
+        # the rung, and with a stale route that is an indefinitely
+        # repeated clobber.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        theirs = "default via 10.77.0.1 dev wlan0"
+        self.kernel_table_routes[:] = [theirs]
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        record = beacon._radio_ledger()
+        record["tries"] = 2
+        beacon._way_out_write("way_out_radio.route", record)
+
+        # A second attempt of the rung, which rewrites the record.
+        self.radio(beacon, lease=self.a_lease(router="192.168.9.254"))
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        kept = beacon._radio_ledger()
+        self.assertEqual(kept["displaced"], theirs)
+        self.assertEqual(kept["tries"], 2,
+                         "the failed-replay count was reset by a later "
+                         "install, so the bound is not a bound: %r"
+                         % (kept,))
+
+    def test_a_mark_that_cannot_be_read_still_leaves_a_line(self):
+        # This branch logged and returned, so there was no sweep line at
+        # all -- which an operator reading the trail cannot tell from
+        # "there was nothing to sweep", while a displacement may be on
+        # record and an unknown route in the table. `ip` missing from a
+        # unit's PATH is the failure this branch exists for.
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        with mock.patch.object(beacon, "_radio_marked", lambda: None):
+            with self.assertLogs("raccoon.c2", level="WARNING"):
+                beacon._way_out_sweep_radio()
+
+        swept = [entry for entry in self.trail(beacon)
+                 if entry.get("event") == "sweep"]
+        self.assertTrue(swept, "no line at all, which reads as nothing to "
+                               "sweep")
+        self.assertFalse(swept[-1]["rolled"])
+        self.assertIn("could not be asked", swept[-1]["why"])
+
     def test_a_ledger_outlives_the_branch_that_deletes_the_marks(self):
         # The replay sat at the bottom of the last branch, so the branch
         # that deletes the marks and releases the client returned

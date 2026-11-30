@@ -2605,9 +2605,14 @@ class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(path, removed,
                               "%s outlives a complete removal" % path)
-        # And the radio rung's own client pid file, which is a constant
-        # in the beacon rather than a module attribute.
-        self.assertIn("/run/raccoon-radio.pid", removed)
+        # And the radio rung's own client pid file, **from the
+        # constant**: this was the literal `/run/raccoon-radio.pid` held
+        # against the *text* of `beacon.py`, which a comment mentioning
+        # the path satisfies -- the species this file has moved four
+        # other readers off.
+        self.assertIn(beacon_mod._WAY_OUT_RADIO_PID, removed,
+                      "the rung's own client pid file outlives a complete "
+                      "removal")
         # **And the state directory**, which the pid paths distracted
         # from: `way_out_radio.route` is the one file in this feature
         # *designed* to outlive its process, so after a complete removal
@@ -2622,19 +2627,21 @@ class TestWhatIsInstalledCanBeRemoved(unittest.TestCase):
                         "nothing of the state directory is removed")
         import fnmatch
 
+        # Every name from a constant, including the two the beacon owns:
+        # they were spelled out here, so renaming either left this test
+        # passing about a file that no longer exists -- measured by
+        # mutation.
         for name in (handoff.BORROW_NAME, handoff.TRAIL_NAME,
                      handoff.STATE_NAME, handoff.DOCUMENT_NAME,
-                     handoff.IDENTITY_NAME, "way_out_radio.lease",
-                     "way_out_radio.route"):
+                     handoff.IDENTITY_NAME,
+                     beacon_mod._WAY_OUT_RADIO_LEASE_NAME,
+                     beacon_mod._WAY_OUT_RADIO_ROUTE_NAME):
             with self.subTest(name=name):
                 self.assertTrue(
                     any(fnmatch.fnmatch("/opt/raccoon/state/%s" % name,
                                         pattern) for pattern in patterns),
                     "%s outlives a complete removal: %r" % (name, patterns))
-        self.assertIn("/run/raccoon-radio.pid",
-                      (REPO_ROOT / "software/c2/beacon.py").read_text(),
-                      "the path uninstall.sh removes is not the one the "
-                      "rung writes")
+
 
 
 class TestAUnitThatExitsOnPurposeDoesNotRestartForEver(unittest.TestCase):
@@ -2672,9 +2679,24 @@ class TestAUnitThatExitsOnPurposeDoesNotRestartForEver(unittest.TestCase):
                 declared = [line.strip() for line
                             in (REPO_ROOT / unit).read_text().splitlines()
                             if line.strip().startswith("Restart=")]
-                code = (REPO_ROOT / source).read_text()
+                # The premise, from the **parsed** source: a comment
+                # mentioning `sys.exit(0)` satisfies a text search,
+                # which is the species this file has moved four other
+                # readers off.
+                import ast
+
+                tree = ast.parse((REPO_ROOT / source).read_text())
+                exits = [node for node in ast.walk(tree)
+                         if (isinstance(node, ast.Call)
+                             and isinstance(node.func, ast.Attribute)
+                             and node.func.attr == "exit" and node.args
+                             and isinstance(node.args[0], ast.Constant)
+                             and node.args[0].value == 0)
+                         or (isinstance(node, ast.Return)
+                             and isinstance(node.value, ast.Constant)
+                             and node.value.value == 0)]
                 self.assertTrue(
-                    "sys.exit(0)" in code or "    return 0" in code,
+                    exits,
                     "%s no longer exits 0 on purpose, so this test is "
                     "about the wrong unit" % source)
                 self.assertEqual(declared, ["Restart=on-failure"],

@@ -343,11 +343,21 @@ alone and still say what is in the table, because a trail line reading
 omission. A table that could not be read at all is `null` there, not
 `""`.
 
-And one thing the record cannot survive: switching `c2.way_out.enabled`
-off. The state directory is then not read or written at all, so an
-operator's displaced route stays displaced with nothing left to put it
-back. Roll the rung back, or turn the block off between deployments
-rather than during one.
+And one thing the record **does** survive, which an earlier version of
+this paragraph had backwards: switching `c2.way_out.enabled` off. The
+state directory is then not read or written at all, so the file stays
+and an operator's displaced route stays displaced — and turning the
+block back on, later or on the next deployment, finds that record
+waiting. That is safe now and was not: the replay puts a route back only
+over the route **this rung installed**, or over an empty table, so a
+default somebody else has put there since is named rather than
+overwritten. Roll the rung back before you turn the block off, or accept
+that the route comes back whenever the block does.
+
+A custom `state_dir` is also outside what `uninstall.sh` removes, which
+only knows `/opt/raccoon/state`. If you moved it, remove it by hand —
+`way_out_borrow.json` is the file that can hold a third party's captured
+password.
 
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left

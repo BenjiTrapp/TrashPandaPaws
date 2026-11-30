@@ -3799,12 +3799,18 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("the two branches that **refuse** to act",
                    "still say what is in the table",
                    "what a refusing sweep reports")
-        self.claim("and one thing the record cannot survive",
+        self.claim("and one thing the record **does** survive",
                    "switching `c2.way_out.enabled` off",
-                   "what the displaced-route record cannot survive")
-        self.claim("the state directory is then not read or written",
-                   "stays displaced with nothing left to put it back",
-                   "what switching the block off costs")
+                   "what the displaced-route record survives")
+        self.claim("that is safe now and was not",
+                   "over the route **this rung installed**",
+                   "what the replay will and will not overwrite")
+        self.claim("a custom `state_dir` is also outside",
+                   "only knows `/opt/raccoon/state`",
+                   "what uninstall.sh does not reach")
+        self.claim("if you moved it, remove it by hand",
+                   "can hold a third party's captured",
+                   "why a moved state directory matters")
         self.claim("the kernel's own cleanup is **per device and per last "
                    "address**",
                    "loses every route through it",

@@ -46,7 +46,15 @@ _UNAVAILABLE = []                                       # type: list
 
 
 def already_running() -> bool:
-    """Whether another live process holds the guard. Raises nothing.
+    """Whether a lock on the guard file is held. Raises nothing.
+
+    **Not "another" process**, which is what this said: `flock` attaches
+    to the open file description, so the holder's own second descriptor
+    is refused too -- measured, this answers True in the process that
+    holds it. Nothing in production asks, and an operator asking from a
+    shell is asking about another process by construction; the sentence
+    is corrected rather than the behaviour, because a reader who needs
+    "is it mine" has `holds_the_guard`.
 
     **`guard_unavailable()` beside it**, because a process that cannot
     open the file at all learns nothing about who holds it: this answers
