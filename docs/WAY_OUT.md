@@ -338,7 +338,8 @@ what the rung installed.
 Every branch of the sweep that *acts* replays it, including the one that
 finds no address left to remove: that branch deletes the marks, so a
 sweep that returned before the replay took the last chance to use the
-record with it. The two branches that **refuse** to act — a mark this
+record with it. The three branches that **refuse** to act — the
+kernel could not be asked whether the rung was left up, a mark this
 sweep cannot place, marks on more than one device — leave the record
 alone and still say what is in the table, because a trail line reading
 `route_left: ""` about a table nobody looked in is the same lie by
@@ -369,15 +370,34 @@ key, not the spelling.** Two things live in that key and are easy to
 miss by reading `ip route show`: a route at a different `metric` or a
 different `tos` is a *different* route and is left alone — measured,
 both coexist with this rung's own and `ip route replace` does not touch
-them. And a **non-unicast** default shares the key exactly:
-`blackhole default`, `unreachable default`, `prohibit default` and
-`throw default` are printed with the type first, so a reader looking for
-`default` at the start of the line misses them, while `ip route add
-default via … table 100` beside one answers `File exists` and `replace`
-destroys it. A fail-closed table 100 — *"if the VPN is down, drop it"* —
-is one of the commonest reasons to have one, so that is the shape this
-rung has to get right: it records the kill-switch, puts it back, and
-`ip route replace blackhole default table 100` is how.
+them. And a **typed** route shares the key exactly, while
+`ip route show` prints it with the type first — so a reader looking for
+`default` at the start of the line misses every one of the eight. What
+each does to this rung's install, measured with one of them in table
+100:
+
+| in table 100 | `ip route add default via … table 100` beside it |
+|---|---|
+| `local default dev lo` | `File exists` — and `replace` **destroys it** |
+| `blackhole`, `unreachable`, `prohibit`, `throw` | `File exists` — and `replace` destroys it |
+| `broadcast`, `anycast`, `multicast` | `Nexthop has invalid gateway` — the install **fails** |
+
+The two that matter are the two you are most likely to have. `local
+default dev lo table 100` is the canonical TPROXY recipe, in every
+transparent-proxy guide there is; a fail-closed `blackhole default` —
+*"if the VPN is down, drop it"* — is the other. Both were silently
+destroyed while the record said nothing had been displaced. They are
+recorded and put back now, and `ip route replace table 100 blackhole
+default` is how — **table first**, because `ip` parses left to right and
+a multipath spec runs to the end of the line, so an appended table is a
+syntax error for the one route shape this rung takes the trouble to
+join from `ip route show`'s continuation lines.
+
+A route held through an `ip nexthop` object is the one shape that cannot
+be put back at all: `ip route show` prints the id *and* the hop it
+resolved to, and `ip route replace` refuses the two together. That is
+reported rather than retried, and `nac_bypass` makes the same ruling
+about the main table's default.
 
 The kernel's own cleanup is **per device and per last address**, which
 is worth knowing before reading a table after a teardown: a device left
