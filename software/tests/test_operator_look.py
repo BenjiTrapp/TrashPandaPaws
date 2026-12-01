@@ -123,6 +123,49 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
         self.assertTrue((STATIC / "wallpaper.jpg").is_file(),
                         "the stylesheet links a wallpaper that is not here")
 
+    def test_every_asset_the_page_loads_is_one_that_ships_with_it(self):
+        """No CDN, no web font, no asset from anywhere but this repository.
+
+        The look was rebuilt with 63 drawn icons, which is exactly the
+        kind of change that reaches for an icon font or a sprite from a
+        CDN. Nothing does -- but a reader cannot tell that from the
+        absence of a line, so this enumerates what the page loads.
+
+        Written as "every tag that loads" rather than "no remote host
+        appears": the page legitimately NAMES remote hosts in its
+        malleable-profile library -- the profiles mimic Slack, the jQuery
+        CDN, Google and Outlook, which is the whole point of them -- and
+        it carries two click-through documentation links. Those are data
+        and navigation, not assets.
+        """
+        loads = re.findall(
+            r'<(?:script|link|img)\b[^>]*?(?:src|href)="([^"]+)"', PAGE)
+        self.assertTrue(loads, "nothing was parsed: the reader is broken")
+        for url in loads:
+            with self.subTest(url=url):
+                self.assertTrue(
+                    url.startswith("/"),
+                    "the page loads %r from off the box" % url)
+        # Each of them is served by this application, from a file that is
+        # in the repository.
+        served = {"/logo.gif": REPO / "static" / "logo.gif"}
+        for url in loads:
+            path = served.get(url) or (STATIC / url.split("/static/", 1)[-1]
+                                       if url.startswith("/static/") else None)
+            with self.subTest(url=url):
+                self.assertIsNotNone(path, "%r is served by nothing" % url)
+                self.assertTrue(path.is_file(), "%s is not in the tree" % path)
+        # And the two scripts and two stylesheets it does load are the
+        # vendored terminal and this project's own agent layer, nothing new.
+        self.assertEqual(
+            sorted(u for u in loads if u.endswith((".js", ".css"))),
+            ["/static/agent.css", "/static/agent.js", "/static/xterm.css",
+             "/static/xterm.js"])
+        for sheet in (AGENT_CSS, AGENT_JS):
+            self.assertEqual(
+                re.findall(r'(?:src|href|url\()\s*["\']?(https?://[^"\')\s]+)',
+                           sheet), [])
+
     def test_nothing_else_is_fetched_by_the_stylesheet(self):
         # No CDN, no second image, no web font: the one `url()` in the
         # sheet is the wallpaper that ships beside it.
