@@ -32,6 +32,18 @@ And the Automated Attack mode, from the empty form to a refused knock:
 They loop, so they start again on their own. The sections below are the same
 screens, still, with the detail the captions cannot carry.
 
+Twenty-two of the 36 stills come out of `tools/capture_figures.sh stills`,
+which walks `tools/storyboards/c2_tour.json`, so they are re-shot whenever
+the interface changes and they are never older than the code. The other
+fourteen -- `02b`, `02c`, `03`, `14_profile_verification`, `21`, and `30`
+through `37` -- were taken by hand, for screens no storyboard reaches
+(a GitHub Gist delivery, a Mermaid diagram, the agent drawer mid-campaign,
+the operator-shell window). They still show the interface as it looked
+**before** the 2026-12-01 re-skin: emoji where the page now draws its own
+icons, and opaque panels where it is now glass over the wallpaper. Nothing
+they say about *behaviour* has changed, but they do not show the current
+drawing, and a storyboard step for each is what would fix it.
+
 ---
 
 ## Table of Contents
@@ -112,6 +124,13 @@ says what it does under its own label and carries a keyboard shortcut
 that works; the shortcuts are `Alt` chords, so nothing changes about
 typing a command. The agent layer's **Automated Attack** button keeps the
 right-hand end of the same bar.
+
+A chord does nothing when no agent is selected, and the page cancels the
+browser's own default for it. What it cannot cancel is a chord the browser
+never delivers: on Windows and Linux, `Alt` plus a letter is how both
+Firefox and Chrome reach their own menu bar, and `Alt+D` is the address
+bar in Firefox. Where the browser keeps the chord, the menu entry is still
+one click away — the shortcut is an accelerator, never the only route.
 
 | Group | Entry | What it does | Key |
 |-------|-------|--------------|-----|

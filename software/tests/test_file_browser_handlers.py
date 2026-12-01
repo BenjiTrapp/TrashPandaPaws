@@ -164,6 +164,7 @@ const document = {
 };
 const STUBS = {};
 const _icoSaid = {};
+const ICO_FALLBACK = "warn";
 const calls = [];
 function esc(s){
   if(s==null) return "";
@@ -209,6 +210,7 @@ class TestAHostileNameStaysText(unittest.TestCase):
 
     def test_the_path_reaches_the_handler_unchanged(self):
         script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbIconFor")
                   + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 const names = %s;
@@ -244,6 +246,7 @@ console.log(JSON.stringify(seen));
 
     def test_the_cat_action_puts_the_name_in_the_input_and_nowhere_else(self):
         script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbIconFor")
                   + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 STUBS["fb-list"] = new El("div");
@@ -267,6 +270,7 @@ console.log(JSON.stringify([fired, calls]));
 
     def test_the_markup_carries_no_handler_at_all(self):
         script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbIconFor")
                   + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 STUBS["fb-list"] = new El("div");

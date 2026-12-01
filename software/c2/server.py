@@ -5083,7 +5083,6 @@ body::after{
   width:1em;height:1em;flex:none;vertical-align:-0.14em;
   stroke:currentColor;fill:none;overflow:visible;
 }
-.ico-lg{width:1.35em;height:1.35em}
 
 /* Header */
 header{
@@ -5465,24 +5464,32 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .loot-item:hover{background:var(--bg3);border-color:var(--hair)}
 .loot-ico{font-size:17px;color:var(--text2)}
-/* A row's own action button. The Listeners panel builds its Stop/Start
-   into this row with no class, and nothing reached it: measured in the
-   browser on 2026-12-01 with getComputedStyle over every button on the
-   page, three rendered the browser's default WHITE box and all three
+/* A row's own action button, and only one that has no class of its own.
+   The Listeners panel and the tunnel's server block build their
+   Stop/Start into this row bare, and nothing reached them: measured in
+   the browser on 2026-12-01 with getComputedStyle over every button on
+   the page, three rendered the browser's default WHITE box and all three
    were these. Every other unclassed button in the page is reached by its
    container's rule -- .nxc-menu button, .log-controls button,
    .pivot-controls button, .srvlog-controls button, .fb-path button,
    .side-panel-header button and the rest -- so this is the container
-   rule that was missing, not a new vocabulary. */
-.loot-item button{
+   rule that was missing, not a new vocabulary.
+
+   `:not([class])` and not a bare `.loot-item button`, because this row
+   is shared: the loot vault's own download control is a `.loot-dl` in
+   it, and a descendant selector (0,1,1) OUTRANKS that class (0,1,0). The
+   first version of this rule therefore put a box and a border round the
+   vault's bare green arrow -- unintended, and it would have made
+   docs/screenshots/19_loot_vault.png wrong. */
+.loot-item button:not([class]){
   padding:4px 12px;border-radius:5px;cursor:pointer;
   background:var(--surface2);color:var(--text);border:1px solid var(--hair);
   font-family:var(--sans);font-size:11px;transition:all 0.15s;
 }
-.loot-item button:hover:not(:disabled){
+.loot-item button:not([class]):hover:not(:disabled){
   background:rgba(255,26,26,0.14);border-color:var(--red-dim);color:var(--red);
 }
-.loot-item button:disabled{opacity:0.45;cursor:not-allowed}
+.loot-item button:not([class]):disabled{opacity:0.45;cursor:not-allowed}
 .loot-info{flex:1;min-width:0}
 .loot-name{display:block;color:var(--green);font-size:12px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loot-name:hover{text-decoration:underline}
@@ -6461,7 +6468,7 @@ header .info{font-size:11px;color:var(--text2)}
       <div class="settings-panel" id="settings-panel">
         <div class="settings-header">
           <span><svg class="ico" aria-hidden="true"><use href="#i-gear"></use></svg> Server Configuration</span>
-          <button onclick="toggleSettings()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
+          <button title="Close" onclick="toggleSettings()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
         </div>
         <div class="settings-body" id="settings-body">
           <div style="padding:20px;text-align:center;color:var(--text2)">Loading...</div>
@@ -6493,7 +6500,7 @@ header .info{font-size:11px;color:var(--text2)}
 <div class="srvlog-drawer" id="srvlog-drawer">
   <div class="srvlog-header">
     <span><svg class="ico" aria-hidden="true"><use href="#i-log"></use></svg> Server Log</span>
-    <button onclick="closeSrvLog()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
+    <button title="Close" onclick="closeSrvLog()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
   </div>
   <div class="srvlog-controls" id="srvlog-controls"></div>
   <div class="srvlog-body" id="srvlog-body"></div>
@@ -6710,7 +6717,7 @@ async function renderAgentView(id){
         <div class="side-panel" id="side-panel">
           <div class="side-panel-header">
             <span class="title" id="panel-title">Panel</span>
-            <button onclick="closePanel()">${ico('close')}</button>
+            <button title="Close this panel" onclick="closePanel()">${ico('close')}</button>
           </div>
           <div class="side-panel-body" id="panel-body"></div>
         </div>
@@ -7059,13 +7066,34 @@ function esc(s){
 // out of a fixed map in this file -- nothing a beacon reported ever
 // reaches `name`, which is why it is not escaped here.
 const _icoSaid = {};
+// What an unknown name draws: visible to an operator, impossible to
+// miss in a review, and never the name itself.
+const ICO_FALLBACK = "warn";
 function ico(name, cls){
   // A sprite fails silently: a misspelt name draws nothing at all and the
   // row merely looks a little bare, which is how a typo survives a review.
   // So it is reported, once per name, where the operator's console shows it.
-  if(!document.getElementById("i-"+name) && !_icoSaid[name]){
-    _icoSaid[name] = 1;
-    console.error("icon sprite has no #i-" + name);
+  //
+  // And it is not drawn either. `name` is a literal at almost every call
+  // site -- but not at `fbRenderList` and `fbShowDetail`, which take it
+  // from FB_ICONS keyed by the file type THE BEACON REPORTED. A property
+  // read on an object literal walks Object.prototype, so a beacon
+  // answering `"type": "constructor"` handed this function the Object
+  // constructor and `function Object() { [native code] }` went into an
+  // href. No quote can come out of Object.prototype, so nothing escaped
+  // the attribute -- but "there is no context in which a file name is
+  // code" is the rule this page is held to
+  // (software/tests/test_file_browser_handlers.py), and an attribute
+  // built out of a beacon's string is that shape. `fbIconFor` closes the
+  // lookup; this closes the helper, for every caller that comes later.
+  const known = /^[a-z0-9-]+$/.test(name)
+                && !!document.getElementById("i-" + name);
+  if(!known){
+    if(!_icoSaid[name]){
+      _icoSaid[name] = 1;
+      console.error("icon sprite has no #i-" + name);
+    }
+    name = ICO_FALLBACK;
   }
   return '<svg class="ico' + (cls ? " "+cls : "") + '" aria-hidden="true">'
     + '<use href="#i-' + name + '"></use></svg>';
@@ -7486,7 +7514,7 @@ function showAvEnumDialog(){
   panel.className = "loot-panel";
   panel.style.minWidth = "360px";
   panel.innerHTML = '<h2>'+ico("shield")+' Remote AV/EDR Enumeration</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
+    +'<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Scans a remote host via SMB using Impacket — detects installed AV/EDR via LsarLookupNames (unprivileged), named pipes, and SCM.</p>'
     +'<div class="avenum-form">'
     +'<label>Target <input id="ave-target" placeholder="10.0.0.5"></label>'
@@ -7529,7 +7557,7 @@ function showRdpDialog(){
   panel.className = "loot-panel";
   panel.style.minWidth = "380px";
   panel.innerHTML = '<h2>'+ico("display")+' Remote Desktop / VNC</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
+    +'<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Launches xfreerdp or VNC viewer on the Teamserver. Supports Pass-the-Hash via xfreerdp /pth flag.</p>'
     +'<div class="avenum-form">'
     +'<label>Mode <select id="rdp-mode" style="padding:6px 8px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:4px;font-size:12px">'
@@ -7584,7 +7612,7 @@ function showRelayKingDialog(){
   panel.className = "loot-panel";
   panel.style.minWidth = "420px";
   panel.innerHTML = '<h2>'+ico("crown")+' RelayKing — NTLM Relay Audit</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
+    +'<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Scans for NTLM relay opportunities across SMB, LDAP, HTTP, MSSQL. Identifies signing, EPA, channel binding, Ghost SPNs, NTLMv1.</p>'
     +'<div class="avenum-form">'
     +'<label>Target(s) <input id="rk-target" placeholder="10.0.0.0/24, hostname, or IP range"></label>'
@@ -7677,7 +7705,7 @@ function showResponderDialog(){
   panel.className = "loot-panel";
   panel.style.minWidth = "400px";
   panel.innerHTML = '<h2>'+ico("antenna")+' Responder — LLMNR/NBT-NS/mDNS Poisoner</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
+    +'<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Poisons LLMNR, NBT-NS, and mDNS to capture Net-NTLM hashes. Use Analyze mode (-A) first to observe traffic without poisoning.</p>'
     +'<div class="avenum-form">'
     +'<label>Interface <input id="rsp-iface" placeholder="eth0" value="eth0"></label>'
@@ -7753,7 +7781,7 @@ async function showBeaconGen(){
   panel.style.minWidth = "480px";
   panel.style.maxWidth = "600px";
   panel.innerHTML = '<h2>'+ico("rocket")+' Beacon Generator</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
+    +'<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Generate an obfuscated Python beacon payload. Multiple compression and encoding layers make static detection harder.</p>'
     +'<div class="avenum-form">'
     +'<div class="nxc-section" style="padding:8px 0 4px">Transport Protocols</div>'
@@ -8485,7 +8513,7 @@ http-get {               # Block definitions
 
   overlay.innerHTML = `
 <div class="c2pe-panel">
-  <button class="c2pe-close" onclick="_c2ProfileSource=this.closest('.c2pe-panel').querySelector('textarea').value;this.closest('.c2pe-overlay').remove()">${ico('close')}</button>
+  <button class="c2pe-close" title="Close the editor; the draft is kept" onclick="_c2ProfileSource=this.closest('.c2pe-panel').querySelector('textarea').value;this.closest('.c2pe-overlay').remove()">${ico('close')}</button>
   <div class="c2pe-topbar">
     <h2>${ico('shield')} Malleable C2 Profile Editor</h2>
     <button class="c2pe-lint-btn" onclick="c2peLint()">${ico('bolt')} Lint</button>
@@ -9262,7 +9290,7 @@ function showC2Library(){
      </div>`
   ).join("");
   ol.innerHTML = `<div class="c2pe-lib-panel">
-    <button class="c2pe-lib-close" onclick="this.closest('.c2pe-lib-overlay').remove()">${ico('close')}</button>
+    <button class="c2pe-lib-close" title="Close" onclick="this.closest('.c2pe-lib-overlay').remove()">${ico('close')}</button>
     <div class="c2pe-lib-hdr">
       <h3>${ico('books')} Profile Library</h3>
       <input type="text" placeholder="Search profiles..." oninput="c2peLibFilter(this.value)">
@@ -9297,7 +9325,7 @@ function showBurpImport(){
   overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
   overlay.innerHTML = `
 <div class="burp-panel">
-  <button class="loot-close" onclick="this.closest('.burp-overlay').remove()">${ico('close')}</button>
+  <button class="loot-close" title="Close" onclick="this.closest('.burp-overlay').remove()">${ico('close')}</button>
   <h3>${ico('search')} Import from Burp Suite</h3>
   <p style="font-size:11px;color:var(--text2);margin:0 0 12px">Paste a raw HTTP request and its response from Burp Suite, ZAP, or any proxy. A Malleable C2 profile will be generated that mimics this traffic pattern.</p>
 
@@ -9531,6 +9559,15 @@ const FB_ICONS = {
   binary:"cpu", cert:"cert", database:"database", file:"doc"
 };
 
+/** The sprite name for a file type a beacon reported, or the plain-file
+ *  one. An own-property read: `FB_ICONS[type]` walks Object.prototype, so
+ *  a reported type of "constructor" or "toString" answered with a
+ *  function whose source then went on to be interpolated into markup. */
+function fbIconFor(type){
+  return Object.prototype.hasOwnProperty.call(FB_ICONS, type)
+    ? FB_ICONS[type] : FB_ICONS.file;
+}
+
 function fbFormatSize(bytes){
   if(bytes < 1024) return bytes + " B";
   if(bytes < 1048576) return (bytes/1024).toFixed(1) + " KB";
@@ -9550,9 +9587,9 @@ function openFileBrowser(path){
       <div class="fb-tree" id="fb-tree"></div>
       <div class="fb-main">
         <div class="fb-path">
-          <button onclick="openFileBrowser(parentDir(fbPath))">${ico('arrow-up')}</button>
+          <button title="Up one directory" onclick="openFileBrowser(parentDir(fbPath))">${ico('arrow-up')}</button>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` + esc(fbPath) + `</span>
-          <button onclick="openFileBrowser(fbPath)">${ico('refresh')}</button>
+          <button title="Reload this directory" onclick="openFileBrowser(fbPath)">${ico('refresh')}</button>
         </div>
         <div class="fb-upload-zone" id="fb-drop" onclick="fbUploadClick()"
              ondragover="event.preventDefault();this.classList.add('drag-over')"
@@ -9620,7 +9657,7 @@ function fbRenderList(){
     entry.className = "fb-entry " + (isDir ? "dir" : "file");
     if(fbSelected && fbSelected.name === f.name) entry.classList.add("selected");
     const fullPath = fbPath.endsWith("/") ? fbPath+f.name : fbPath+"/"+f.name;
-    const iconName = FB_ICONS[f.type] || FB_ICONS.file;
+    const iconName = fbIconFor(f.type);
     const sizeStr = isDir ? "" : fbFormatSize(f.size||0);
     const mtime = (f.mtime||"").substring(0,16);
     const ftype = f.type || "";
@@ -9639,10 +9676,10 @@ function fbRenderList(){
     // `fbBindActions` below attaches the handler.
     html += '<span class="actions">';
     if(isDir){
-      html += '<button data-fb-act="loot" data-fb-path="'+esc(fullPath)+'">'+ico("gem")+'</button>';
+      html += '<button title="Loot (zip)" data-fb-act="loot" data-fb-path="'+esc(fullPath)+'">'+ico("gem")+'</button>';
     } else {
-      html += '<button data-fb-act="download" data-fb-path="'+esc(fullPath)+'">'+ico("download")+'</button>'
-        +'<button data-fb-act="cat" data-fb-path="'+esc(fullPath)+'">'+ico("eye")+'</button>';
+      html += '<button title="Download" data-fb-act="download" data-fb-path="'+esc(fullPath)+'">'+ico("download")+'</button>'
+        +'<button title="View" data-fb-act="cat" data-fb-path="'+esc(fullPath)+'">'+ico("eye")+'</button>';
     }
     html += '</span>';
     html += '<span class="perm">'+esc(f.mode||"")+'</span>';
@@ -9666,7 +9703,7 @@ function fbShowDetail(f, fullPath){
   const detail = document.getElementById("fb-detail");
   if(!detail) return;
   detail.style.display = "block";
-  const iconName = FB_ICONS[f.type] || FB_ICONS.file;
+  const iconName = fbIconFor(f.type);
   let html = '<div class="fd-header"><span class="fd-ico">'+ico(iconName)+'</span>'
     +'<span class="fd-name">'+esc(f.name)+'</span></div>'
     +'<div class="fd-grid">';
@@ -9774,7 +9811,7 @@ async function showListeners(){
 
 async function drawListeners(panel){
   const head = '<h2>'+ico("antenna")+' Listeners</h2>'
-    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
+    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
   panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
   let data;
   try {
@@ -11173,7 +11210,7 @@ async function showTunnel(){
 
 async function drawTunnel(panel){
   const head = '<h2>'+ico("plug")+' Tunnel</h2>'
-    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
+    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
   panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
   let data;
   try {
@@ -11514,7 +11551,7 @@ async function showLootViewer(){
       panel.innerHTML = '<h2>'+ico("gem")+' Loot Vault</h2><p class="loot-empty">No loot collected yet. Use the file browser to loot directories.</p>';
       return;
     }
-    let html = '<h2>'+ico("gem")+' Loot Vault</h2><button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button><div class="loot-list">';
+    let html = '<h2>'+ico("gem")+' Loot Vault</h2><button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button><div class="loot-list">';
     items.forEach(item => {
       const sizeStr = item.size > 1048576 ? (item.size/1048576).toFixed(1)+" MB" : (item.size/1024).toFixed(1)+" KB";
       const icon = ico(item.filename.endsWith(".zip") ? "archive" : "doc");
@@ -11978,7 +12015,7 @@ function showServerLog(){
     +'<button onclick="setLogFilter(\'DOWNLOAD\')">Download</button>'
     +'<button onclick="setLogFilter(\'STARTUP\')">Startup</button>'
     +'<span style="flex:1"></span>'
-    +'<button onclick="refreshServerLog()">'+ico("refresh")+'</button>';
+    +'<button title="Refresh" onclick="refreshServerLog()">'+ico("refresh")+'</button>';
   drawer.classList.add("open");
   refreshServerLog();
   logPollTimer = setInterval(refreshServerLog, 5000);
@@ -12622,7 +12659,7 @@ function showNodeTooltip(node, mx, my){
   if(node.type === "c2"){
     html += '<div class="tt-header"><span class="tt-dot" style="background:#ff1a1a;box-shadow:0 0 6px #ff1a1a"></span>';
     html += '<span class="tt-title">C2 Server</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
+    html += '<button class="tt-close" title="Close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     html += '<div class="tt-row"><span class="tt-lbl">Address</span><span class="tt-val">'+esc(window.location.host)+'</span></div>';
     html += '<div class="tt-row"><span class="tt-lbl">Protocol</span><span class="tt-val">'+esc(window.location.protocol.replace(":",""))+'</span></div>';
@@ -12631,7 +12668,7 @@ function showNodeTooltip(node, mx, my){
   } else if(node.type === "beacon"){
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+';box-shadow:0 0 6px '+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(node.label)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
+    html += '<button class="tt-close" title="Close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     const sub = (node.sub||"").split("\n");
     if(sub[0]) html += '<div class="tt-row"><span class="tt-lbl">Identity</span><span class="tt-val">'+esc(sub[0])+'</span></div>';
@@ -12645,7 +12682,7 @@ function showNodeTooltip(node, mx, my){
     const sslPorts = new Set([443,993,995,8443,636,989,990,992,5986,9443]);
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+';box-shadow:0 0 6px '+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(d.hostname||d.ip)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
+    html += '<button class="tt-close" title="Close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     html += '<div class="tt-row"><span class="tt-lbl">IP</span><span class="tt-val">'+esc(d.ip)+'</span></div>';
     if(d.hostname) html += '<div class="tt-row"><span class="tt-lbl">Hostname</span><span class="tt-val">'+esc(d.hostname)+'</span></div>';
@@ -12712,7 +12749,7 @@ function showNodeTooltip(node, mx, my){
   } else {
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(node.label)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
+    html += '<button class="tt-close" title="Close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     if(node.sub) html += '<div class="tt-row"><span class="tt-lbl">Info</span><span class="tt-val">'+esc(node.sub)+'</span></div>';
     html += '</div>';

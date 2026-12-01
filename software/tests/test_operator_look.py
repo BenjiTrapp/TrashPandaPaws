@@ -38,6 +38,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -55,9 +56,11 @@ STYLE = PAGE[PAGE.index("<style>") + len("<style>"):PAGE.index("</style>")]
 # and every reader of it passed by finding nothing. Anchored on the bare
 # tag on its own line, and ending at the LAST close tag, because
 # `agent.js` is pulled in by one more after it.
-SCRIPT = PAGE[PAGE.index("\n<script>\n") + len("\n<script>\n")
-              :PAGE.rindex("</script>")]
+MARKUP = PAGE[PAGE.index("<body>"):PAGE.index("\n<script>\n")]
+_SCRIPT_AT = PAGE.index("\n<script>\n") + len("\n<script>\n")
+SCRIPT = PAGE[_SCRIPT_AT:PAGE.index("</script>", _SCRIPT_AT)]
 assert len(SCRIPT) > 100000, "the script slice is %d bytes" % len(SCRIPT)
+assert "<script" not in SCRIPT, "the slice ran past its own close tag"
 STATIC = REPO / "software" / "c2" / "static"
 AGENT_JS = (STATIC / "agent.js").read_text()
 AGENT_CSS = (STATIC / "agent.css").read_text()
@@ -258,7 +261,20 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
             self.assertIn("var(--glass", body,
                           "%s blurs by its own number instead of the "
                           "page's one declaration" % selector)
-        self.assertGreaterEqual(blurred, 4,
+        # Named, not counted. A floor of four was green with the
+        # drawer's blur taken away, because five rules carried one --
+        # found by mutation on 2026-12-01, which is the whole reason this
+        # list exists.
+        for selector in (".ai-pane", ".ai-drawer", ".ai-knock", ".ai-lost",
+                         ".ai-sec"):
+            with self.subTest(pane=selector):
+                bodies = _rule(AGENT_CSS, selector)
+                self.assertEqual(len(bodies), 1,
+                                 "%s has %d rules" % (selector, len(bodies)))
+                self.assertIn("backdrop-filter:var(--glass)",
+                              re.sub(r"\s+", "", bodies[0]),
+                              "%s is not glass" % selector)
+        self.assertGreaterEqual(blurred, 5,
                                 "only %d rules in agent.css are glass"
                                 % blurred)
         # And it still does not redefine the palette it borrows.
@@ -276,14 +292,23 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
         #
         # Pinned as the container rule it is, the way every other
         # unclassed button in the page is reached.
-        body = _rule(STYLE, ".loot-item button")
-        self.assertEqual(len(body), 1, ".loot-item button has no rule")
+        body = _rule(STYLE, ".loot-item button:not([class])")
+        self.assertEqual(len(body), 1,
+                         "the row's bare button has no rule")
         flat = re.sub(r"\s+", "", body[0])
         self.assertRegex(flat, r"background:var\(--surface2\)")
         self.assertIn("border:1pxsolidvar(--hair)", flat)
-        self.assertTrue(_rule(STYLE, ".loot-item button:disabled"),
+        self.assertTrue(_rule(STYLE, ".loot-item button:not([class]):disabled"),
                         "a listener that cannot be controlled renders a "
                         "button that looks exactly like one that can")
+        # Scoped, and that scope is the point: `.loot-item button` is a
+        # descendant selector (0,1,1) and outranks `.loot-dl` (0,1,0), so
+        # an unscoped rule boxed the loot vault's bare green arrow and
+        # made 19_loot_vault.png wrong.
+        self.assertEqual(_rule(STYLE, ".loot-item button"), [],
+                         "the rule reaches every button in the row again, "
+                         "including the loot vault's .loot-dl")
+        self.assertTrue(_rule(STYLE, ".loot-dl"), ".loot-dl lost its rule")
         # And the panel still puts it in that row, which is what makes the
         # rule reach it.
         listeners = re.search(r"\nasync function drawListeners\(.*?\n\}\n",
@@ -410,6 +435,31 @@ class TestTheIconsAreDrawnInThisRepository(unittest.TestCase):
         self.assertIn("height:1em", ico)
         self.assertIn("stroke:currentColor", ico)
 
+    def test_every_class_this_reskin_added_is_worn(self):
+        """No rule written for a caller that never came.
+
+        Bounded to the families this round introduced -- `.ico*` and
+        `.act-*` -- because the sheet is full of classes composed at
+        runtime (`'log-cat ' + cat`, `'sev-' + severity`, `pill('root')`)
+        that a reader of literals cannot see. Within that bound the
+        question is answerable, and the answer found `.ico-lg`: written
+        "for sites that want them bigger", used by none.
+        """
+        nocom = _no_comments(STYLE)
+        mine = set()
+        for selector, _body in _blocks(nocom):
+            for part in selector.split(","):
+                mine |= {c for c in re.findall(r"\.([a-zA-Z][\w-]*)", part)
+                         if c == "ico" or c.startswith(("ico-", "act-"))}
+        self.assertGreaterEqual(len(mine), 6,
+                                "only %s found; the reader has stopped "
+                                "finding this round's classes" % sorted(mine))
+        built = SCRIPT + MARKUP + AGENT_JS + AGENT_CSS
+        unworn = sorted(c for c in mine
+                        if not re.search(r'["\' ]%s["\' ]' % re.escape(c), built))
+        self.assertEqual(unworn, [],
+                         "classes with a rule and no wearer: %s" % unworn)
+
     def _referenced(self):
         # Comments stripped: two of them spell the reference shape as
         # `<use href="#i-name">`, which is documentation and not a
@@ -440,7 +490,7 @@ class TestTheIconsAreDrawnInThisRepository(unittest.TestCase):
     def test_the_icon_helper_reports_a_name_the_sprite_lacks(self):
         body = re.search(r"\nfunction ico\(.*?\n\}\n", PAGE, re.S)
         self.assertIsNotNone(body, "the page has no ico()")
-        self.assertIn('document.getElementById("i-"+name)', body.group(0))
+        self.assertIn('document.getElementById("i-" + name)', body.group(0))
         self.assertIn("console.error", body.group(0))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -451,7 +501,8 @@ class TestTheIconsAreDrawnInThisRepository(unittest.TestCase):
             "const said = [];\n"
             "const console = {error: m => said.push(m)};\n"
             "const document = {getElementById: id => have.has(id) ? {} : null};\n"
-            "const _icoSaid = {};\n" + body +
+            "const _icoSaid = {};\nconst ICO_FALLBACK = 'warn';\n"
+            "have.add('i-warn');\n" + body +
             "const out = [ico('gem'), ico('gem', 'act-caret'),"
             " ico('nope'), ico('nope')];\n"
             "console2 = 0;\n"
@@ -464,10 +515,114 @@ class TestTheIconsAreDrawnInThisRepository(unittest.TestCase):
                          '<svg class="ico" aria-hidden="true">'
                          '<use href="#i-gem"></use></svg>')
         self.assertIn('class="ico act-caret"', got["out"][1])
+        # An unknown name is not drawn. It used to go into the href as it
+        # came, which is how a beacon's file type could reach an
+        # attribute; the warning triangle goes there instead.
+        self.assertEqual(got["out"][2], got["out"][3])
+        self.assertIn('href="#i-warn"', got["out"][2])
+        self.assertNotIn("nope", got["out"][2])
         # Reported once per name, not once per call: these are drawn in
         # loops over a file listing.
         self.assertEqual(len(got["said"]), 1, got["said"])
         self.assertIn("i-nope", got["said"][0])
+
+    def test_an_icon_only_button_still_has_a_name(self):
+        """Replacing a glyph with `aria-hidden` SVG takes the name away.
+
+        An emoji inside a button was its text content, so the button had
+        an accessible name -- a poor one ("\u2715"), but a name, and a
+        tooltip was never needed because the glyph read as a word. The
+        sprite's `<svg aria-hidden="true">` contributes nothing, so 24
+        buttons in this page went from a bad name to NO name on
+        2026-12-01: every dialog's close, the file browser's up, reload,
+        loot, download and view, the server log's refresh, the map's
+        tooltip close, the settings and the drawer close.
+
+        Each carries a `title` now, which names it for a screen reader
+        and gives a pointer user the word the icon replaced. Counted, so
+        the fence cannot be satisfied by deleting the buttons.
+        """
+        icon_only = re.compile(
+            r"""<button([^>]*)>\s*(?:'\s*\+\s*)?(?:\$\{)?"""
+            r"""ico\((?:'|")[a-z0-9-]+(?:'|")\)(?:\})?"""
+            r"""(?:\s*\+\s*')?\s*</button>""")
+        svg_only = re.compile(
+            r'<button([^>]*)>\s*<svg class="ico"[^>]*>\s*'
+            r'<use href="#i-[a-z0-9-]+"></use>\s*</svg>\s*</button>')
+        found = ([m.group(1) for m in icon_only.finditer(PAGE)]
+                 + [m.group(1) for m in svg_only.finditer(PAGE)])
+        self.assertGreaterEqual(len(found), 30,
+                                "only %d icon-only buttons were found, so "
+                                "this reader has stopped finding them"
+                                % len(found))
+        nameless = [a.strip() for a in found
+                    if "title=" not in a and "aria-label" not in a]
+        self.assertEqual(nameless, [],
+                         "%d icon-only buttons have no accessible name: %s"
+                         % (len(nameless), nameless[:4]))
+
+    def test_an_icon_name_never_comes_from_a_beacon_unchecked(self):
+        """`fbIconFor`, and why a plain property read was not enough.
+
+        Two call sites take the name from `FB_ICONS` keyed by the file
+        type the beacon reported. A property read on an object literal
+        walks `Object.prototype`, so `"type": "constructor"` answered
+        with the Object constructor and
+        `function Object() { [native code] }` was interpolated into an
+        `href`. No quote can come out of `Object.prototype`, so nothing
+        escaped the attribute -- but "there is no context in which a file
+        name is code" is the rule this page is held to, and an attribute
+        built out of a beacon's string is that shape.
+
+        Two layers, because either alone leaves the other site open: the
+        lookup is an own-property read, and `ico()` refuses a name that
+        is not a sprite id and draws the warning triangle instead.
+        """
+        helper = re.search(r"\nfunction fbIconFor\(.*?\n\}\n", PAGE, re.S)
+        self.assertIsNotNone(helper, "fbIconFor is gone")
+        self.assertIn("Object.prototype.hasOwnProperty.call", helper.group(0))
+        self.assertNotIn("FB_ICONS[f.type]", PAGE,
+                         "a call site reads FB_ICONS directly again")
+        self.assertEqual(PAGE.count("fbIconFor(f.type)"), 2,
+                         "the two sites that draw a file's icon no longer "
+                         "go through the checked lookup")
+        body = re.search(r"\nfunction ico\(.*?\n\}\n", PAGE, re.S).group(0)
+        self.assertIn("/^[a-z0-9-]+$/.test(name)", body,
+                      "ico() does not check the shape of the name")
+        self.assertIn("ICO_FALLBACK", body,
+                      "ico() still draws an unknown name into the href")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_hostile_file_type_cannot_reach_the_markup(self):
+        # The page's own two functions, run against the names that broke
+        # the plain read.
+        pieces = [re.search(r"\nconst FB_ICONS = \{.*?\n\};\n", PAGE, re.S),
+                  re.search(r"\nfunction fbIconFor\(.*?\n\}\n", PAGE, re.S),
+                  re.search(r"\nfunction ico\(.*?\n\}\n", PAGE, re.S)]
+        for piece in pieces:
+            self.assertIsNotNone(piece)
+        hostile = ["constructor", "__proto__", "toString", "hasOwnProperty",
+                   "valueOf", 'a"b', "", "../../x", "warn' onload='x"]
+        script = (
+            "const have = new Set(%s);\n"
+            "const console = {error(){}};\n"
+            "const document = {getElementById: id => have.has(id) ? {} : null};\n"
+            "const _icoSaid = {};\n"
+            % json.dumps(["i-" + n for n in self.symbols])
+            + "".join(m.group(0) for m in pieces)
+            + "const out = %s.map(t => ico(fbIconFor(t)));\n"
+              "process.stdout.write(JSON.stringify(out));\n"
+            % json.dumps(hostile))
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        for name, markup in zip(hostile, json.loads(done.stdout)):
+            with self.subTest(type=name):
+                self.assertRegex(
+                    markup,
+                    r'^<svg class="ico" aria-hidden="true">'
+                    r'<use href="#i-[a-z0-9-]+"></use></svg>$',
+                    "a beacon's file type reached the markup: %r" % markup)
 
     def test_no_emoji_is_left_in_the_page(self):
         emoji = re.compile(
@@ -971,21 +1126,59 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
         from software.agent import config as agent_config
         from software.agent.llm import provider as llm_provider
 
+        # The config the capture actually writes, produced by running the
+        # script's own block and read back with the agent's own loader --
+        # not by pattern-matching the shell source. The first version did
+        # that, and a mutation that put the fallback back through a
+        # different spelling walked straight past it; found on
+        # 2026-12-01 by putting it back.
         script = (REPO / "tools" / "capture_figures.sh").read_text()
-        links = re.findall(r"^\s*(?:\"|')?\s*-\s*provider:\s*(\w+)",
-                           script, re.M)
-        links += re.findall(r'"\s*-\s*provider:\s*(\w+)', script)
-        models = re.findall(r'"\s*model:\s*([\w.:-]+)', script)
-        for provider, model in zip(links, models):
-            with self.subTest(link="%s / %s" % (provider, model)):
-                tier = llm_provider.capability_tier(model, provider)
+        block = re.search(
+            r"python3 - \"\$WORK/raccoon-demo\.yaml\" <<'PY'\n(.*?)\nPY\n",
+            script, re.S)
+        self.assertIsNotNone(block, "the capture no longer writes a config")
+        with tempfile.TemporaryDirectory() as tmp:
+            written = Path(tmp) / "raccoon-demo.yaml"
+            done = subprocess.run(
+                [sys.executable, "-", str(written)],
+                input=block.group(1), capture_output=True, text=True,
+                cwd=str(REPO), timeout=60)
+            self.assertEqual(done.returncode, 0,
+                             "the capture's config block failed:\n%s"
+                             % done.stderr[-800:])
+            self.assertTrue(written.is_file(), "no config was written")
+            # The same flags the capture starts the agent with, read
+            # out of the script so this cannot drift from it: the tier
+            # is a command-line override there, not a YAML key, and a
+            # fence that loaded the YAML alone measured phase 4 for a
+            # config whose run is allowed phase 5.
+            launch = re.search(r"python3 -m software\.agent\b(.*?)> \"",
+                               script, re.S)
+            self.assertIsNotNone(launch, "the capture no longer starts the agent")
+            flags = launch.group(1)
+            argv = []
+            for flag in ("provider", "model", "capability-tier"):
+                found = re.search(r"--%s\s+(\S+)" % flag, flags)
+                self.assertIsNotNone(
+                    found, "the capture passes no --%s" % flag)
+                argv += ["--%s" % flag, found.group(1).strip('"')]
+            cfg = agent_config.load(argv=argv, yaml_path=str(written),
+                                    env={"AGENT_API_KEY": "sk-not-used"})
+        ceiling = llm_provider.TIER_LIMITS[agent_config.phase_tier(cfg)]
+        self.assertEqual(
+            ceiling["max_phase"], 5,
+            "the config the capture writes holds a campaign to phase %d; "
+            "%s is what lowered it, and agent_run.json asks for a phase-5 "
+            "frame" % (ceiling["max_phase"],
+                       agent_config.phase_tier_source(cfg) or "its own tier"))
+        for number, link in enumerate(cfg.fallbacks or (), 1):
+            with self.subTest(link="%s / %s" % (link.provider, link.model)):
+                tier = llm_provider.capability_tier(link.model, link.provider)
                 self.assertEqual(
                     llm_provider.TIER_LIMITS[tier]["max_phase"], 5,
-                    "the capture configures %s / %s as a fallback; its "
-                    "tier is %r, which holds the run to phase %d and "
-                    "costs agent_run.json its knock frame"
-                    % (provider, model, tier,
-                       llm_provider.TIER_LIMITS[tier]["max_phase"]))
+                    "fallback %d is %s / %s, tier %r, which holds the run "
+                    "to phase %d" % (number, link.provider, link.model, tier,
+                                     llm_provider.TIER_LIMITS[tier]["max_phase"]))
         # Not vacuous in the other direction either: the ceiling the
         # capture needs is the one the storyboard asks for.
         board = json.dumps(self.boards["agent_run.json"])
@@ -999,6 +1192,9 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
         self.assertTrue(hasattr(agent_config, "phase_tier"),
                         "config.phase_tier is gone, so the ceiling comes "
                         "from somewhere this fence does not read")
+        self.assertTrue(hasattr(agent_config, "phase_tier_source"),
+                        "phase_tier_source is gone, so a refusal can no "
+                        "longer name the link that caused it")
 
     def test_the_service_panel_frame_does_not_claim_a_chain(self):
         # The caption and the note moved with the link. A frame that still
