@@ -320,6 +320,146 @@ class TestABorrowFileFromAPreviousOutage(RungCase):
         self.assertIn("previous outage", answer)
 
 
+class TestEveryWayOutSessionSaysWhereItGoes(RungCase):
+    """No way-out verb may fall through to the environment's proxy.
+
+    The invariant two rounds in a row were spent on, as one test rather
+    than a judgement per call site. `_HttpSession` starts with
+    `trust_env = True`, and `_build_opener` appends a `ProxyHandler`
+    only when `proxies` is set **or** `trust_env` is off -- so a fresh
+    session with neither gets `urllib`'s default handler, which is
+    `getproxies()`, which is `http_proxy` from this process's
+    environment.
+
+    Round 41 closed that door on `self._proxy_session`; round 42 found
+    it open on the environment, in the same verb, because each of the
+    six fresh-session builders was judged on its own. This asserts the
+    property of every way-out verb that posts, so a seventh builder
+    fails the suite instead of waiting for a reviewer.
+    """
+
+    def sessions(self, beacon):
+        """Every session a verb posts with, and what it would use."""
+        used = []
+
+        def record(inner, *_args, **_kwargs):
+            used.append({"proxies": dict(getattr(inner, "proxies", None)
+                                         or {}),
+                         "trust_env": getattr(inner, "trust_env", None)})
+            return beacon_mod._HttpResponse(200, b"")
+
+        for name in ("post_raw", "post"):
+            patcher = mock.patch.object(beacon_mod._HttpSession, name, record)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return used
+
+    def test_a_verb_either_names_its_proxy_or_refuses_the_environment(self):
+        # Both shapes a verb can leave a session in: `portal` **posts**
+        # with one and throws it away, `credential` **installs** one for
+        # every later check-in. Each is a path a request leaves by, so
+        # each has to say where it goes.
+        judged = []
+        # **Every priced verb, from the implant's own table.** This
+        # swept a hand-written pair -- 2 of 7 -- and the sixth session
+        # builder (`_egress_select_proxy`, the verb `proxy`) was the one
+        # it missed, which is the verb that *installs* its session for
+        # every later check-in. A hand-written list is how
+        # `_egress_portal` was wrong twice.
+        # The argument each selecting verb needs to get as far as
+        # building a session; the rest take none.
+        arguments = {"proxy": "1", "credential": "1"}
+        # **The build has every leg**, so a verb the *fixture* refuses
+        # cannot hide a session builder inside it. The first form left
+        # `gsocket`, `radio` and `identity` declined before their code
+        # ran -- 7 looped, 3 asserted -- so a builder added in any of
+        # those three would not have failed the suite. All three are
+        # sessionless today (checked by reading: `_egress_gsocket`
+        # spawns a child, `_egress_identity` writes one file, and
+        # `_egress_radio` goes through `_way_out_bind`, whose four
+        # branches all turn `trust_env` off), and the point is that the
+        # loop reaches them.
+        reached = []
+        for verb in sorted(beacon_mod.EGRESS_VERBS):
+            borrow = {"portal": A_PORTAL,
+                      "credentials": [A_CREDENTIAL]}
+            with self.subTest(verb=verb):
+                beacon = self.beacon(borrow=borrow)
+                beacon._proxy_session = None
+                # A discovered candidate, so the `proxy` verb has
+                # something to select and reaches the builder this test
+                # exists for.
+                beacon._proxy._discovered = [
+                    {"url": "http://10.0.0.9:8080", "source": "test"}]
+                used = self.sessions(beacon)
+                with mock.patch.object(beacon_mod,
+                                       "_way_out_on_this_network",
+                                       lambda host: True):
+                    answer = beacon._exec_egress(
+                        ("%s %s" % (verb, arguments[verb])).strip()
+                        if verb in arguments else verb)
+
+                installed = beacon._proxy_session
+                reached.append((verb, "[error]" not in answer))
+                if "[error]" in answer and not used and installed is None:
+                    # A verb this build cannot run at all leaves no path
+                    # behind, so there is nothing here to judge. The
+                    # ones that *do* build a session are the subject,
+                    # and the assertion below refuses to pass on an
+                    # empty sweep.
+                    continue
+                if installed is not None:
+                    used.append(
+                        {"proxies": dict(installed.proxies or {}),
+                         "trust_env": installed.trust_env,
+                         "where": "installed as the active session"})
+                judged.append(verb)
+                for session in used:
+                    self.assertTrue(
+                        session["proxies"] or session["trust_env"] is False,
+                        "`egress %s` used a session that names no proxy and "
+                        "still trusts the environment, so `http_proxy` "
+                        "decides where this request goes: %r"
+                        % (verb, session))
+        # And the sweep looked at something: a loop that judged nothing
+        # is the test-that-cannot-fail shape this file has been bitten
+        # by twice.
+        self.assertIn("portal", judged)
+        self.assertIn("credential", judged)
+        self.assertIn("proxy", judged,
+                      "the verb that *installs* a session for every later "
+                      "check-in was not judged: %r" % (judged,))
+        # And every verb in the implant's own table was offered to the
+        # loop, so a **new** verb cannot be added without appearing
+        # here.
+        self.assertEqual(sorted(verb for verb, _ok in reached),
+                         sorted(beacon_mod.EGRESS_VERBS),
+                         "the loop did not reach every verb: %r" % (reached,))
+        # **And exactly these three are declined by this fixture**, not
+        # "some are". `gsocket` needs a carrier the build does not have,
+        # `radio` an SSID and `identity` a scout document -- so a
+        # session builder added inside one of them would not fail this
+        # test, and the honest answer is to name them and say why each
+        # is sessionless today rather than to claim a reach this fixture
+        # does not have:
+        #
+        #   `_egress_gsocket` spawns `gs-netcat` through `_gsocket_start`
+        #       and posts nothing.
+        #   `_egress_identity` writes one file.
+        #   `_egress_radio` builds its session through `_way_out_bind`,
+        #       whose four branches turn `trust_env` off on every fresh
+        #       one and restore the stash on the unbind.
+        #
+        # If that list changes, this assertion fails and whoever changed
+        # it has to say which of the three now builds a session.
+        self.assertEqual(
+            sorted(verb for verb, ok in reached if not ok),
+            ["gsocket", "identity", "radio"],
+            "the set of verbs this fixture cannot run has changed, so the "
+            "reading above about each of them needs re-checking: %r"
+            % (reached,))
+
+
 class TestThePortalVerb(RungCase):
     """A captive portal answered as the host answered it."""
 
@@ -431,36 +571,73 @@ class TestThePortalVerb(RungCase):
         self.addCleanup(server.shutdown)
         where = "127.0.0.1:%d" % server.server_port
 
-        # The portal is the listener, and the session the beacon is
-        # holding points at the *same* listener as a proxy -- so a
-        # replay that went through the proxy and one that went direct
-        # both arrive here, and only the request line tells them apart.
-        beacon = self.beacon(borrow={"portal": {
-            "url": "http://%s/login" % where, "body": "user=guest&accept=1"}})
-        session = beacon_mod._HttpSession()
-        session.proxies = {"http": "http://%s" % where,
-                           "https": "http://%s" % where}
-        session.headers = {"Proxy-Authorization": "Basic c3RvbGVu"}
-        beacon._proxy_session = session
+        # **Both doors into a proxy**, because closing one left the
+        # other open for a whole round: the session the beacon holds,
+        # and `http_proxy` in this process's environment. A fresh
+        # `_HttpSession` starts with `trust_env = True`, and
+        # `_build_opener` appends a `ProxyHandler` only when `proxies`
+        # is set or `trust_env` is off -- so with neither, `urllib`
+        # installs the default one, which is `getproxies()`. Measured on
+        # Linux against two listeners: the replay arrived at the proxy.
+        #
+        # The portal is the listener and the proxy points at the *same*
+        # listener, so a replay that went through a proxy and one that
+        # went direct both arrive here and only the request line and the
+        # header tell them apart. (On macOS `getproxies` bypasses
+        # loopback through the system configuration, which is why this
+        # asserts on the request line rather than on which listener was
+        # hit: the line is what the code decides and the bypass is not.)
+        for door in ("the session the beacon holds", "http_proxy"):
+            with self.subTest(door=door):
+                del seen[:]
+                beacon = self.beacon(borrow={"portal": {
+                    "url": "http://%s/login" % where,
+                    "body": "user=guest&accept=1"}})
+                if door == "http_proxy":
+                    # **`no_proxy` cleared with it**, or this leg
+                    # proves nothing wherever that variable is set:
+                    # `proxy_bypass` consults it first, and a developer
+                    # (or a harness) with `no_proxy=127.0.0.1` gets a
+                    # vacuous pass. Measured -- the mutation that
+                    # removes the fix survived this test until these
+                    # two names were cleared, on a machine whose shell
+                    # had them.
+                    patched = mock.patch.dict(
+                        os.environ, {"http_proxy": "http://%s" % where,
+                                     "https_proxy": "http://%s" % where,
+                                     "no_proxy": "", "NO_PROXY": ""})
+                    patched.start()
+                    self.addCleanup(patched.stop)
+                else:
+                    session = beacon_mod._HttpSession()
+                    session.proxies = {"http": "http://%s" % where,
+                                       "https": "http://%s" % where}
+                    session.headers = {
+                        "Proxy-Authorization": "Basic c3RvbGVu"}
+                    beacon._proxy_session = session
 
-        # The host guard refuses loopback, by number and by name, and
-        # has its own tests two screens up; this one is about which
-        # session carries the request, so the guard is stood down for
-        # the length of it rather than worked around with a name that
-        # would have to resolve.
-        with mock.patch.object(beacon_mod, "_way_out_on_this_network",
-                               lambda host: True):
-            answer = beacon._exec_egress("portal")
+                # The host guard refuses loopback, by number and by
+                # name, and has its own tests two screens up; this one
+                # is about which path carries the request, so the guard
+                # is stood down for the length of it rather than worked
+                # around with a name that would have to resolve.
+                with mock.patch.object(beacon_mod,
+                                       "_way_out_on_this_network",
+                                       lambda host: True):
+                    answer = beacon._exec_egress("portal")
 
-        self.assertNotIn("[error]", answer)
-        self.assertEqual(len(seen), 1, seen)
-        self.assertEqual(seen[0]["line"], "POST /login HTTP/1.1",
-                         "the replay went through a proxy: an absolute-URI "
-                         "request line is not what the host sent")
-        self.assertIsNone(seen[0]["proxy_auth"],
-                          "the replay carried a third party's proxy "
-                          "credentials: %r" % (seen[0],))
-        self.assertEqual(seen[0]["body"], "user=guest&accept=1")
+                self.assertNotIn("[error]", answer)
+                self.assertEqual(len(seen), 1, seen)
+                self.assertEqual(
+                    seen[0]["line"], "POST /login HTTP/1.1",
+                    "the replay went through a proxy: an absolute-URI "
+                    "request line is not what the host sent, and this "
+                    "verb's answer says it replayed what the host sent")
+                self.assertIsNone(
+                    seen[0]["proxy_auth"],
+                    "the replay carried a third party's proxy "
+                    "credentials: %r" % (seen[0],))
+                self.assertEqual(seen[0]["body"], "user=guest&accept=1")
 
     def test_a_recorded_portal_that_is_rubbish_declines(self):
         for portal in (17, {}, {"url": ""}, {"url": "ftp://x/y", "body": ""},
@@ -652,6 +829,9 @@ class RadioCase(RungCase):
         # the route is gone again. A test that seeds the list has, by
         # construction, used the table.
         self.kernel_table_used = False
+        # Every `(argv, timeout)` the fake was asked to run, for the one
+        # test that adds the deadlines up against the unit's budget.
+        self.radio_timeouts = []
         # What this host calls its routing tables, when it calls them
         # anything: iproute2 prints `lookup guest` for table 100 if
         # `rt_tables.d` names it, measured -- and a reader that matched
@@ -684,6 +864,69 @@ class RadioCase(RungCase):
                                     self.sysfs_root)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def resolves_to_a_typed_hop(self, gateway):
+        """Would the kernel refuse this gateway in this rung's table?
+
+        A longest-prefix match over the seeded routes, because that is
+        what the kernel does and what the shape of this answer rests on:
+        the gateway is looked up **in table 100**, tos 0, and the
+        install is refused iff the winning route is `broadcast`,
+        `anycast` or `multicast`. Routes carrying a `tos` are skipped --
+        they cannot match a tos-0 lookup -- and a route with no reachable
+        destination word is skipped as unparseable rather than guessed
+        at.
+
+        Verified against a real kernel on thirteen seeded tables; the
+        thirteen are listed in `_egress_nothing_to_work_on`'s radio
+        branch, which declines the one case this answer is guaranteed
+        for.
+        """
+        try:
+            value = self.address_as_number(gateway)
+        except ValueError:
+            return False
+        best, best_bits = None, -1
+        for kept in self.kernel_table_routes:
+            words = kept.split()
+            if "tos" in words:
+                continue
+            kind = (words[0]
+                    if words[:1] and words[0] in beacon_mod._RADIO_ROUTE_TYPES
+                    else "")
+            where = words[1:2] if kind else words[:1]
+            if not where:
+                continue
+            if where[0] == "default":
+                network, bits = 0, 0
+            else:
+                text, _, prefix = where[0].partition("/")
+                try:
+                    network = self.address_as_number(text)
+                    bits = int(prefix) if prefix else 32
+                except ValueError:
+                    continue
+            if bits > 32 or bits < 0:
+                continue
+            mask = ((1 << bits) - 1) << (32 - bits) if bits else 0
+            if (value & mask) != (network & mask):
+                continue
+            if bits > best_bits:
+                best, best_bits = kind, bits
+        return best in ("broadcast", "anycast", "multicast")
+
+    @staticmethod
+    def address_as_number(text):
+        """A dotted quad as an integer. Raises `ValueError` otherwise."""
+        parts = text.split(".")
+        if len(parts) != 4:
+            raise ValueError(text)
+        value = 0
+        for part in parts:
+            if not part.isdigit() or not 0 <= int(part) <= 255:
+                raise ValueError(text)
+            value = (value << 8) | int(part)
+        return value
 
     def radio(self, beacon, fail_at=None, lease=None):
         """Record every argv, and answer as the kernel would.
@@ -819,6 +1062,11 @@ class RadioCase(RungCase):
         def run(argv, timeout=30):
             host_sysfs()
             ran.append(list(argv))
+            # **And the deadline each command carries**, because the
+            # teardown's worst case is the sum of them and the unit
+            # file's `TimeoutStopSec` has to bound it. Recorded rather
+            # than asserted here: one test adds them up.
+            self.radio_timeouts.append((list(argv), timeout))
             # **The refusal first, and before the two reads as well.**
             # It used to sit under them, so a test could not model a
             # kernel that would not answer `ip -o addr show` -- which is
@@ -997,22 +1245,27 @@ class RadioCase(RungCase):
                     # the spec `ip` prints is not a spec `ip` takes.
                     return 2, ("Error: Nexthop specification and nexthop "
                                "id are mutually exclusive.\n")
-                if ("via" in parts and parts[:1] == ["default"]
-                        and any(kept.split()[:1][0]
-                                in ("broadcast", "anycast", "multicast")
-                                for kept in self.kernel_table_routes
-                                if kept.split()[1:2] == ["default"])):
-                    # **Three of the typed defaults stop the install
-                    # instead of dying to it.** With a `broadcast`,
-                    # `anycast` or `multicast` default in that table,
-                    # the kernel will not validate this rung's gateway
-                    # at all: `Error: Nexthop has invalid gateway.`,
-                    # exit 2 -- measured, where `local` and the four
-                    # fail-closed types answer `File exists` and are
-                    # destroyed by `replace`. The fake accepted every
-                    # replace, so the claim "the install fails rather
-                    # than taking an operator's route" rested on
-                    # nothing.
+                if "via" in parts and self.resolves_to_a_typed_hop(
+                        parts[parts.index("via") + 1]
+                        if parts[-1] != "via" else ""):
+                    # **The kernel validates the gateway inside this
+                    # table**, and refuses iff the best match for it is
+                    # a `broadcast`, `anycast` or `multicast` route:
+                    # `Error: Nexthop has invalid gateway.`, exit 2.
+                    #
+                    # This arm was "some kept route's *second* word is
+                    # `default` and its first is one of the three",
+                    # which is wrong three ways against the kernel --
+                    # measured. It refused `broadcast default tos 0x04`
+                    # (rc 0: a tos route cannot match a tos-0 lookup),
+                    # refused a typed default with a connected route
+                    # beside it (rc 0: the more specific route wins the
+                    # lookup), and **accepted** `broadcast 10.9.0.0/24`
+                    # covering the gateway (rc 2). The commit that
+                    # wrote it is titled "a fixture that refuses what
+                    # `ip` refuses", and a fixture modelling the
+                    # opposite of the kernel is the root of four of
+                    # this branch's Criticals.
                     return 2, "Error: Nexthop has invalid gateway.\n"
                 # **Keyed as the kernel keys a route**: destination,
                 # table, metric and tos -- not the device, not the
@@ -3191,6 +3444,54 @@ class TestTheRadioVerb(RadioCase):
                       "back: %r" % (joined,))
         self.assertIsNone(beacon._radio_ledger())
 
+    def test_the_rollbacks_worst_case_fits_the_units_stop_budget(self):
+        # The teardown's cost grows with the addresses on the radio --
+        # two commands per candidate -- and at `_RADIO_TIMEOUT` the
+        # worst case passed `raccoon-implant.service`'s
+        # `TimeoutStopSec` at four addresses, where systemd SIGKILLs
+        # mid-rollback and the `event: rollback` trail line is never
+        # written. The two per-address commands are `ip rule del` and
+        # `ip addr del`, which the kernel answers from its own tables,
+        # so they carry a shorter deadline. Held against the unit file
+        # so the two cannot drift.
+        import re
+
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+
+        for addresses in (1, 4, 8):
+            with self.subTest(addresses=addresses):
+                self.kernel_addresses.clear()
+                self.kernel_rules[:] = []
+                for index in range(addresses):
+                    self.kernel_addresses["192.168.9.%d" % (40 + index)] = 24
+                    self.kernel_rules.append(
+                        ("192.168.9.%d" % (40 + index), "100", "29999"))
+                ran = self.radio(beacon)
+                del self.radio_timeouts[:]
+                beacon._radio_rollback_report(
+                    "wlan0", "192.168.9.42", "measuring the worst case")
+
+                worst = float(sum(timeout for _argv, timeout
+                                  in self.radio_timeouts))
+                del ran[:]
+                budget = int(re.search(
+                    r"^TimeoutStopSec=(\d+)",
+                    (REPO_ROOT / "services"
+                     / "raccoon-implant.service").read_text(),
+                    re.MULTILINE).group(1))
+                # The other two components of the same teardown, from
+                # the unit's own comment: `nac_bypass.stop()` at ~100 s
+                # and the bridge at ~1 s.
+                self.assertLess(
+                    worst + 101, budget,
+                    "the rollback's worst case with %d address(es) is %.0f s "
+                    "and the unit allows %d s for three components, so "
+                    "systemd kills it mid-teardown"
+                    % (addresses, worst, budget))
+
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then
         # said "every step has been rolled back" without looking in the
@@ -3224,6 +3525,19 @@ class TestTheRadioVerb(RadioCase):
         self.assertIn(mine, answer,
                       "the route left behind is not named in the sentence "
                       "that goes on the trail: %r" % answer)
+        # **And the sentence does not open by denying its own verdict.**
+        # It always led with "Every step the rung could have taken has
+        # been rolled back" and appended the table clause, so this read
+        # "Every step ... has been rolled back ... But table 100 still
+        # holds `<this rung's route>`, so it is **not** clean" -- which
+        # contradicts itself in its first ten words, and rung 4 quotes
+        # it verbatim on the trail at the moment of the one irreversible
+        # move.
+        self.assertNotIn("Every step the rung could have taken has been "
+                         "rolled back", answer,
+                         "the sentence opens by claiming the opposite of "
+                         "its own verdict: %r" % answer)
+        self.assertIn("Not every step", answer)
 
     def test_a_teardown_that_cannot_read_the_table_keeps_the_record(self):
         # The guard on the retirement: `None` is "could not be asked",
@@ -3486,20 +3800,19 @@ class TestTheRadioVerb(RadioCase):
                 # this implant does, spent on a refusal readable for the
                 # price of one `ip route show`.
                 reason = beacon._egress_nothing_to_work_on("radio")
-                self.assertIn("refuses this rung's gateway", reason,
+                self.assertIn("will refuse this rung's gateway", reason,
                               "the gate does not decline a climb the "
                               "kernel guarantees it will refuse: %r"
                               % reason)
-                # **And at a metric too**, which is the dimension the
-                # displacement reader throws away: measured, `broadcast
-                # default dev X metric 50` blocks the install exactly as
-                # the metric-less one does and *survives* the attempt,
-                # so it blocks for ever -- and the gate, reusing that
-                # reader, declined nothing. A `tos` one does not block,
-                # so it is not in this sweep.
+                # **And at a metric too**, which the displacement reader
+                # throws away: measured, `broadcast default dev X metric
+                # 50` blocks the install exactly as the metric-less one
+                # does and *survives* the attempt, so it blocks for
+                # ever -- and the gate, reusing that reader, declined
+                # nothing.
                 self.kernel_table_routes[:] = ["%s metric 50" % theirs]
                 self.assertIn(
-                    "refuses this rung's gateway",
+                    "will refuse this rung's gateway",
                     beacon._egress_nothing_to_work_on("radio"),
                     "a blocked route at a metric was invisible to the gate")
                 self.kernel_table_routes[:] = [theirs]
@@ -3513,6 +3826,63 @@ class TestTheRadioVerb(RadioCase):
                                       "ip link set"))], [],
                     "the radio went on the air to discover a refusal the "
                     "table already guaranteed: %r" % (joined,))
+                self.reset_kernel()
+
+        # **And what the kernel does *not* refuse, which is most of
+        # it.** The first form of this refusal declined on any line
+        # whose first word was one of the three, and that is five wrong
+        # answers out of six -- measured against the kernel with the
+        # install `ip route replace default via 10.9.0.1 dev d0 table
+        # 100`. The kernel resolves the gateway **inside table 100** and
+        # refuses only when the best match for it is a typed route, so a
+        # more specific route beside the typed default wins, a `tos`
+        # route cannot match a tos-0 lookup, and a typed route that is
+        # not a default may not cover the gateway at all.
+        #
+        # The cost of getting this wrong is not a wasted cycle: it is
+        # the ladder inverted. `_way_out_out_of_order` gates rung 4 on
+        # rung 3's *arithmetic*, not on rung 3 having been tried -- so a
+        # permanent decline here walks the implant to the
+        # **irreversible** rung having never once tried the reversible
+        # one that would have worked.
+        for seeded, why in (
+                (["broadcast default dev lo scope link",
+                  "10.0.0.0/24 dev wlan0 scope link"],
+                 "a more specific route beside it wins the lookup"),
+                (["broadcast default tos 0x04 dev lo scope link"],
+                 "a tos route cannot match a tos-0 gateway lookup"),
+                (["broadcast 10.9.0.255 dev lo scope link"],
+                 "a broadcast-address route need not cover the gateway"),
+                (["multicast 224.0.0.0/4 dev lo scope link"],
+                 "a multicast policy route need not cover the gateway"),
+                (["anycast 10.9.0.7 dev lo scope link"],
+                 "an anycast host route need not cover the gateway"),
+                (["blackhole default"], "a kill-switch is not a typed hop"),
+                (["local default dev lo scope host"],
+                 "the TPROXY recipe is not a typed hop"),
+                (["unreachable 10.9.0.0/24"],
+                 "a fail-closed prefix is not a typed hop")):
+            with self.subTest(the_kernel_accepts=seeded[0]):
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                # **The fake `ip` installed**, which this sweep left
+                # out: without it the gate's own `ip route show` runs
+                # the real binary, fails, and the refusal is skipped --
+                # so every assertion below passed whatever the rule
+                # was. Three mutations survived it, which is how it was
+                # found.
+                self.radio(beacon)
+                self.kernel_table_routes[:] = list(seeded)
+                self.kernel_table_used = True
+
+                reason = beacon._egress_nothing_to_work_on("radio")
+
+                # Falsy and not `None`: this reader answers `""` for
+                # "nothing to decline".
+                self.assertFalse(
+                    reason,
+                    "the gate declined a climb the kernel accepts -- %s: %r"
+                    % (why, reason))
                 self.reset_kernel()
 
     def test_a_record_held_through_a_nexthop_object_goes_back_by_its_id(self):
@@ -3561,7 +3931,16 @@ class TestTheRadioVerb(RadioCase):
                 # the reader joins on.
                 ("default nhid 10 src 10.0.0.9 nexthop via 10.0.0.1 "
                  "dev wlan0 weight 1 nexthop via 10.1.0.1 dev eth0 weight 1",
-                 "default nhid 10 src 10.0.0.9")):
+                 "default nhid 10 src 10.0.0.9"),
+                # A **typed** nexthop-object route: `ip nexthop add id 5
+                # blackhole` prints as `blackhole default nhid 5 dev lo`,
+                # so the type word and the id travel together and the
+                # `dev lo` the kernel prints is not a hop this may hand
+                # back. Measured: `ip route replace table 100 blackhole
+                # default nhid 5 src S` is rc 0 and restores it
+                # verbatim, `dev lo` included.
+                ("blackhole default nhid 5 dev lo src 10.0.0.9",
+                 "blackhole default nhid 5 src 10.0.0.9")):
             with self.subTest(theirs=theirs):
                 beacon = self.beacon(tap=self.open_ssid())
                 self.onboard(beacon)
@@ -3614,7 +3993,20 @@ class TestTheRadioVerb(RadioCase):
                      "default via 10.0.0.1",
                      "default via 10.0.0.1 dev",
                      "local",
-                     "unreachable"):
+                     "unreachable",
+                     # **A routing table of its own**, which the kernel
+                     # takes the *last* of: `ip route replace table 100
+                     # default nhid 7 table 200 src S` is rc 0 and lands
+                     # in table 200, and `table main` lands a default
+                     # route in the host's real routing table --
+                     # measured. `ip route show table 100` never prints
+                     # the table it was asked about, so this reader can
+                     # never produce one, which makes a `table` token
+                     # corruption or a plant.
+                     "default via 10.0.0.1 dev wlan0 table 200",
+                     "default via 10.0.0.1 dev wlan0 table main",
+                     "default nhid 7 table 200 src 10.0.0.9",
+                     "blackhole default table 254"):
             with self.subTest(spec=spec):
                 beacon._way_out_write(
                     "way_out_radio.route",
@@ -6469,6 +6861,77 @@ class TestTheVerbsAndTheDispatchAgree(RungCase):
             beacon_mod.EGRESS_VERBS,
             ("proxy", "rediscover", "gsocket", "credential", "portal",
              "radio", "identity"))
+
+
+class TestTheFixtureRefusesWhatTheKernelRefuses(RadioCase):
+    """The fake `ip route replace` against thirteen measured answers.
+
+    A fixture that models the opposite of the kernel is the root of
+    **four** of this branch's Criticals -- its route key was in turn
+    metric-blind, tos-blind, type-blind and `local`-blind -- so the one
+    arm whose rule is not a lookup table gets its own test, with the
+    kernel's answers written down beside it.
+
+    Measured on iproute2 6.1.0, `ip link add d0 type dummy` with
+    `10.9.0.2/24`, the install being
+
+        ip route replace default via 10.9.0.1 dev d0 table 100
+
+    against each seeded table below. The rule the answers describe:
+    **the kernel resolves the gateway inside table 100, tos 0, and
+    refuses iff the longest-prefix match for it is `broadcast`,
+    `anycast` or `multicast`.** Nothing shorter reproduces all
+    thirteen.
+    """
+
+    MEASURED = (
+        ([], 0),
+        (["broadcast default dev d0 scope link"], 2),
+        (["broadcast default dev d0 scope link",
+          "10.9.0.0/24 dev d0 scope link"], 0),
+        # **Both orders**, because a FIB lookup is a longest-prefix
+        # match and not a scan: the kernel answers 0 whichever way `ip
+        # route show` happens to print them, and a fake that took the
+        # first or the last match would agree with the kernel on one
+        # ordering and not the other. The mutation that drops the
+        # longest-prefix preference survives with only the first
+        # ordering present.
+        (["10.9.0.0/24 dev d0 scope link",
+          "broadcast default dev d0 scope link"], 0),
+        (["broadcast default tos 0x04 dev d0 scope link"], 0),
+        (["broadcast default dev d0 scope link metric 50"], 2),
+        (["broadcast 10.9.0.0/24 dev d0 scope link"], 2),
+        (["broadcast 10.9.0.255 dev d0 scope link"], 0),
+        (["multicast 224.0.0.0/4 dev d0 scope link"], 0),
+        (["multicast default dev d0 scope link"], 2),
+        (["anycast 10.9.0.7 dev d0 scope link"], 0),
+        (["anycast default dev d0 scope link"], 2),
+        (["blackhole default"], 0),
+        (["local default dev lo scope host"], 0),
+        # 0, and not 2: an `unreachable` route **covering the
+        # gateway** does not stop the install, where a `broadcast` one
+        # covering it does. Only the three address types are invalid
+        # nexthops; the rejecting types resolve fine and drop traffic
+        # later. This row was transcribed as 2 and this test caught it,
+        # which is the whole reason it exists.
+        (["unreachable 10.9.0.0/24"], 0),
+    )
+
+    def test_the_fake_agrees_with_the_kernel_on_every_measured_shape(self):
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)              # installs the fake `_radio_run`
+        for seeded, expected in self.MEASURED:
+            with self.subTest(seeded=seeded or "(empty)"):
+                self.kernel_table_routes[:] = list(seeded)
+                self.kernel_table_used = True
+                code, output = beacon._radio_run(
+                    ["ip", "route", "replace", "table", "100", "default",
+                     "via", "10.9.0.1", "dev", "d0"])
+                self.assertEqual(
+                    code, expected,
+                    "the kernel answered %d for this table and the fake "
+                    "answered %d (%r)" % (expected, code, output.strip()))
 
 
 if __name__ == "__main__":

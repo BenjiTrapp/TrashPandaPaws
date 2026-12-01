@@ -261,6 +261,46 @@ class TestAKilledPublishLeavesNothingBehind(ScoutCase):
         self.assertTrue(os.path.exists(theirs),
                         "the sweep took a file that is not this writer's")
 
+    def test_the_beacons_own_remover_sweeps_its_scratch_too(self):
+        # `handoff.remove` was given the sweep and this sibling was not:
+        # `Beacon._way_out_remove` is a bare `os.unlink`, so a killed
+        # write left `.way_out_radio.route.XXXXXX` -- a record of what
+        # the radio rung put in an operator's policy table -- on the
+        # disk of a device built to look like an IP phone, under a name
+        # nothing removed.
+        import base64
+
+        from software.c2.beacon import Beacon, read_way_out_policy
+
+        beacon = Beacon({"c2": {
+            "beacon_interval_seconds": 300, "jitter_percent": 0,
+            "encryption_key": base64.b64encode(b"\x24" * 32).decode(),
+            "proxy": {"mode": "none"}, "https": {"enabled": False},
+            "dns": {"enabled": False, "domain": "", "resolver": "1.1.1.1"},
+            "way_out": read_way_out_policy({"enabled": True,
+                                            "state_dir": self.root})}})
+        beacon._way_out_write("way_out_radio.route",
+                              {"version": 2, "installed": "x",
+                               "displaced": ""})
+        for suffix in ("ab12cd", "zz9"):
+            with open(os.path.join(self.root,
+                                   ".way_out_radio.route.%s" % suffix),
+                      "w") as handle:
+                handle.write('{"installed": "default via 10.0.0.1 dev wlan0"}')
+        theirs = os.path.join(self.root, "notes.txt")
+        with open(theirs, "w") as handle:
+            handle.write("not ours\n")
+
+        beacon._way_out_remove("way_out_radio.route")
+
+        left = sorted(entry for entry in os.listdir(self.root)
+                      if entry.startswith(".way_out_radio.route"))
+        self.assertEqual(left, [],
+                         "a half-written record of what this rung put in an "
+                         "operator's table was left behind: %r" % (left,))
+        self.assertTrue(os.path.exists(theirs),
+                        "the sweep took a file that is not this writer's")
+
     def test_a_state_directory_that_cannot_be_listed_raises_nothing(self):
         # `handoff.remove`'s contract is that it raises nothing, and it
         # is reached from all three places a window can end -- including

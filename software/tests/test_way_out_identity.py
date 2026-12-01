@@ -256,6 +256,93 @@ class TestTheTrigger(IdentityCase):
         trigger.taken("nothing to record")
 
 
+class TestTheLatchIsNotDemotedByALaterWrite(IdentityCase):
+    """`started: true` is adopted upward only, like the window's `spent`.
+
+    `taken()`'s `started` argument defaults False and was written
+    unconditionally, so one ordinary `taken(detail)` turned
+    `was_started()` True -> False and `identity_taken()` from the host's
+    MAC -> None. `victim_mac` is kept for exactly that reason -- its own
+    docstring says "it is the record of an irreversible move" -- and
+    became unreachable, because `identity_taken()` gates on `started is
+    True`.
+
+    In the field: the implant has taken an authenticated workstation's
+    MAC, `main.py` puts its own back on shutdown, and with the restore
+    path disarmed the next boot sees a port latched to the victim's
+    address now showing the implant's own -- with the one-shot meaning
+    there is nothing left to try. That is the harm `was_started()`
+    exists to prevent.
+
+    Every caller today is guarded by `if not attempt["restoring"]` and
+    the active path always passes `started=True`, so the exposure was
+    nil. The defect was that nothing in `taken()` enforced it.
+    """
+
+    def test_a_later_write_cannot_demote_a_taken_identity(self):
+        from software.scout.trigger import IdentityTrigger
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        trigger.taken("nac_bypass took aa:bb:cc:dd:ee:ff", started=True,
+                      victim_mac="aa:bb:cc:dd:ee:ff")
+        self.assertTrue(trigger.was_started())
+        self.assertEqual(trigger.identity_taken(), "aa:bb:cc:dd:ee:ff")
+
+        # An ordinary later write, of the shape three callers make.
+        trigger.taken("the implant shut down 12 s into the sequence")
+
+        self.assertTrue(
+            trigger.was_started(),
+            "one later `taken(detail)` disarmed the restore path for an "
+            "implant that has already taken the host's identity")
+        self.assertEqual(
+            trigger.identity_taken(), "aa:bb:cc:dd:ee:ff",
+            "the MAC is kept and became unreachable, because "
+            "`identity_taken()` gates on `started`")
+        self.assertIn("shut down", self.request()["detail"],
+                      "the newer detail was not kept")
+
+    def test_a_victim_mac_without_a_take_is_not_a_taken_identity(self):
+        # `identity_taken()` gates on `started is True`, and nothing
+        # drove that gate: the mutation that drops it survived 259
+        # tests. The guard is unreachable through today's callers --
+        # only the `started=True` one passes `victim_mac` -- and
+        # `taken()`'s own comment warns that "a sixth caller costs the
+        # one durable record", so the gate is the thing that would
+        # catch it.
+        from software.scout.trigger import IdentityTrigger
+        from software.scout import handoff
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        record = self.request()
+        record["taken"] = 1.0
+        record["victim_mac"] = "aa:bb:cc:dd:ee:ff"
+        record["started"] = False
+        handoff.write_private_json(
+            handoff.identity_path(self.state), record)
+
+        self.assertFalse(trigger.was_started())
+        self.assertIsNone(
+            trigger.identity_taken(),
+            "a MAC written beside `started: false` was read as a taken "
+            "identity, so a restore would arm against a host nothing took")
+
+    def test_a_first_write_that_took_nothing_still_says_so(self):
+        # The other side: `started` false stays false until something
+        # actually takes the identity, or the one-shot would arm the
+        # restore path for a sequence that never ran.
+        from software.scout.trigger import IdentityTrigger
+
+        trigger = IdentityTrigger(self.state)
+        self.beacon()._exec_egress("identity")
+        trigger.taken("nac_bypass did not take the host's identity")
+
+        self.assertFalse(trigger.was_started())
+        self.assertIsNone(trigger.identity_taken())
+
+
 class TestMainStartsTheBypassOnRequest(IdentityCase):
     """The poll in `software/main.py`, which owns the component.
 
@@ -394,6 +481,20 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._installed = True
                 self.stop()
 
+            def install_without_becoming_active(self):
+                """Rules in, phase not yet `active`.
+
+                The real `apply_rewrite_rules` sets both flags before it
+                sets the phase, so this is a state the sequence passes
+                through -- and it is the one where a teardown has
+                something to undo. Modelled because the shutdown hook's
+                two outcomes ("nothing installed" and "the rules came
+                back out") read the same from a boolean otherwise.
+                """
+                self.discover()
+                self._rewrite_attempted = True
+                self._installed = True
+
             def become_active(self):
                 self.discover()
                 # As the real sequence does: a bypass that has been
@@ -442,6 +543,192 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             self.last.become_active()
             self.assertIsNotNone(poller())
         self.assertTrue(IdentityTrigger(self.state).was_started())
+
+    def test_a_shutdown_inside_the_window_stops_the_sequence(self):
+        # `poll` holds the bypass in its own closure until `_watch` sees
+        # `_phase == "active"` -- up to 180 s -- and only then is it
+        # appended to `components`, which is the list `_stop_each`
+        # walks. So a shutdown inside that window saw none of it:
+        # `_running` stayed true, nothing called `stop()`, the
+        # sequence's thread is a daemon and died with the process
+        # mid-sequence, and `trigger.taken(...)` was never written.
+        #
+        # Measured across two processes before the fix: the second one
+        # started the sequence **again** with `attempt["was"]` None, so
+        # the swapped-host guard `identity_taken()` exists to arm was
+        # disarmed. And `raccoon-implant.service` is `Restart=always,
+        # RestartSec=10`, so a crash or a `systemctl restart` within
+        # 180 s of rung 4 firing re-ran the one irreversible move by
+        # itself.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller(), "the sequence should still be in "
+                                        "discovery")
+            self.last.discover()
+            self.assertIsNone(poller())
+            self.assertTrue(self.last._running,
+                            "this test needs a running sequence")
+
+            poller.shutdown()
+
+        self.assertFalse(self.last._running,
+                         "the sequence was left running by a process that "
+                         "is going away, inside one of two timeout-bounded "
+                         "tcpdumps")
+        # `stop()` itself is **not** called here, and that is
+        # `_stop_the_sequence`'s own rule: it bounces the bridge to put
+        # this implant's address back, and a bridge with its master down
+        # does not forward -- so on a sequence with nothing in the
+        # tables that would interrupt the host for nothing. Clearing
+        # `_running` is the half that stops the sequence.
+        self.assertEqual([entry for entry in log if entry == "stop"], [],
+                         "the bridge was bounced over a sequence with "
+                         "nothing installed: %r" % (log,))
+        trigger = IdentityTrigger(self.state)
+        self.assertIsNone(trigger.pending(),
+                          "the request is still pending, so the next start "
+                          "re-runs the one irreversible move")
+        self.assertFalse(
+            trigger.was_started(),
+            "a sequence that never became active armed the restore path")
+        self.assertIn("shut down", self.request().get("detail", ""),
+                      "the record does not say what happened: %r"
+                      % (self.request(),))
+
+        # **And a second process does not start it again**, which is the
+        # harm: `Restart=always, RestartSec=10` makes that automatic.
+        second = []
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(second)):
+            again = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(again())
+        self.assertEqual(
+            [entry for entry in second if entry == "start"], [],
+            "a later start re-ran the one irreversible move, and with the "
+            "swapped-host guard disarmed: %r" % (second,))
+
+    def test_mains_shutdown_path_calls_the_hook_before_stopping_the_rest(
+            self):
+        # The hook is only worth having if `main()` calls it, and the
+        # tests above call it directly -- so the mutation that deletes
+        # the call site survived them. Read from the **AST**, because a
+        # text scrape passes on a comment: this file has moved three
+        # readers off text scrapes for exactly that, and
+        # `test_way_out_handoff`'s guard-wiring test is the idiom.
+        #
+        # Ordered before `_stop_each`, because a rung-4 sequence that
+        # has started and not become active is held by the poller and
+        # not by `components` -- and once it *has* become active it is
+        # in `components` and `_stop_each` owns it, so calling the hook
+        # afterwards would be the wrong way round for the other case.
+        #
+        # Presence and order only: an AST cannot see that a call is
+        # reachable, so `if False:` around it survives this. The
+        # *behaviour* is pinned by the three tests above, which drive
+        # the hook; this one exists because deleting the call site
+        # survived all three.
+        import ast
+
+        tree = ast.parse((REPO_ROOT / "software/main.py").read_text())
+        body = next(node for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef)
+                    and node.name == "main")
+        hook = stop = None
+        for node in ast.walk(body):
+            if not isinstance(node, ast.Call):
+                continue
+            where = node.func
+            if (isinstance(where, ast.Attribute) and where.attr == "shutdown"
+                    and isinstance(where.value, ast.Name)
+                    and where.value.id == "identity_poller"):
+                hook = node.lineno if hook is None else min(hook, node.lineno)
+            if (isinstance(where, ast.Name) and where.id == "_stop_each"):
+                stop = node.lineno if stop is None else min(stop, node.lineno)
+
+        self.assertIsNotNone(
+            hook,
+            "main() never calls the poller's shutdown hook, so a rung-4 "
+            "sequence inside the 180 s window is left running and its "
+            "request stays pending for the next start")
+        self.assertIsNotNone(stop, "main() does not stop its components")
+        self.assertLess(
+            hook, stop,
+            "the hook runs after `_stop_each`, which is the wrong way "
+            "round: a sequence that became active is in `components`")
+
+    def test_a_shutdown_with_rules_installed_takes_them_back_out(self):
+        # The other outcome of the same hook: the sequence had reached
+        # `apply_rewrite_rules` -- `_go_silent`'s four DROP rules are on
+        # the bridge -- and had not yet set `_phase = "active"`, so it
+        # was still held by the poller and not by `components`. Here the
+        # teardown does have something to undo, and the record has to
+        # say so.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.install_without_becoming_active()
+            self.assertIsNone(poller(), "rules in is not identity taken")
+
+            poller.shutdown()
+
+        self.assertIn("stop", log,
+                      "four DROP rules were left on the bridge by a process "
+                      "that is going away: %r" % (log,))
+        self.assertFalse(self.last._installed)
+        self.assertFalse(IdentityTrigger(self.state).was_started())
+        self.assertIsNone(IdentityTrigger(self.state).pending())
+
+    def test_a_shutdown_with_no_sequence_running_does_nothing(self):
+        # The hook is called unconditionally on the way out, so it has
+        # to be a no-op on the ordinary path -- and it must not write a
+        # record about a rung that was never taken.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake([])):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())     # nothing requested it
+            poller.shutdown()
+            poller.shutdown()               # twice, for good measure
+
+        self.assertFalse(IdentityTrigger(self.state).was_started())
+        self.assertIsNone(self.request())
+
+    def test_a_shutdown_after_it_went_active_leaves_the_record_alone(self):
+        # Once `_watch` has returned the bypass it is in `components`,
+        # and `_stop_each` owns it: the hook must not stop it twice or
+        # overwrite the record that says the identity *was* taken.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        from software.scout.trigger import IdentityTrigger
+        self.beacon()._exec_egress("identity")
+        log = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(log)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.become_active()
+            self.assertIsNotNone(poller(), "it should have been handed over")
+            del log[:]
+
+            poller.shutdown()
+
+        self.assertEqual(log, [], "the hook stopped a component that "
+                                 "`_stop_each` owns: %r" % (log,))
+        self.assertTrue(IdentityTrigger(self.state).was_started())
+        self.assertIn("took", self.request().get("detail", ""))
 
     def test_a_restore_that_finds_a_different_host_takes_nothing(self):
         # The restore runs the whole sequence again, and that sequence

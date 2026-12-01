@@ -2373,16 +2373,55 @@ def _way_out_on_this_network(host) -> bool:
                 "ip6-loopback", "loopback"):
         return False
     parts = name.split(".")
-    numeric = all(part and not (set(part) - set("0123456789"))
-                  for part in parts)
-    spelled = (not (set(name) - set("0123456789.")) or
-               (name.startswith("0x")
-                and not (set(name[2:]) - set("0123456789abcdef"))
-                and len(name) > 2))
-    if spelled and (not numeric or len(parts) != 4):
-        return False
-    if not numeric or len(parts) != 4:
-        return True
+    # **Every spelling of an address is an address, and only one
+    # spelling may be judged.** `inet_aton` -- which is what
+    # `getaddrinfo` uses for a numeric host -- takes one, two, three and
+    # four parts, decimal *and octal and hex per part*. So `134744072`,
+    # `0x08080808` and `8.8` all reach the resolver as 8.8.8.8 or
+    # 8.0.0.8, and read as "a name, not an address" each of them was
+    # accepted and the replay posted to a public host.
+    #
+    # And the part-wise bases were the hole this check had left. Measured
+    # on Linux, which is where this runs:
+    #
+    #   172.016.0.1     -> 172.14.0.1    public
+    #   172.00016.0.1   -> 172.14.0.1    public
+    #   172.0x20.0.1    -> 172.32.0.1    public
+    #
+    # All three passed, because `int("016")` is 16 while the resolver
+    # reads `016` as octal 14, and `0x20` was not "digits and dots" so
+    # it fell through to "a name". A forged redirect naming
+    # `172.016.0.1` therefore bought one replayed POST, with an
+    # attacker's body, to an address off this network -- and a planted
+    # borrow file bought *every later check-in* through a public proxy
+    # carrying a third party's captured corporate credential. That is
+    # verbatim what this guard exists to bound.
+    #
+    # So the rule is: a host that looks like a number in any base must
+    # be a **canonical dotted quad** -- four decimal parts, no leading
+    # zeros, each at most 255 -- or it is refused. A real portal
+    # redirect and a real proxy are never spelled any other way, so the
+    # spelling itself is the answer, which is the reading the `@` test
+    # above already takes. Everything that does not look like a number
+    # is still a name, which is what keeps a portal called `portal.de`
+    # a name rather than a hex literal.
+    def _octet(part):
+        return bool(part) and len(part) <= 3 and not (
+            set(part) - set("0123456789")) and (
+            part == "0" or not part.startswith("0")) and int(part) <= 255
+
+    def _base_any(part):
+        return bool(part) and (
+            not (set(part) - set("0123456789"))
+            or (part.startswith("0x") and len(part) > 2
+                and not (set(part[2:]) - set("0123456789abcdef"))))
+
+    numeric = len(parts) == 4 and all(_octet(part) for part in parts)
+    spelled = all(_base_any(part) for part in parts)
+    if spelled and not numeric:
+        return False           # an address, and not one this may judge
+    if not numeric:
+        return True            # a name, not an address
     if name.startswith(("10.", "192.168.", "169.254.")):
         return True
     if parts[0] == "172":
@@ -11192,6 +11231,27 @@ class Beacon:
         # which is where an operator sees what they did.
         session = self._bound_session()
         self._proxy_session = session
+        # **`trust_env` off, like its five siblings.** `get_urllib_proxies`
+        # cannot answer empty from here -- the line above writes
+        # `_active_proxy` and that reader returns a dict for any `chosen`
+        # -- so the `or {}` is unreachable today. But this verb
+        # *installs* the session it builds, for every later check-in, and
+        # with `proxies` empty and `trust_env` true `_build_opener`
+        # installs `urllib`'s default handler, which is `http_proxy` from
+        # the environment. That is exactly how `_egress_portal` was wrong
+        # twice, and an invariant holding by a property of a collaborator
+        # rather than by the line that states it is what made both
+        # rounds possible.
+        #
+        # A mutation that deletes this line **cannot be killed**, and
+        # that is recorded here rather than engineered away, as three
+        # other by-construction survivors on this branch are: with
+        # `proxies` non-empty `_build_opener` never consults `trust_env`,
+        # so the behaviour is identical with or without it. What the
+        # test does pin is the property -- a session either names its
+        # proxy or refuses the environment -- which is the thing a
+        # seventh builder would break.
+        session.trust_env = False
         session.proxies = self._proxy.get_urllib_proxies() or {}
         return ("Proxy selected: %s (%s)%s. Not a test of it: the next "
                 "check-in through it is, and a leg that still fails reports "
@@ -11533,7 +11593,28 @@ class Beacon:
         # caller and says why the headers must not come along; it keeps
         # the one field that has to survive a path switch, which is the
         # radio rung's source bind.
+        #
+        # **And `trust_env` off, which is the same defect in the
+        # environment.** A fresh `_HttpSession` starts with `trust_env =
+        # True`, and `_build_opener` appends a `ProxyHandler` only when
+        # `self.proxies` is set *or* `trust_env` is off -- so with
+        # neither, `urllib.request.build_opener` installs the default
+        # one, which is `getproxies()`, which is `http_proxy` from this
+        # process's environment. Measured on Linux against two
+        # listeners: with `http_proxy` set, the replay arrived at the
+        # *proxy* as `POST http://<the portal>/login HTTP/1.1` carrying
+        # `Proxy-Authorization: Basic <corp\alice:s3cret>`, and this
+        # verb answered "Captive portal answered at <the portal>, as the
+        # host answered it". The same wrong peer, the same absolute-URI
+        # line, the same borrowed credential -- reached through the
+        # other door, after the session one was shut.
+        #
+        # `_post_direct` and `_way_out_bind` turn it off for this exact
+        # reason and say so; `software/scout/model.py` names the
+        # mechanism and points at this field by name. Five of the six
+        # fresh-session builders had it and this one did not.
         session = self._bound_session()
+        session.trust_env = False
         try:
             response = session.post_raw(
                 url, body.encode("utf-8"),
@@ -11585,6 +11666,17 @@ class Beacon:
     # runs on the beacon thread, and a `dhclient` that never returned would
     # cost the implant its loop.
     _RADIO_TIMEOUT = 30
+    # **The commands that do not wait on a network**, which is every
+    # `ip rule` and `ip addr` this rung runs: the kernel answers them
+    # from its own tables, so 30 s is a deadline for a hang and not for
+    # a slow answer -- and they are the two the rollback runs *per
+    # address*, which is what made the teardown's worst case grow
+    # without a bound. Measured: the fixed part of the rollback is nine
+    # commands and each address adds two, so at `_RADIO_TIMEOUT` the
+    # worst case was 60N + 270 and passed this unit's 600 s stop budget
+    # at four addresses. At 5 s it is 10N + 270, which stays inside it
+    # for any N a device can reach.
+    _RADIO_KERNEL_TIMEOUT = 5
 
     def _radio_run(self, argv: List[str], timeout: int = 30):
         """One command, as `(returncode, output)`. Never raises.
@@ -12237,7 +12329,7 @@ class Beacon:
             if not candidate:
                 continue
             self._radio_run(self._radio_rule("del", candidate),
-                            timeout=self._RADIO_TIMEOUT)
+                            timeout=self._RADIO_KERNEL_TIMEOUT)
             # **And the address only at a prefix the kernel gave.**
             # `bits` is None for an address that has a rule and is not
             # on the interface -- the kernel answered the rule read and
@@ -12263,7 +12355,8 @@ class Beacon:
             promote = self._radio_promote(iface, "1")
             self._radio_run(["ip", "addr", "del",
                              "%s/%d" % (candidate, bits),
-                             "dev", iface], timeout=self._RADIO_TIMEOUT)
+                             "dev", iface],
+                            timeout=self._RADIO_KERNEL_TIMEOUT)
             if promote is not None:
                 self._radio_promote(iface, promote)
         self._radio_run(["iw", "dev", iface, "disconnect"],
@@ -12534,16 +12627,28 @@ class Beacon:
                 "way out: the radio rung's rollback ran every step and table "
                 "%s could not then be read, so it cannot say what is left "
                 "in it (%s)", self._RADIO_TABLE, problem)
-        return ("[error] Not using this implant's own radio: %s. Every step "
-                "the rung could have taken has been rolled back, the kernel "
-                "reports nothing of this rung's left on %s, and it is "
-                "%s%s.%s%s"
-                % (problem, iface, "up" if up else "down",
+        # **The lead clause follows the verdict.** This always opened
+        # "Every step the rung could have taken has been rolled back",
+        # and then appended the table clause and the refusal -- so a
+        # teardown that left this rung's own route in the operator's
+        # policy table produced "Every step ... has been rolled back ...
+        # But table 100 still holds `<this rung's route>`, so it is
+        # **not** clean", which contradicts itself in its first ten
+        # words. Rung 4 quotes this sentence verbatim on the trail at
+        # the moment of the one irreversible move, so its opening is
+        # what whoever recovers the device reads first.
+        clean = (not (up and downed) and not refused and not left_mine
+                 and held is not None)
+        return ("[error] Not using this implant's own radio: %s. %s the rung "
+                "could have taken has been rolled back, the kernel reports "
+                "nothing of this rung's left on %s, and it is %s%s.%s%s"
+                % (problem,
+                   "Every step" if clean else "Not every step",
+                   iface, "up" if up else "down",
                    "" if downed else
                    ", which this process did not change",
                    about_the_table, self._radio_also(refused)),
-                not (up and downed) and not refused and not left_mine
-                and held is not None)
+                clean)
 
     def _way_out_bind(self, address: str) -> None:
         """Pin every socket this implant opens to `address`, or unpin them.
@@ -13218,8 +13323,12 @@ class Beacon:
                           "the radio -- the warning log says why.")
             else:
                 # **And otherwise the rollback's own sentence**, because
-                # `done` is False for four reasons and that literal is
-                # true of one of them. A route the replay would not take
+                # `done` is False for **five** reasons and that literal
+                # is true of one of them -- the four early returns plus
+                # the final one, whose own answer is `not (up and downed)
+                # and not refused and not left_mine and held is not
+                # None`. Four, in this comment, until a review counted
+                # them. A route the replay would not take
                 # back, a device that is gone, a table that could not be
                 # read: measured, each of those left an *empty* radio --
                 # no rule, no address, no client -- and this told
@@ -13229,8 +13338,14 @@ class Beacon:
                 # claimed this sentence came from the rollback's answer
                 # while that answer was bound to `_answer` and thrown
                 # away.
-                rolled = " The radio rung's teardown did not finish: %s" % (
-                    answer.split(". ", 1)[-1] if ". " in answer else answer)
+                # `split(sep, 1)[-1]` already answers the whole string
+                # when the separator is absent, so the conditional that
+                # stood here could not change the result. And `problem`
+                # never carries a `". "` -- it is one clause, from one of
+                # six call sites -- so the first separator is always the
+                # one between the refusal and the rest.
+                rolled = (" The radio rung's teardown did not finish: %s"
+                          % answer.split(". ", 1)[-1])
         self._way_out_write(_WAY_OUT_IDENTITY_NAME, {
             "version": _WAY_OUT_STATE_VERSION,
             "requested": time.time(),
@@ -13559,9 +13674,65 @@ class Beacon:
                      | getattr(os, "O_NOFOLLOW", 0))
             descriptor = os.open(path, flags, 0o600)
             try:
-                os.write(descriptor,
-                         (json.dumps(entry, sort_keys=True, default=str)
-                          + "\n").encode("utf-8"))
+                # **Whose file this is, like every other writer here.**
+                # `O_NOFOLLOW` refuses a *symlink* at this name and
+                # nothing else, so a plain file a local user owns was
+                # appended to by the root beacon -- and the trail is the
+                # one artefact this design means to outlive an outage
+                # and the thing an operator reads after a burned
+                # deployment. Its five siblings all apply this test;
+                # this was the one that did not, and it had no sibling
+                # to cite because the scout's old writer for this name
+                # was scratch-and-replace. Read from the descriptor
+                # already open, so there is nothing to race against.
+                # `owner`, not `stat`: this file imports the `stat`
+                # module at the top and five sibling methods read it, so
+                # binding that name here shadowed it for the rest of
+                # this scope.
+                owner = os.fstat(descriptor)
+                # **And the directory**, which `handoff.ours` looks at
+                # and this did not: a stranger who can write the state
+                # directory can replace the file whatever its own mode
+                # says, so a file test alone is half the question. Five
+                # siblings ask both; the commit that added this one
+                # called it "the trail's missing ownership test" and
+                # gave it one of the two.
+                try:
+                    where = os.stat(self._way_out_state_dir)
+                except OSError:
+                    where = None
+                if (owner.st_uid != os.geteuid() or owner.st_mode & 0o022
+                        or where is None or where.st_uid != os.geteuid()
+                        or where.st_mode & 0o022):
+                    logger.warning(
+                        "way out: the trail %s, or the directory holding "
+                        "it, is not this euid's to write or is writable by "
+                        "others (file uid %d mode %#o), so nothing is "
+                        "appended: a trail somebody else can write is not "
+                        "evidence of anything",
+                        path, owner.st_uid, owner.st_mode & 0o777)
+                    return      # the `finally` below closes it
+                line = (json.dumps(entry, sort_keys=True, default=str)
+                        + "\n").encode("utf-8")
+                # **And a write that did not finish is not a line.**
+                # `os.write`'s answer was discarded, so a short write --
+                # `ENOSPC` on a drop box whose disk has filled, which is
+                # a device that has been dark for days -- left a line
+                # with no newline and the next append continued on it:
+                # one line that is two half-entries and parses as
+                # neither. Looped, and said once if it still cannot
+                # finish.
+                written = 0
+                while written < len(line):
+                    step = os.write(descriptor, line[written:])
+                    if not step:
+                        logger.warning(
+                            "way out: the trail %s took %d of %d bytes and "
+                            "then nothing, so the last line is incomplete "
+                            "and the next append would continue on it",
+                            path, written, len(line))
+                        break
+                    written += step
             finally:
                 os.close(descriptor)
         except Exception as exc:
@@ -13570,13 +13741,35 @@ class Beacon:
                 "attempt is in this beacon's log and nowhere else", path, exc)
 
     def _way_out_remove(self, name: str) -> None:
-        """Remove one of the handoff's files. Raises nothing."""
+        """Remove one of the handoff's files. Raises nothing.
+
+        **And any half-written copy of it**, which `handoff.remove` was
+        given and this sibling was not: `_way_out_write` writes to
+        `.<name>.XXXXXX` beside the target and renames, and it unlinks
+        its own scratch on an exception but not on the `SIGKILL` that is
+        the ordinary way a drop box stops. So a killed write left a file
+        holding the whole record under a name nothing removed -- and for
+        `way_out_radio.route` that is a record of what this rung put in
+        an operator's policy table, on the disk of a device built to
+        look like an IP phone.
+        """
         if not self._way_out_state_dir:
             return
         try:
             os.unlink(self._way_out_path(name))
         except OSError:
             pass
+        scratch = "." + name + "."
+        try:
+            leftovers = os.listdir(self._way_out_state_dir)
+        except OSError:
+            return
+        for found in leftovers:
+            if found.startswith(scratch):
+                try:
+                    os.unlink(os.path.join(self._way_out_state_dir, found))
+                except OSError:
+                    pass
 
     def _way_out_clear_state(self) -> None:
         """Remove the state file: this window is over. Raises nothing."""
@@ -14508,45 +14701,71 @@ class Beacon:
             if argument and argument not in openly:
                 return "%r is not an SSID the scout saw open, and this rung "\
                        "associates with an open network only" % argument
-            # **And a table the kernel will not let this rung write.**
-            # With a `broadcast`, `anycast` or `multicast` default in
-            # table 100, the kernel refuses to validate this rung's
-            # gateway at all -- `Error: Nexthop has invalid gateway.`,
-            # exit 2, measured -- and an operator's route is not going
-            # away. So every climb for the life of the deployment
-            # associated with the open SSID, completed a whole DHCP
-            # exchange under a cover hostname, found that out, and
-            # rolled back: the loudest and most logged thing this
-            # implant does, spent on a refusal readable here for the
-            # price of one `ip route show`.
+            # **And a table the kernel will not let this rung write,
+            # whatever gateway the lease turns out to name.** Measured,
+            # with the install `ip route replace default via <gw> dev
+            # <iface> table 100` against thirteen seeded tables: the
+            # kernel resolves that gateway **inside table 100** and
+            # refuses iff the best match for it is a `broadcast`,
+            # `anycast` or `multicast` route -- `Error: Nexthop has
+            # invalid gateway.`, exit 2. So:
             #
-            # This is the rule this method exists for, and the radio
-            # verb already has four of them -- no radio, no document, no
-            # open SSID, a named SSID that is not open. The fifth was
-            # measured a round after the other three became reachable.
-            # **Its own reading, not the displacement reader's.**
-            # `_radio_table_route` skips every entry with a `metric` or
-            # a `tos` -- rightly, for the question *it* answers, since
-            # those are different keys this install cannot displace --
-            # and the blocking question has a different key again:
-            # measured, `broadcast default dev X metric 50` blocks the
-            # install exactly as the metric-less one does, and survives
-            # the attempt, so it blocks for ever. A `tos` one does not
-            # block at all. So the one dimension the reader throws away
-            # is the one that matters here, and reusing it declined
-            # nothing on the device where this refusal was needed most.
+            #   broadcast default dev d0                   rc 2
+            #   broadcast default dev d0 + 10.9.0.0/24     rc 0  (the
+            #       connected route is more specific and wins)
+            #   broadcast default tos 0x04 dev d0          rc 0  (the
+            #       lookup is tos 0, so that route cannot match)
+            #   broadcast default dev d0 metric 50         rc 2
+            #   broadcast 10.9.0.0/24 dev d0               rc 2  (it
+            #       covers the gateway)
+            #   broadcast 10.9.0.255 dev d0                rc 0
+            #   multicast 224.0.0.0/4 / anycast 10.9.0.7   rc 0
+            #   multicast default / anycast default        rc 2
+            #   blackhole / local / unreachable            rc 0
+            #
+            # The first form of this refusal declined on *any* line
+            # whose first word was one of the three, which is five
+            # wrong answers out of six: a multicast policy route, a
+            # broadcast-address route, a `tos` default or a typed
+            # default with a connected route beside it all had rung 3
+            # declined for the life of the deployment -- and
+            # `_way_out_out_of_order` gates rung 4 on rung 3's
+            # *arithmetic*, not on rung 3 having been tried, so at hour
+            # 7 the ladder reached the **irreversible** rung having
+            # never once tried the reversible one that would have
+            # worked. That inverts the ladder.
+            #
+            # This rung cannot know the gateway -- there is no lease
+            # until it runs -- so it declines only what is **guaranteed**
+            # for every gateway: a typed default at tos 0 with no other
+            # route in the table, which every address resolves to. Any
+            # other route in that table means this reader cannot
+            # *prove* the refusal, so the only honest answer is to try.
+            # Not "some gateway would work", which is what this comment
+            # used to claim and is false: measured, with `broadcast
+            # default dev d0` **and** `broadcast 10.9.0.0/24 dev d0` in
+            # the table, every gateway is refused -- inside the prefix
+            # and outside it -- and this declines nothing. So the
+            # residual is the shapes that still cost an attempt they did
+            # not need, and that is the right direction to be wrong in:
+            # it spends one climb on the reversible rung rather than
+            # skipping it, and skipping it walks the ladder to the
+            # irreversible rung having never tried the reversible one.
             blocked = ("broadcast", "anycast", "multicast")
             code, output = self._radio_run(
                 ["ip", "route", "show", "table", self._RADIO_TABLE],
                 timeout=self._RADIO_TIMEOUT)
             if code == 0:
-                for line in output.splitlines():
-                    words = line.split()
-                    if words[:1] and words[0] in blocked:
-                        return ("table %s holds `%s`, and the kernel "
-                                "refuses this rung's gateway while a route "
-                                "of that type is there"
-                                % (self._RADIO_TABLE, line.strip()))
+                lines = [line.split() for line in output.splitlines()
+                         if line.strip() and not line.startswith(("\t", " "))]
+                stops = [words for words in lines
+                         if words[:1] and words[0] in blocked
+                         and words[1:2] == ["default"] and "tos" not in words]
+                if stops and len(lines) == len(stops):
+                    return ("table %s holds `%s` and nothing else, so the "
+                            "kernel will refuse this rung's gateway whatever "
+                            "the lease names"
+                            % (self._RADIO_TABLE, " ".join(stops[0])))
         elif verb == "proxy":
             # Only against a list that exists. `_egress_select_proxy`
             # falls back to a fresh discovery when `_proxy.proxies` is
@@ -16475,6 +16694,29 @@ class Beacon:
                 or not (device or kind)):
             return "", ("the record of a route this rung displaced is not a "
                         "shape `ip route replace` takes")
+        if "table" in parts:
+            # **A `table` token redirects the whole command.**
+            # `_radio_replace` puts the table first and its docstring
+            # says "one place for the order, so there is one fact to get
+            # wrong" -- but the kernel takes the **last** `table`, so a
+            # record carrying one of its own overrides it. Measured:
+            #
+            #   ip route replace table 100 default nhid 7 table 200 src S
+            #       rc 0, and the route lands in table **200**
+            #   ip route replace table 100 default via X dev d0 table main
+            #       rc 0, and the route lands in the host's **main** table
+            #
+            # So the one durable, externally-writable input this rung
+            # reads could aim a default route at the host's real routing
+            # table -- which is `nac_bypass`'s territory and emphatically
+            # not this rung's. `_way_out_read`'s ownership test is the
+            # first line against that; this is the second, and a `table`
+            # is the one token the second line has to refuse, because
+            # this reader can never produce it: `ip route show table
+            # 100` does not print the table it was asked about.
+            return "", ("the record of a route this rung displaced names a "
+                        "routing table of its own, which this rung never "
+                        "writes and which would redirect the replay")
         if "nhid" in parts:
             # **A nexthop-object route goes back by its id alone.** `ip
             # route show` prints one as `default nhid 7 via 10.0.0.1 dev

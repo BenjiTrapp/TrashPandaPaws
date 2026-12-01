@@ -106,9 +106,11 @@ def _check_agent_beacon_conflict(config) -> None:
 def _stop_the_sequence(bypass) -> str:
     """Stop a running NAC bypass; say which of three things happened.
 
-    Two callers in rung 4 -- a restore that finds a different host on the
-    port, and the deadline -- and both want the same two things in the
-    same order.
+    **Three** callers in rung 4 -- a restore that finds a different host
+    on the port, the deadline, and the shutdown hook, whose own
+    docstring calls itself "the third caller of `_stop_the_sequence`"
+    -- and all three want the same two things in the same order. Two,
+    in this sentence, until a review counted them.
 
     **`_running` first and always**, because that is the half that stops
     the sequence: `_run_sequence` reads the flag twice, the second time
@@ -133,17 +135,33 @@ def _stop_the_sequence(bypass) -> str:
     address still on the bridge" the same answer, and both callers print
     a sentence from it -- one of them into `trigger.taken`'s `why`, which
     is the one durable record of an irreversible move. `"nothing"`,
-    `"torn-down"`, `"failed"`.
+    `"torn-down"`, `"failed"`. All three callers print from it.
 
-    Never raises: both callers run on this process's own thread, and a
-    teardown that cannot run must not cost the record of an irreversible
-    move.
+    And `"failed"` is not only a raise. `stop()`'s commands that undo
+    the identity answer a bool rather than raising, so until it reported
+    what it could not undo this answer was `torn-down` over a bridge
+    still wearing the host's MAC and its address. `_teardown_left` is
+    that report.
+
+    Never raises: all three callers run on this process's own thread,
+    and a teardown that cannot run must not cost the record of an
+    irreversible move.
     """
     bypass._running = False
     if not getattr(bypass, "_installed", False):
         return "nothing"
     try:
         bypass.stop()
+        # **And what the teardown says it left**, which is the half this
+        # answer could not see: `"failed"` and its sentence were
+        # reachable only when `stop()` *raised*, and the commands that
+        # undo the identity do not raise -- they answer a bool that was
+        # thrown away. Measured on a real kernel: the bridge kept the
+        # victim's MAC and its address while this answered `torn-down`
+        # and `trigger.taken`'s detail said so, which is the one durable
+        # record of an irreversible move.
+        if getattr(bypass, "_teardown_left", None):
+            return "failed"
         return "torn-down"
     except Exception as exc:
         logging.getLogger("raccoon").error(
@@ -402,6 +420,56 @@ def way_out_identity_poller(config):
                           % why)
         return None
 
+    def shutdown():
+        """Stop a sequence that started and has not become active yet.
+
+        **The third caller of `_stop_the_sequence`, and the one the
+        other two were written for.** `poll` holds the bypass in
+        `attempt` until `_watch` sees `_phase == "active"`, which takes
+        up to `_SEQUENCE_DEADLINE` -- and only then is it appended to
+        `components`, which is the list `_stop_each` walks. So a
+        shutdown inside that window saw none of it:
+
+          * `_running` stayed true and nothing called `stop()`;
+          * the sequence's thread is `daemon=True`, so it died with the
+            process -- mid-sequence, possibly with `_go_silent`'s four
+            DROP rules on the bridge and no record of them;
+          * `trigger.taken(...)` was never written, so `pending()` is
+            still true and `was_started()` still false.
+
+        Measured across two processes: the second one starts the
+        sequence **again**, with `attempt["was"]` None -- so the
+        swapped-host guard `identity_taken()` exists to arm is
+        disarmed, which `_watch`'s own comment calls "a second one is
+        what a port-security violation is". And
+        `raccoon-implant.service` is `Restart=always, RestartSec=10`,
+        so a crash or a `systemctl restart` within 180 s of rung 4
+        firing re-runs the one irreversible move by itself, up to the
+        unit's burst limit, with a reboot resetting the counter.
+
+        Recorded as the failure it is, like the deadline's arm, so the
+        rung stays spent: the alternative is re-running the move at
+        every boot until a host happens to be awake, which is the
+        per-cycle retry the one-shot exists to prevent.
+        """
+        bypass = attempt["bypass"]
+        if bypass is None:
+            return
+        attempt["bypass"] = None
+        stopped = _stop_the_sequence(bypass)
+        did = _stopped_clause(stopped,
+                              getattr(bypass, "_rewrite_attempted", False))
+        waited = time.time() - attempt["at"]
+        logger.error(
+            "This process is shutting down %.0f s into the way out's rung 4, "
+            "before it became active (phase %r). The sequence %s.",
+            waited, getattr(bypass, "_phase", "?"), did)
+        if not attempt["restoring"]:
+            trigger.taken(
+                "the implant shut down %.0f s into the sequence, before it "
+                "took the host's identity: %s" % (waited, did))
+
+    poll.shutdown = shutdown
     return poll
 
 
@@ -597,6 +665,11 @@ def main():
                 identity_poller = None
 
     logger.info("Shutdown initiated")
+    # **Before `_stop_each`, because this one is not in that list.** A
+    # rung-4 sequence that has started and not yet become active is held
+    # by the poller, not by `components` -- see `poll.shutdown`.
+    if identity_poller is not None:
+        identity_poller.shutdown()
     _stop_each(components)
 
     if config["sniffer"]["enabled"]:
