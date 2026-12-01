@@ -12395,8 +12395,8 @@ class Beacon:
         # cannot see a previous report's answer. Also a conservative
         # line this suite cannot reach: the sweep calls this once per
         # process, and the teardown's caller does not read the flag --
-        # it is here so that a second reader added later cannot inherit
-        # a stale True.
+        # it is here so that a second reader added later cannot be
+        # handed a stale True.
         self._radio_only_the_table = False
         if held is None:
             about_the_table = (" Table %s could not be read afterwards, so "
@@ -16543,7 +16543,7 @@ class Beacon:
             # rung's source rule.
             rolled = True
         if replayed and holding.get("installed") and route == "":
-            # **The inherited clause goes when the replay made it
+            # **The carried-over clause goes when the replay made it
             # false.** `answer` was formatted by the rollback, *before*
             # the replay ran -- and on a fresh process that rollback
             # cannot delete the rung's own route, so it says "But table
