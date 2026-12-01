@@ -1871,9 +1871,13 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
 
         nac = self.refusing()
         nac._keep_addr_was = {"br0": "1"}
+        # `_keep_addr_read` answers `"1"` and not `None`: a `None`
+        # reading now means "the device is gone", which is the branch
+        # that is *not* residue -- so a fixture answering `None`
+        # neutered the ledger in the one test that proves it exists.
         with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
-                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: "1"), \
                 patch.object(nac_mod, "_keep_addr_write",
                              lambda _d, _v: False), \
                 patch.object(type(nac), "_bridge_mac",
@@ -1905,9 +1909,11 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         def never(device, value):
             return False
 
+        # Readable, for the reason the sibling above gives: `None` is
+        # now "the device is gone".
         with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
-                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: "1"), \
                 patch.object(nac_mod, "_keep_addr_write", never), \
                 patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
                 patch.object(type(nac), "_bridge_mac",
@@ -2000,6 +2006,111 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                       nac._route_displaced,
                       "a leg the last stop could not replay was dropped by "
                       "the next attempt: %r" % (nac._route_displaced,))
+
+    def test_a_second_climb_does_not_adopt_this_rungs_own_setting(self):
+        # `apply_rewrite_rules` *assigned* `_keep_addr_was` twenty-one
+        # lines below the merge the same function does for the route
+        # ledger -- so a second climb re-read `keep_addr_on_down`, found
+        # the **1 the first climb wrote**, and recorded it as "what the
+        # operator had". The next stop then wrote 1 back, `left` was
+        # empty, `_teardown_left` was empty and the log said "bridge
+        # transparent" over a static IPv6 address on a VLAN child that
+        # now survives a link bounce it must not, for good. Measured on
+        # a real bridge across two climbs and two stops, and that is
+        # worse than the bug it replaced, which merely forgot.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._keep_addr_was = {"br0": "0", "br0.100": "0"}
+        with patch.object(nac_mod, "_bridge_devices",
+                          lambda _b: ["br0", "br0.100"]), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: "1"), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+
+        self.assertEqual(
+            nac._keep_addr_was, {"br0": "0", "br0.100": "0"},
+            "a second climb recorded this rung's own setting as the "
+            "operator's: %r" % (nac._keep_addr_was,))
+
+    def test_a_device_that_is_gone_is_not_residue(self):
+        # `_keep_addr_write` answers False for a path that does not
+        # exist, so the ledger kept a removed VLAN child for ever:
+        # `_teardown_left` claimed a setting on a device nobody can see,
+        # `_phase` stayed `"failed"` and `_installed` stayed true, and
+        # every stop from then on answered "failed". Reachable whenever
+        # an operator or `systemd-networkd` removes a child of the
+        # bridge between two stops.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._keep_addr_was = {"br0.100": "0"}
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: False), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            stopped = main_mod._stop_the_sequence(nac)
+
+        self.assertEqual(
+            stopped, "torn-down",
+            "a setting on a device that is gone was reported as residue "
+            "this teardown left: %r" % (nac._teardown_left,))
+        self.assertEqual(nac._phase, "idle")
+        self.assertIsNone(nac._keep_addr_was)
+
+    def test_the_bounce_does_not_adopt_this_rungs_own_route(self):
+        # `_displaced_routes` has no "is this mine" filter, and the `ip
+        # route del` of this rung's own default runs earlier in the same
+        # method -- so a refusal left it in the table for the merge to
+        # adopt. Measured on a real kernel: the ledger then held the
+        # host's default *and* `default via <the victim's gateway> dev
+        # br0`, the bounce removed the rung's route for free, and the
+        # replay put it back **over the host's own**, because `ip route
+        # replace` makes the last leg win and the host's is read first.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._route_displaced = []
+        theirs = ("", "default via 172.17.0.1 dev eth0")
+        ours = ("", "default via 10.0.0.1 dev br0")
+        replayed = []
+
+        def run(command, check=False, timeout=None):
+            if command.startswith("ip route replace"):
+                replayed.append(command)
+            return _completed()
+
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda command, timeout=None:
+                          not command.startswith("ip route del")), \
+                patch.object(nac_mod, "_run", run), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes",
+                             lambda _b: [theirs, ours]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            with self.assertLogs("raccoon.nac", level="ERROR"):
+                main_mod._stop_the_sequence(nac)
+
+        self.assertIn("ip route replace default via 172.17.0.1 dev eth0",
+                      replayed,
+                      "the host's own default was not put back: %r"
+                      % (replayed,))
+        self.assertEqual(
+            [command for command in replayed if "dev br0" in command], [],
+            "the teardown re-installed this rung's own default route over "
+            "the host's: %r" % (replayed,))
 
     def test_a_teardown_that_works_still_says_so(self):
         # The other side, so the readings above cannot be what makes

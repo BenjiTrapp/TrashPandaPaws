@@ -80,6 +80,37 @@ class TestTheCopyIsHeldAgainstSafetysTable(unittest.TestCase):
             self.assertEqual(row.tier, safety.TIER_KNOCK, key)
             self.assertTrue(row.reason.strip(), key)
 
+    def test_the_clamp_triple_matches_safetys(self):
+        # `beacon.py:_WAY_OUT_CLAMP_SPAN/_P_MIN/_P_MAX` say in their own
+        # comment that they are `safety.clamp_llm_adjustment`'s span
+        # "copied with the floor and ceiling that keep a clamped value a
+        # probability" -- and nothing compared the two triples. The rows
+        # above were held; this was a declared copy with no comparison,
+        # so the two could drift apart freely as long as each module's
+        # own tests moved with it.
+        #
+        # Not decoration: `_WAY_OUT_P_MAX` caps rung 4's `p_detect` in
+        # `_way_out_detect` and is read three times by
+        # `_way_out_keeps_a_ladder`, the validator that refuses a
+        # configuration collapsing the ladder. Measured: at 0.99 rung 4
+        # opens at hour 10 with a legal `dot1x_detect: 0.3`; at 0.95 it
+        # opens at hour **9** -- the one irreversible move an hour
+        # earlier than the page's table, with nothing noticing.
+        #
+        # The absolute values are pinned as well as the equality,
+        # because an equality alone moves with both sides at once.
+        # `test_scout_model`'s loopback comparison is the model: the
+        # answer is pinned, not derived.
+        self.assertEqual(
+            (beacon_mod._WAY_OUT_CLAMP_SPAN, beacon_mod._WAY_OUT_P_MIN,
+             beacon_mod._WAY_OUT_P_MAX),
+            (safety._CLAMP_SPAN, safety._P_MIN, safety._P_MAX),
+            "the gate's clamp triple has drifted from safety's")
+        self.assertEqual(
+            (beacon_mod._WAY_OUT_CLAMP_SPAN, beacon_mod._WAY_OUT_P_MIN,
+             beacon_mod._WAY_OUT_P_MAX), (0.2, 0.01, 0.99),
+            "the clamp triple moved on both sides at once")
+
     def test_the_two_tables_hold_the_same_keys(self):
         self.assertEqual(set(beacon_mod._WAY_OUT_ROWS),
                          set(safety.WAY_OUT_TABLE))
@@ -99,6 +130,55 @@ class TestTheCopyIsHeldAgainstSafetysTable(unittest.TestCase):
             self.assertIn(verb, beacon_mod._WAY_OUT_RUNG_OF, verb)
             self.assertIn(beacon_mod._WAY_OUT_RUNG_OF[verb],
                           beacon_mod._WAY_OUT_ROW_OF, verb)
+        # **And no rung priced for a verb that does not exist.** The
+        # direction above was the only one held, so a `"doh": 2` added
+        # here with no entry in `EGRESS_VERBS` survived every test --
+        # measured. That is not harmless: it is a priced rung nothing
+        # dispatches, so the next reader of this mapping sees an arm the
+        # file does not have, which is exactly the confusion the two
+        # unbuilt-arm declarations below exist to prevent.
+        self.assertEqual(sorted(beacon_mod._WAY_OUT_RUNG_OF),
+                         sorted(beacon_mod.EGRESS_VERBS),
+                         "a rung is priced for a verb the policy cannot "
+                         "name, or a verb has lost its price")
+
+    def test_both_withdrawn_arms_are_declared_unbuilt_in_the_served_file(self):
+        # `beacon.py` is the **only artefact a target receives**, and two
+        # arms the design drafted were not built: rung 2's "DNS over
+        # HTTPS through a resolver that answered", and rung 3's
+        # "time-boxed association". `docs/WAY_OUT.md` withdraws both by
+        # name and `test_docs.py` pins those sentences -- but a reader of
+        # the served source has no page, and the time box was declared
+        # there while the DNS arm was not. One arm declared and its
+        # sibling silent is the species this review keeps finding, so
+        # both are held here.
+        #
+        # Read as text rather than through `__doc__`: these are `#`
+        # comments on the module's own tuples, which is where a reader
+        # looking for the verb actually arrives.
+        source = Path(beacon_mod.__file__).read_text()
+        for arm, needles in (
+                ("rung 2's DNS arm",
+                 ("The DNS arm of rung 2 is not built",
+                  "DNS over HTTPS", "stays baked")),
+                ("rung 3's time box",
+                 ("not a time box on the association",))):
+            for needle in needles:
+                with self.subTest(arm=arm, says=needle):
+                    self.assertIn(
+                        needle, source,
+                        "the served file no longer declares %s unbuilt, so "
+                        "whoever reads it is left believing it exists"
+                        % arm)
+        # And the arms really are absent, so the declaration is not
+        # describing something that quietly came back.
+        self.assertNotIn("doh", [verb.lower()
+                                 for verb in beacon_mod.EGRESS_VERBS])
+        self.assertEqual(
+            [verb for verb in beacon_mod.EGRESS_VERBS
+             if beacon_mod._WAY_OUT_RUNG_OF[verb] == 2],
+            ["proxy", "rediscover", "gsocket", "credential", "portal"],
+            "rung 2's verbs changed; the withdrawal above may be stale")
 
     def test_the_rows_are_not_in_the_servers_own_risk_table(self):
         # They price *the implant's* autonomous move, whose `points` grows

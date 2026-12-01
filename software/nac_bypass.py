@@ -845,9 +845,23 @@ class NACBypass:
         #
         # Set to 1 for the length of the sequence and put back to
         # whatever each one was by `stop()`.
-        self._keep_addr_was = {}
+        # **Merged, not assigned** -- the ruling twenty lines above, in
+        # this same function, applied to its sibling. A second climb
+        # re-reads `keep_addr_on_down` and the first climb has already
+        # written 1 there, so an assignment records **this rung's own
+        # value as the operator's**: the next stop writes 1 back, `left`
+        # is empty, `_teardown_left` is empty and the log says "bridge
+        # transparent" over a static IPv6 address on a VLAN child that
+        # now survives a link bounce it must not, for good. Measured on
+        # a real bridge across two climbs and two stops -- and that is
+        # strictly worse than the bug the previous commit fixed, which
+        # merely *forgot* the original.
+        #
+        # `setdefault`, so the first reading of each device wins: it is
+        # the only one taken before this rung changed anything.
+        self._keep_addr_was = dict(self._keep_addr_was or {})
         for device in _bridge_devices(self.bridge):
-            self._keep_addr_was[device] = _keep_addr_read(device)
+            self._keep_addr_was.setdefault(device, _keep_addr_read(device))
             # **The answer is read**, because if the write did not land
             # the bounce below *will* drop that device's global IPv6
             # addresses and nothing here can put them back: the
@@ -1378,8 +1392,25 @@ class NACBypass:
             # record of an irreversible move. That path is reachable
             # whenever the first stop failed and left `_installed` true,
             # which is exactly what the new ledger makes happen.
+            # **And not this rung's own route.** `_displaced_routes`
+            # has no "is this mine" filter -- it reads every default and
+            # every route through the bridge -- and the `ip route del`
+            # of this rung's own default runs *earlier* in this method,
+            # so a refusal leaves it in the table for the merge to
+            # adopt. Measured on a real kernel: the ledger then held
+            # both the host's default and `default via <the victim's
+            # gateway> dev br0`, the bounce removed the rung's route for
+            # free, and the replay loop **put it back over the host's
+            # own** -- `ip route replace` makes the last leg win and the
+            # host's is read first. The drop box ended the teardown
+            # routing through the victim's gateway with the host's
+            # default gone, and every later stop repeated it, so the
+            # teardown could never converge.
+            mine = ("default via %s dev %s"
+                    % (self._route_taken, self.bridge)
+                    if self._route_taken else None)
             for leg in _displaced_routes(self.bridge):
-                if leg not in self._route_displaced:
+                if leg[1] != mine and leg not in self._route_displaced:
                     self._route_displaced.append(leg)
             _run_quiet(f"ip link set {self.bridge} down")
             wrote = _run_quiet(
@@ -1478,7 +1509,27 @@ class NACBypass:
             # teardown to level the two.
             left = {}
             for device, was in self._keep_addr_was.items():
-                if was is not None and not _keep_addr_write(device, was):
+                if was is None:
+                    continue
+                if _keep_addr_read(device) is None:
+                    # **A device that is gone carries nothing of this
+                    # rung's.** Without this the ledger kept it for
+                    # ever: `_keep_addr_write` answers False for a path
+                    # that does not exist, so `_teardown_left` claimed a
+                    # setting on a device nobody can see, `_phase` stayed
+                    # `"failed"` and `_installed` stayed true -- every
+                    # stop from then on answering "failed" about a VLAN
+                    # child an operator or `systemd-networkd` removed
+                    # between two stops. Measured. `_keep_addr_read`
+                    # already answers `None` for a path that cannot be
+                    # read, which is what a removed device gives -- so
+                    # the reading is its, and this file imports no `os`.
+                    logger.info(
+                        "nac_bypass: %s cannot be read any more, so this "
+                        "rung's setting on it is not residue this teardown "
+                        "can name", device)
+                    continue
+                if not _keep_addr_write(device, was):
                     logger.warning(
                         "nac_bypass: %s could not be put back to %r, so this "
                         "teardown has left its own setting on %s",

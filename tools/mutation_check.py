@@ -11,9 +11,13 @@ the ones this project learned the hard way:
     timeout left a `+ 1` in a length field, and the eleven "caught"
     mutations that followed were all measuring a listener that could not
     answer at all.
-  * The original is written to a sidecar before anything is touched, and
-    restored from it on the way out -- including on SIGTERM and SIGINT,
-    which is how a harness gets killed in practice.
+  * The original is held in memory and written back on the way out --
+    including on SIGTERM and SIGINT, which is how a harness gets killed
+    in practice -- and a copy goes to a sidecar beside the target first.
+    The sidecar is for a **human** recovering from a run this process
+    did not survive at all, such as a SIGKILL: `restore()` writes the
+    in-memory copy and never reads it back. This used to say "restored
+    from it", which the code does not do.
   * A pattern that does not match is reported, not skipped quietly. It
     usually means the file already differs from what the author thought.
   * **The child never reads stale bytecode**, and a pattern that matches
@@ -185,12 +189,22 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
     sidecar = target.with_suffix(target.suffix + ".mutation-backup")
     # **Bytes, not text.** `read_text`/`write_text` translate newlines,
     # so a CRLF target came back LF from a fully successful run and the
-    # sidecar held the translated copy too -- which makes the docstring's
-    # "restored from it" untrue for exactly the file a reviewer would
-    # need it for, and leaves `git status` dirty after a clean run.
+    # sidecar held the translated copy too -- which leaves `git status`
+    # dirty after a clean run.
     original = target.read_bytes()
+    try:
+        text = original.decode("utf-8")
+    except UnicodeDecodeError:
+        # Decoded **before** the sidecar is written, because the two used
+        # to sit in that order above the `try/finally` that removes it:
+        # a target with a byte that is not UTF-8 raised here and left the
+        # sidecar on the disk, which matters now that a non-`.py` target
+        # is measurable again and a non-`.py` target is the one that can
+        # be binary.
+        print("  THE TARGET IS NOT UTF-8 TEXT -- nothing measured",
+              flush=True)
+        return 1
     sidecar.write_bytes(original)
-    text = original.decode("utf-8")
 
     def write(data):
         target.write_bytes(data if isinstance(data, bytes)
@@ -297,6 +311,19 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                       "nothing ran)" % name, flush=True)
                 unusable += 1
                 continue
+            if target.suffix != ".py":
+                # **Said per mutation, not once on the baseline line.**
+                # A non-`.py` target gets neither `_compiles` nor the
+                # import probe, so a mutation that makes a unit file or
+                # an installer structurally invalid is indistinguishable
+                # from one a test caught: the scrape fails to parse it,
+                # the status is non-zero, and this prints `caught` -- the
+                # strongest claim it makes -- over a run that exercised
+                # no behaviour. The note rides with each verdict so it
+                # cannot be read without it.
+                note = " (no structural check: not a Python file)"
+            else:
+                note = ""
             write(mutated)
             try:
                 if (target.suffix == ".py"
@@ -318,7 +345,8 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                 # that would not import after the patch is the usual
                 # reason, and it used to print `caught`.
                 shown, unusable = "NO VERDICT", unusable + 1
-            print("  %-44s %s (%s)" % (name, shown, why), flush=True)
+            print("  %-44s %s (%s)%s" % (name, shown, why, note),
+                  flush=True)
 
         verdict, why = _verdict(tests, timeout)
         if verdict != "passed":
@@ -363,8 +391,18 @@ def _verdict(tests: str, timeout: int):
         # but this tool cannot tell that from a slow machine, and
         # "caught" is a claim about a test.
         return "unusable", "no verdict in %ds" % timeout
+    # **The summary from stderr alone.** `unittest` writes it there, and
+    # `stderr + stdout` put the test's own output *after* it -- so the
+    # `findall(...)[-1]` reads below took a summary-shaped line a test
+    # printed to stdout in preference to the real one. Measured: a
+    # selection in which every test skipped, with a `setUpModule` that
+    # printed `Ran 9 tests` and `OK` to stdout, read `baseline green (9
+    # tests)` and then `SURVIVED` at exit 0 -- which is the exact
+    # failure the all-skipped guard exists to stop. The marker search
+    # keeps both streams, because a loader traceback can land on either.
+    summary = done.stderr
     output = done.stderr + done.stdout
-    seen = _RAN.findall(output)
+    seen = _RAN.findall(summary)
     if any(mark in output for mark in _DID_NOT_LOAD):
         return "unusable", "the selection could not be built"
     if not seen:
@@ -372,7 +410,7 @@ def _verdict(tests: str, timeout: int):
     ran = int(seen[-1])
     if ran == 0:
         return "unusable", "the selection matched no tests"
-    skipped = _SKIPPED.findall(output)
+    skipped = _SKIPPED.findall(summary)
     if skipped and int(skipped[-1]) >= ran:
         return "unusable", "all %d tests skipped" % ran
     if done.returncode == 0:

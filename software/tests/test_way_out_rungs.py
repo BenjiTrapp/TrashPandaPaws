@@ -1059,7 +1059,15 @@ class RadioCase(RungCase):
                 os.makedirs(os.path.join(self.sysfs_root, name),
                             exist_ok=True)
 
-        def run(argv, timeout=30):
+        def run(argv, timeout=None):
+            # **The code's own rule for the deadline**, asked rather
+            # than copied: this fake replaces `_radio_run`, so a default
+            # of its own made every command look like 30 s whatever
+            # `_radio_run` decided -- and the one test that adds the
+            # deadlines up against the unit file's budget then measured
+            # a teardown nobody runs.
+            if timeout is None:
+                timeout = beacon.__class__._radio_deadline(list(argv))
             host_sysfs()
             ran.append(list(argv))
             # **And the deadline each command carries**, because the
@@ -3444,6 +3452,42 @@ class TestTheRadioVerb(RadioCase):
                       "back: %r" % (joined,))
         self.assertIsNone(beacon._radio_ledger())
 
+    def test_only_the_two_commands_that_wait_keep_the_long_deadline(self):
+        # `_radio_run` decides the deadline from the command name, and
+        # the whole point of the split is *which* names: `dhclient -r`
+        # talks to a DHCP server and `iw ... disconnect` to a driver, so
+        # cutting either to 5 s would end a legitimate release or
+        # disassociation early. Every `ip` reads or writes a kernel
+        # table -- measured under 32 competing netlink readers and CPU
+        # spinners, worst case 0.095 s. The mutation that drops
+        # `dhclient` from the long list survived until this existed.
+        beacon = self.beacon(tap=self.open_ssid())
+        for argv, expected in (
+                (["dhclient", "-r", "-cf", "/dev/null"],
+                 beacon._RADIO_TIMEOUT),
+                (["dhclient", "-1", "-cf", "/dev/null"],
+                 beacon._RADIO_TIMEOUT),
+                (["iw", "dev", "wlan0", "disconnect"],
+                 beacon._RADIO_TIMEOUT),
+                (["iw", "dev", "wlan0", "scan"], beacon._RADIO_TIMEOUT),
+                (["ip", "rule", "del", "from", "10.0.0.1"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "addr", "del", "10.0.0.1/24", "dev", "wlan0"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "route", "show", "table", "100"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "link", "set", "wlan0", "down"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                ([], beacon._RADIO_KERNEL_TIMEOUT)):
+            with self.subTest(argv=" ".join(argv) or "(empty)"):
+                self.assertEqual(
+                    type(beacon)._radio_deadline(argv), expected,
+                    "%r should get %d s" % (argv, expected))
+        self.assertNotEqual(beacon._RADIO_TIMEOUT,
+                            beacon._RADIO_KERNEL_TIMEOUT,
+                            "the two deadlines are the same, so this test "
+                            "cannot tell them apart")
+
     def test_the_rollbacks_worst_case_fits_the_units_stop_budget(self):
         # The teardown's cost grows with the addresses on the radio --
         # two commands per candidate -- and at `_RADIO_TIMEOUT` the
@@ -3456,13 +3500,24 @@ class TestTheRadioVerb(RadioCase):
         # so the two cannot drift.
         import re
 
-        beacon = self.beacon(tap=self.open_ssid())
-        self.onboard(beacon)
-        self.radio(beacon)
-        self.assertNotIn("[error]", beacon._exec_egress("radio"))
-
-        for addresses in (1, 4, 8):
+        # Up to the ceiling the unit file states, and then one past it
+        # -- because a budget has a cliff and the test's job is to pin
+        # where it is, not to stop short of it.
+        ceiling = 38
+        for addresses in (0, 1, 2, 4, 8, 15, 16, 22, ceiling):
             with self.subTest(addresses=addresses):
+                # **A fresh beacon per N**, because the first rollback is
+                # the only one the field sees: reusing one across the
+                # sweep consumed the lease and the kill-switch route, so
+                # the recorded sum *fell* as N rose and the test
+                # measured a teardown nobody runs -- 90 s under the real
+                # cost at N=4. A "worst case" that decreases with N is
+                # the tell.
+                self.reset_kernel()
+                beacon = self.beacon(tap=self.open_ssid())
+                self.onboard(beacon)
+                self.radio(beacon)
+                self.assertNotIn("[error]", beacon._exec_egress("radio"))
                 self.kernel_addresses.clear()
                 self.kernel_rules[:] = []
                 for index in range(addresses):
@@ -3477,11 +3532,10 @@ class TestTheRadioVerb(RadioCase):
                 worst = float(sum(timeout for _argv, timeout
                                   in self.radio_timeouts))
                 del ran[:]
-                budget = int(re.search(
-                    r"^TimeoutStopSec=(\d+)",
-                    (REPO_ROOT / "services"
-                     / "raccoon-implant.service").read_text(),
-                    re.MULTILINE).group(1))
+                unit = (REPO_ROOT / "services"
+                        / "raccoon-implant.service").read_text()
+                budget = int(re.search(r"^TimeoutStopSec=(\d+)", unit,
+                                       re.MULTILINE).group(1))
                 # The other two components of the same teardown, from
                 # the unit's own comment: `nac_bypass.stop()` at ~100 s
                 # and the bridge at ~1 s.
@@ -3491,6 +3545,40 @@ class TestTheRadioVerb(RadioCase):
                     "and the unit allows %d s for three components, so "
                     "systemd kills it mid-teardown"
                     % (addresses, worst, budget))
+                # **And the formula the unit states**, not only an
+                # inequality at a few convenient points: two earlier
+                # versions of that comment were wrong, both upward, and
+                # the number was pinned while the arithmetic was prose.
+                # 11 + 2N short commands is the ceiling; at N large
+                # enough for the leased address to be among them it is
+                # 9 + 2N, so this is an upper bound.
+                self.assertLessEqual(
+                    worst, 2 * beacon._RADIO_TIMEOUT
+                    + (11 + 2 * addresses) * beacon._RADIO_KERNEL_TIMEOUT,
+                    "the rollback costs more than `115 + 10N`, which is "
+                    "what %s states"
+                    % (REPO_ROOT / "services" / "raccoon-implant.service"))
+                self.assertIn("115 + 10N", unit,
+                              "the unit no longer states the formula this "
+                              "test holds it to")
+        # **And the ceiling is where the unit says it is.** The budget
+        # has a cliff -- past it systemd SIGKILLs mid-rollback and the
+        # `event: rollback` trail line, written after the rollback
+        # returns, is never written at all. Two earlier versions of the
+        # unit's comment named the wrong N (22, then an implied 15
+        # computed from a wrong formula), so the number is held here
+        # rather than trusted.
+        self.assertIn("up to **%d**" % ceiling, unit,
+                      "the unit states a different ceiling than this test "
+                      "checks")
+        worst_at = (lambda n: 2 * 30 + (11 + 2 * n) * 5)
+        self.assertLess(worst_at(ceiling) + 101, budget,
+                        "the stated ceiling is already outside the budget")
+        self.assertGreater(
+            worst_at(ceiling + 1) + 101, budget - 10,
+            "the stated ceiling is far inside the budget, so it is not the "
+            "ceiling: %d addresses cost %d s of %d"
+            % (ceiling + 1, worst_at(ceiling + 1) + 101, budget))
 
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then

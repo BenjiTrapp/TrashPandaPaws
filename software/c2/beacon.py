@@ -1873,6 +1873,19 @@ def _rescue_class_of(exc: BaseException) -> int:
 #   rung 3, own radio   radio
 #   rung 4, identity    identity
 #
+# **The DNS arm of rung 2 is not built**, and this tuple is where that
+# has to be said: an earlier draft of the design put "DNS over HTTPS
+# through a resolver that answered" on this rung, and every
+# implementable version of it changes a leg's URL or its resolution
+# path at runtime, which this project forbids -- what is baked into a
+# build stays baked. The resolver evidence the scout collects is still
+# collected and nothing acts on it, so a network that blocks plain DNS
+# to the host's resolver but allows DoH is not helped here.
+# `docs/WAY_OUT.md` withdraws the claim by name for the operator; this
+# is the same withdrawal for whoever reads the file, which is the only
+# artefact a target receives. Rung 3's unbuilt time box is declared the
+# same way, at `_radio_*`.
+#
 # Naming a verb is not reaching it: `_WAY_OUT_RUNG_OF` below prices each
 # one, and the loud rungs are reachable only through that arithmetic.
 EGRESS_VERBS = ("proxy", "rediscover", "gsocket", "credential", "portal",
@@ -11233,23 +11246,56 @@ class Beacon:
     # cost the implant its loop.
     _RADIO_TIMEOUT = 30
     # **The commands that do not wait on a network**, which is every
-    # `ip rule` and `ip addr` this rung runs: the kernel answers them
-    # from its own tables, so 30 s is a deadline for a hang and not for
-    # a slow answer -- and they are the two the rollback runs *per
-    # address*, which is what made the teardown's worst case grow
-    # without a bound. Measured: the fixed part of the rollback is nine
-    # commands and each address adds two, so at `_RADIO_TIMEOUT` the
-    # worst case was 60N + 270 and passed this unit's 600 s stop budget
-    # at four addresses. At 5 s it is 10N + 270, which stays inside it
-    # for any N a device can reach.
+    # `ip` this rung runs: the kernel answers them from its own tables,
+    # so 30 s is a deadline for a hang and not for a slow answer.
+    # `_radio_run` applies this by command name rather than per call
+    # site -- see there for the measurement and for what the teardown's
+    # worst case was before it.
     _RADIO_KERNEL_TIMEOUT = 5
 
-    def _radio_run(self, argv: List[str], timeout: int = 30):
+    @classmethod
+    def _radio_deadline(cls, argv: List[str]) -> int:
+        """How long one of this rung's commands may take.
+
+        One reader, because the test fixture's fake `_radio_run`
+        replaces the real one and so cannot see a rule written inside
+        it: a fake with its own default is a fake that models the
+        opposite of the code, which is the root of four of this
+        branch's defects. The fixture asks this.
+        """
+        return (cls._RADIO_TIMEOUT
+                if argv and argv[0] in ("dhclient", "iw")
+                else cls._RADIO_KERNEL_TIMEOUT)
+
+    def _radio_run(self, argv: List[str], timeout: Optional[int] = None):
         """One command, as `(returncode, output)`. Never raises.
 
         The seam the radio rung is tested through, and the shape
         `nac_bypass.py` already runs its own `ebtables` and `ip` with.
+
+        **The deadline comes from the command when the caller does not
+        name one**, because only two of this rung's commands wait on
+        anything outside the kernel: `dhclient`, which talks to a DHCP
+        server, and `iw`, which talks to a driver. Every `ip` here reads
+        or writes a kernel table and answers in milliseconds -- measured
+        under 32 competing netlink readers and CPU spinners, worst case
+        0.095 s for `ip rule del` and 0.058 s for `ip addr del`.
+
+        That matters because the *teardown's* worst case is the sum of
+        these deadlines and `raccoon-implant.service`'s
+        `TimeoutStopSec` has to bound it: at 30 s each the rollback was
+        eleven commands plus two per address, 340 + 10N seconds, which
+        passes a 600 s budget shared with two other components at
+        **sixteen** addresses. Two call sites had already been given the
+        short deadline by name; this is the same ruling as a rule rather
+        than a third exception, which is the species this review keeps
+        finding. 105 + 10(N+1) now.
+
+        A caller may still name one: the install's `dhclient -1` passes
+        its own, and a test passes `timeout` to drive the refusal path.
         """
+        if timeout is None:
+            timeout = self._radio_deadline(argv)
         try:
             done = subprocess.run(argv, capture_output=True, text=True,
                                   timeout=timeout)
@@ -11361,7 +11407,7 @@ class Beacon:
                        "SSID at all"))
 
         def step(argv):
-            code, output = self._radio_run(argv, timeout=self._RADIO_TIMEOUT)
+            code, output = self._radio_run(argv)
             if code != 0:
                 return output or ("%s exited %d" % (argv[0], code))
             return ""
@@ -11790,8 +11836,7 @@ class Beacon:
         if self._radio_route:
             self._radio_run(["ip", "route", "del"]
                             + self._radio_route.split()
-                            + ["table", self._RADIO_TABLE],
-                            timeout=self._RADIO_TIMEOUT)
+                            + ["table", self._RADIO_TABLE])
             self._radio_route = ""
             if not self._radio_displaced:
                 # **And the record goes with it when there is nothing to
@@ -11894,8 +11939,7 @@ class Beacon:
         for candidate, bits in candidates:
             if not candidate:
                 continue
-            self._radio_run(self._radio_rule("del", candidate),
-                            timeout=self._RADIO_KERNEL_TIMEOUT)
+            self._radio_run(self._radio_rule("del", candidate))
             # **And the address only at a prefix the kernel gave.**
             # `bits` is None for an address that has a rule and is not
             # on the interface -- the kernel answered the rule read and
@@ -11921,12 +11965,10 @@ class Beacon:
             promote = self._radio_promote(iface, "1")
             self._radio_run(["ip", "addr", "del",
                              "%s/%d" % (candidate, bits),
-                             "dev", iface],
-                            timeout=self._RADIO_KERNEL_TIMEOUT)
+                             "dev", iface])
             if promote is not None:
                 self._radio_promote(iface, promote)
-        self._radio_run(["iw", "dev", iface, "disconnect"],
-                        timeout=self._RADIO_TIMEOUT)
+        self._radio_run(["iw", "dev", iface, "disconnect"])
         # **Down only if this rung raised it.** An interface that was
         # already up is one the rung found, and downing it undoes a step
         # nobody took: it can be carrying an operator's own management
@@ -11945,8 +11987,7 @@ class Beacon:
         # USB adapter over.
         downed = self._radio_raised
         if downed:
-            self._radio_run(["ip", "link", "set", iface, "down"],
-                            timeout=self._RADIO_TIMEOUT)
+            self._radio_run(["ip", "link", "set", iface, "down"])
             self._radio_raised = self._radio_is_up(iface)
         self._way_out_bind("")
         # **And the route the install displaced, after all of that.**
@@ -12023,8 +12064,7 @@ class Beacon:
             else:
                 refused = ""
                 code, output = self._radio_run(
-                    self._radio_replace(runnable),
-                    timeout=self._RADIO_TIMEOUT)
+                    self._radio_replace(runnable))
                 self._radio_displaced = ""
                 if code == 0:
                     self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
@@ -12451,8 +12491,7 @@ class Beacon:
         code, _output = self._radio_run(
             ["dhclient", "-r", "-cf", "/dev/null", "-sf", "/bin/true",
              "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
-             "-pf", _WAY_OUT_RADIO_PID, iface],
-            timeout=self._RADIO_TIMEOUT)
+             "-pf", _WAY_OUT_RADIO_PID, iface])
         return code == 0
 
     def _radio_private(self) -> None:
@@ -12533,8 +12572,7 @@ class Beacon:
         with the same words.
         """
         code, output = self._radio_run(
-            ["ip", "route", "show", "table", self._RADIO_TABLE],
-            timeout=self._RADIO_TIMEOUT)
+            ["ip", "route", "show", "table", self._RADIO_TABLE])
         if code != 0:
             if "does not exist" in output:
                 # **A table the kernel says does not exist is empty**,
@@ -12685,7 +12723,7 @@ class Beacon:
         clean interface.
         """
         code, output = self._radio_run(["ip", "-o", "addr", "show", "dev",
-                                        iface], timeout=self._RADIO_TIMEOUT)
+                                        iface])
         if code != 0:
             return None
         found = {}                  # type: Dict[str, int]
@@ -12770,7 +12808,7 @@ class Beacon:
         found = []                  # type: List[str]
         code, output = self._radio_run(
             ["ip", "rule", "show", "table", self._RADIO_TABLE,
-             "pref", self._RADIO_RULE_PREF], timeout=self._RADIO_TIMEOUT)
+             "pref", self._RADIO_RULE_PREF])
         if code != 0:
             return None
         for line in output.splitlines():
@@ -14317,8 +14355,7 @@ class Beacon:
             # irreversible rung having never tried the reversible one.
             blocked = ("broadcast", "anycast", "multicast")
             code, output = self._radio_run(
-                ["ip", "route", "show", "table", self._RADIO_TABLE],
-                timeout=self._RADIO_TIMEOUT)
+                ["ip", "route", "show", "table", self._RADIO_TABLE],)
             if code == 0:
                 lines = [line.split() for line in output.splitlines()
                          if line.strip() and not line.startswith(("\t", " "))]
@@ -15952,8 +15989,7 @@ class Beacon:
             left = []               # type: List[str]
             for address in marked:
                 code, _output = self._radio_run(
-                    self._radio_rule("del", address),
-                    timeout=self._RADIO_TIMEOUT)
+                    self._radio_rule("del", address))
                 if code != 0:
                     left.append(address)
             client = False
@@ -16176,8 +16212,7 @@ class Beacon:
                        else "now holds something this rung did not put "
                             "there",
                        self._radio_ledger_tried(found, output="")))
-        code, output = self._radio_run(self._radio_replace(spec),
-                                       timeout=self._RADIO_TIMEOUT)
+        code, output = self._radio_run(self._radio_replace(spec))
         if code == 0:
             logger.warning(
                 "way out: the sweep put back the route an earlier run of "
@@ -16554,8 +16589,7 @@ class Beacon:
         measured.
         """
         found = dict.fromkeys(addresses, "")
-        code, output = self._radio_run(["ip", "-o", "addr", "show"],
-                                       timeout=self._RADIO_TIMEOUT)
+        code, output = self._radio_run(["ip", "-o", "addr", "show"])
         if code != 0:
             return None
         for line in output.splitlines():

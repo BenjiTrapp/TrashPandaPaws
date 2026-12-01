@@ -609,6 +609,34 @@ class TestGeneratedArtifactKeepsItsSource(unittest.TestCase):
         self.assertGreater(len(one), MAX_ARG_STRLEN,
                            "the stage shrank; this test no longer proves "
                            "anything")
+        # **And `docs/TUNNEL.md` says so in a form that cannot go
+        # stale.** That paragraph published three exact character counts
+        # -- "135,453 characters with one layer, about 138 KB at the
+        # default of three, up to 143 KB at six" -- which are the only
+        # numbers an operator has for choosing a delivery channel, and
+        # which were wrong by **2.3x**: measured 301.8 KB, 308.1 KB and
+        # 317.7 KB. They were already stale before this feature doubled
+        # `beacon.py`, and nothing read them. So the page states the
+        # bound this test proves, and this test checks the page states
+        # it: a figure that moves with the file cannot be pinned, and a
+        # bound can.
+        page = (Path(__file__).resolve().parent.parent.parent
+                / "docs" / "TUNNEL.md").read_text()
+        # **Whitespace-normalised**, which is `test_docs.py`'s own
+        # convention for a prose pin (`claim`/`denies` both do
+        # `" ".join(says.split())`), and the reason is this very
+        # assertion: the sentence wraps between "over" and "131072", so
+        # the needle with a space in it did not match a page that says
+        # exactly what it asks for. A pin whose verdict depends on where
+        # a Markdown line happens to break is a pin on the formatting
+        # and not on the claim -- and the next person to reflow the
+        # paragraph would get a failure naming the wrong thing.
+        flat = " ".join(page.split())
+        self.assertIn("over 131072 characters", flat,
+                      "docs/TUNNEL.md no longer states the bound this test "
+                      "proves, so its figures can go stale unnoticed")
+        self.assertNotIn("135,453", flat,
+                         "the stale character count is back in the page")
         self.assertNotIn("python3 -c", one)
         self.assertIn("| python3 -", one)
 

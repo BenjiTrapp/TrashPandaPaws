@@ -754,11 +754,19 @@ Then, as an operator step rather than something the stager does:
 only when it finds nothing.
 
 **On Windows the stager is the route, and the inline one-liner is not.**
-At roughly 135 KB (135,453 characters with one layer, about 138 KB at
-the default of three, up to 143 KB at six) the generated `python -c "…"`
-exceeds both the 8191 character `cmd.exe` command line and the 32767
-character `CreateProcess` limit, so it cannot be delivered on that
-platform at any quoting. It is still emitted, because it is the text the
+The generated `python -c "…"` is **over 300 KB** — measured 301.8 KB
+with one layer, 308.1 KB at the default of three and 317.7 KB at six —
+so it exceeds both the 8191 character `cmd.exe` command line and the
+32767 character `CreateProcess` limit by more than an order of
+magnitude, and cannot be delivered on that platform at any quoting.
+(Those figures are a measurement of today's `beacon.py` and grow with
+it; what the test pins is the **bound**, that every artefact stays over
+131072 characters, which is what makes the conclusion hold whatever the
+file's size does next. This paragraph quoted 135 KB for long enough to
+be wrong by 2.3× — it was already stale before the way out doubled the
+file.)
+
+It is still emitted, because it is the text the
 Windows stager runs through `Invoke-Expression` when its probe finds a
 Python — where there is no length limit — and because an operator may
 paste it into something that does not go through `cmd.exe`. Both
