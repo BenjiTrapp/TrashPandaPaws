@@ -736,6 +736,81 @@ class TestAVerbTheBuildGuaranteesWillRefuseIsDropped(GateCase):
         self.assertEqual(beacon._egress_spent, 1)
 
 
+class TestARuleTheArithmeticCanNeverReachSaysSo(GateCase):
+    """A `radio` or `identity` rule on a build with `c2.way_out` off.
+
+    Three classes of never-firing rule each name their rule number when
+    the policy is read -- a proxy verb on a build that forbids proxies,
+    `gsocket` with no carrier, a borrow verb with no scout. The fourth
+    said **nothing**: with `c2.way_out` off, `_way_out_allows` refuses
+    anything above `_WAY_OUT_UNGATED_RUNG` permanently, so a `radio`
+    rule is inert for the life of the deployment, and
+    `docs/EGRESS_DECIDER.md` sends an operator to `docs/WAY_OUT.md`
+    while the build itself was silent.
+
+    It is **kept** rather than dropped, and that distinction is the
+    reason it needed its own arm: the three above are dropped because an
+    attempt would cost the budget, and this one costs nothing --
+    measured, `_egress_spent` stays 0 while `_egress_act` walks past it
+    to the rules below. So the fix is the saying, not a drop.
+    """
+
+    def rule(self, verb="radio"):
+        return self.policy([{"when": {"https": ["not_attempted"]},
+                             "try": verb}])
+
+    def test_the_reason_names_the_rule_and_the_rung(self):
+        for verb, rung in (("radio", 3), ("identity", 4)):
+            with self.subTest(verb=verb):
+                self.logged.warnings[:] = []
+                beacon = self.beacon(hours_dark=5, way_out=None,
+                                     policy=self.rule(verb))
+                self.assertFalse(beacon._way_out_enabled,
+                                 "this case needs a build with the way out "
+                                 "off")
+                said = [message for message in self.logged.warnings
+                        if verb in message]
+                self.assertTrue(
+                    said,
+                    "nothing said why a %s rule can never fire: %r"
+                    % (verb, self.logged.warnings))
+                self.assertIn("rule 1", said[0], said[0])
+                self.assertIn("rung %d" % rung, said[0], said[0])
+                self.assertIn("WAY_OUT.md", said[0], said[0])
+
+    def test_the_rule_is_kept_and_costs_no_attempt(self):
+        # Kept, because the arithmetic refuses it without spending --
+        # and a drop would renumber nothing but would also hide a rule
+        # an operator could make work by turning `c2.way_out` on.
+        beacon = self.beacon(hours_dark=5, way_out=None,
+                             policy=self.rule())
+        self.assertEqual([number for number, _ in beacon._egress_rules], [1])
+        asked = self.record_attempts(beacon)
+        for _ in range(5):
+            beacon._egress_act()
+        self.assertEqual(asked, [])
+        self.assertEqual(beacon._egress_spent, 0)
+
+    def test_a_build_with_the_way_out_on_says_nothing(self):
+        # The guard must not cry wolf on the build the rule is for.
+        beacon = self.beacon(hours_dark=5, policy=self.rule())
+        self.assertTrue(beacon._way_out_enabled)
+        self.assertEqual(
+            [message for message in self.logged.warnings
+             if "can never reach" in message or "never reach rule" in message],
+            [], "a build with the way out on was warned about its own rule: "
+                "%r" % (self.logged.warnings,))
+
+    def test_a_rung_two_verb_is_still_dropped_rather_than_kept(self):
+        # The sibling class's ruling, re-checked here so the new arm
+        # cannot quietly take over a case that must still cost nothing
+        # *and* disappear: a borrow verb with no scout is a refusal the
+        # build guarantees, and an attempt on it would spend the budget.
+        beacon = self.beacon(hours_dark=5, way_out=None,
+                             policy=self.rule("credential"))
+        self.assertEqual(beacon._egress_rules, [])
+
+
 class TestARefusedRungDoesNotSilenceTheOnesBelowIt(GateCase):
     """A loud first rule must not shadow every quiet rule under it.
 

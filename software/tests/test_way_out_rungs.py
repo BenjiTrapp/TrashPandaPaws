@@ -1059,15 +1059,16 @@ class RadioCase(RungCase):
                 os.makedirs(os.path.join(self.sysfs_root, name),
                             exist_ok=True)
 
-        def run(argv, timeout=None):
+        def run(argv):
             # **The code's own rule for the deadline**, asked rather
             # than copied: this fake replaces `_radio_run`, so a default
             # of its own made every command look like 30 s whatever
             # `_radio_run` decided -- and the one test that adds the
             # deadlines up against the unit file's budget then measured
-            # a teardown nobody runs.
-            if timeout is None:
-                timeout = beacon.__class__._radio_deadline(list(argv))
+            # a teardown nobody runs. The signature follows the real
+            # one, which takes no `timeout`: the parameter was dead at
+            # all sixteen call sites.
+            timeout = beacon.__class__._radio_deadline(list(argv))
             host_sysfs()
             ran.append(list(argv))
             # **And the deadline each command carries**, because the
@@ -1492,8 +1493,11 @@ class TestTheRadioVerb(RadioCase):
         self.onboard(beacon)
         boxed = []
 
-        def run(argv, timeout=30):
-            boxed.append(timeout)
+        def run(argv):
+            # The real `_radio_run` takes no `timeout`, so neither does
+            # this: what it records is the rule's answer for each
+            # command, which is the only deadline there is.
+            boxed.append(type(beacon)._radio_deadline(list(argv)))
             if argv[0] == "dhclient":
                 for index, token in enumerate(argv):
                     if token == "-lf":
@@ -3478,6 +3482,14 @@ class TestTheRadioVerb(RadioCase):
                  beacon._RADIO_KERNEL_TIMEOUT),
                 (["ip", "link", "set", "wlan0", "down"],
                  beacon._RADIO_KERNEL_TIMEOUT),
+                (["/usr/sbin/dhclient", "-r"], beacon._RADIO_TIMEOUT),
+                (["/sbin/dhclient", "-1"], beacon._RADIO_TIMEOUT),
+                (["/usr/sbin/iw", "dev", "wlan0", "disconnect"],
+                 beacon._RADIO_TIMEOUT),
+                (["/usr/bin/ip", "rule", "del", "from", "10.0.0.1"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["/usr/sbin/ip", "addr", "del", "10.0.0.1/24"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
                 ([], beacon._RADIO_KERNEL_TIMEOUT)):
             with self.subTest(argv=" ".join(argv) or "(empty)"):
                 self.assertEqual(
@@ -3488,97 +3500,212 @@ class TestTheRadioVerb(RadioCase):
                             "the two deadlines are the same, so this test "
                             "cannot tell them apart")
 
+    def test_the_real_radio_run_applies_the_rule_it_states(self):
+        # Every other test in this file replaces `_radio_run` with a
+        # fake, so nothing exercised the real one -- and replacing its
+        # `timeout = self._radio_deadline(argv)` with a flat
+        # `self._RADIO_TIMEOUT` survived all 199 of them. The rule was
+        # pinned at the reader and unpinned at its only caller, which is
+        # the species this review keeps finding one layer up.
+        #
+        # So this drives the real `_radio_run` and reads the deadline
+        # off `subprocess.run` itself.
+        beacon = self.beacon(tap=self.open_ssid())
+        seen = []
+
+        class Done(object):
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def record(argv, **kwargs):
+            seen.append((list(argv), kwargs.get("timeout")))
+            return Done()
+
+        with mock.patch.object(beacon_mod.subprocess, "run", record):
+            for argv in (["dhclient", "-r", "wlan0"],
+                         ["/usr/sbin/dhclient", "-1", "wlan0"],
+                         ["iw", "dev", "wlan0", "disconnect"],
+                         ["ip", "rule", "del", "from", "10.0.0.1"],
+                         ["ip", "route", "show", "table", "100"]):
+                beacon._radio_run(list(argv))
+
+        for argv, timeout in seen:
+            with self.subTest(argv=" ".join(argv)):
+                self.assertEqual(
+                    timeout, type(beacon)._radio_deadline(argv),
+                    "`_radio_run` did not hand `subprocess.run` the "
+                    "deadline its own rule gives %r" % (argv,))
+        self.assertEqual(
+            [timeout for _argv, timeout in seen],
+            [beacon._RADIO_TIMEOUT, beacon._RADIO_TIMEOUT,
+             beacon._RADIO_TIMEOUT, beacon._RADIO_KERNEL_TIMEOUT,
+             beacon._RADIO_KERNEL_TIMEOUT],
+            "the deadlines reaching the kernel are not the two the rule "
+            "names: %r" % (seen,))
+
     def test_the_rollbacks_worst_case_fits_the_units_stop_budget(self):
         # The teardown's cost grows with the addresses on the radio --
         # two commands per candidate -- and at `_RADIO_TIMEOUT` the
         # worst case passed `raccoon-implant.service`'s
         # `TimeoutStopSec` at four addresses, where systemd SIGKILLs
         # mid-rollback and the `event: rollback` trail line is never
-        # written. The two per-address commands are `ip rule del` and
-        # `ip addr del`, which the kernel answers from its own tables,
-        # so they carry a shorter deadline. Held against the unit file
-        # so the two cannot drift.
+        # written. Held against the unit file so the two cannot drift.
+        #
+        # **Four dimensions, not one.** The previous version swept only
+        # N and seeded `192.168.9.40+i` while calling the rollback with
+        # `192.168.9.42`, so from N=3 the argument was *inside* the
+        # seeded set and one candidate pair disappeared: the fixture was
+        # cheaper than the field by construction, and the stated formula
+        # was violated at every N on two dimensions the sweep did not
+        # have. A review measured it; this reproduces it. The three the
+        # sweep gained:
+        #
+        #   * a route displaced into table 100, which the rollback has
+        #     ~100 lines of code and comment about;
+        #   * addresses the rollback's own argument is **not** among,
+        #     which is the ordinary case -- the argument is the lease's
+        #     address and the others are whatever the kernel still has;
+        #   * a lease that landed somewhere else, which `beacon.py`
+        #     calls an ordinary repeat and the fixture has a helper for.
+        #
+        # Measured, as `worst + 101` against the 600 s budget: the
+        # cliff is between N=37 (596 s) and N=38 (606 s). The unit
+        # named **38**, one past the edge.
         import re
 
-        # Up to the ceiling the unit file states, and then one past it
-        # -- because a budget has a cliff and the test's job is to pin
-        # where it is, not to stop short of it.
-        ceiling = 38
-        for addresses in (0, 1, 2, 4, 8, 15, 16, 22, ceiling):
-            with self.subTest(addresses=addresses):
-                # **A fresh beacon per N**, because the first rollback is
-                # the only one the field sees: reusing one across the
-                # sweep consumed the lease and the kill-switch route, so
-                # the recorded sum *fell* as N rose and the test
-                # measured a teardown nobody runs -- 90 s under the real
-                # cost at N=4. A "worst case" that decreases with N is
-                # the tell.
-                self.reset_kernel()
-                beacon = self.beacon(tap=self.open_ssid())
-                self.onboard(beacon)
-                self.radio(beacon)
-                self.assertNotIn("[error]", beacon._exec_egress("radio"))
-                self.kernel_addresses.clear()
-                self.kernel_rules[:] = []
-                for index in range(addresses):
-                    self.kernel_addresses["192.168.9.%d" % (40 + index)] = 24
-                    self.kernel_rules.append(
-                        ("192.168.9.%d" % (40 + index), "100", "29999"))
-                ran = self.radio(beacon)
-                del self.radio_timeouts[:]
-                beacon._radio_rollback_report(
-                    "wlan0", "192.168.9.42", "measuring the worst case")
+        unit = (REPO_ROOT / "services"
+                / "raccoon-implant.service").read_text()
+        budget = int(re.search(r"^TimeoutStopSec=(\d+)", unit,
+                               re.MULTILINE).group(1))
+        # The other two components of the same teardown, from the unit's
+        # own comment: `nac_bypass.stop()` at ~100 s and the bridge at
+        # ~1 s.
+        siblings = 101
 
-                worst = float(sum(timeout for _argv, timeout
-                                  in self.radio_timeouts))
-                del ran[:]
-                unit = (REPO_ROOT / "services"
-                        / "raccoon-implant.service").read_text()
-                budget = int(re.search(r"^TimeoutStopSec=(\d+)", unit,
-                                       re.MULTILINE).group(1))
-                # The other two components of the same teardown, from
-                # the unit's own comment: `nac_bypass.stop()` at ~100 s
-                # and the bridge at ~1 s.
-                self.assertLess(
-                    worst + 101, budget,
-                    "the rollback's worst case with %d address(es) is %.0f s "
-                    "and the unit allows %d s for three components, so "
-                    "systemd kills it mid-teardown"
-                    % (addresses, worst, budget))
-                # **And the formula the unit states**, not only an
-                # inequality at a few convenient points: two earlier
-                # versions of that comment were wrong, both upward, and
-                # the number was pinned while the arithmetic was prose.
-                # 11 + 2N short commands is the ceiling; at N large
-                # enough for the leased address to be among them it is
-                # 9 + 2N, so this is an upper bound.
-                self.assertLessEqual(
-                    worst, 2 * beacon._RADIO_TIMEOUT
-                    + (11 + 2 * addresses) * beacon._RADIO_KERNEL_TIMEOUT,
-                    "the rollback costs more than `115 + 10N`, which is "
-                    "what %s states"
-                    % (REPO_ROOT / "services" / "raccoon-implant.service"))
-                self.assertIn("115 + 10N", unit,
-                              "the unit no longer states the formula this "
-                              "test holds it to")
-        # **And the ceiling is where the unit says it is.** The budget
-        # has a cliff -- past it systemd SIGKILLs mid-rollback and the
-        # `event: rollback` trail line, written after the rollback
-        # returns, is never written at all. Two earlier versions of the
-        # unit's comment named the wrong N (22, then an implied 15
-        # computed from a wrong formula), so the number is held here
-        # rather than trusted.
-        self.assertIn("up to **%d**" % ceiling, unit,
-                      "the unit states a different ceiling than this test "
-                      "checks")
-        worst_at = (lambda n: 2 * 30 + (11 + 2 * n) * 5)
-        self.assertLess(worst_at(ceiling) + 101, budget,
-                        "the stated ceiling is already outside the budget")
-        self.assertGreater(
-            worst_at(ceiling + 1) + 101, budget - 10,
-            "the stated ceiling is far inside the budget, so it is not the "
-            "ceiling: %d addresses cost %d s of %d"
-            % (ceiling + 1, worst_at(ceiling + 1) + 101, budget))
+        def measure(addresses, displaced, disjoint, lease_elsewhere):
+            """One rollback's summed deadlines, on a **fresh** beacon.
+
+            Fresh per case, because the first rollback is the only one
+            the field sees: reusing one across the sweep consumed the
+            lease and the kill-switch route, so the recorded sum *fell*
+            as N rose -- 90 s under the real cost at N=4. A "worst case"
+            that decreases with N is the tell.
+            """
+            self.reset_kernel()
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            if lease_elsewhere:
+                self.radio(beacon,
+                           lease=self.a_lease(address="192.168.9.200"))
+            else:
+                self.radio(beacon)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            self.kernel_addresses.clear()
+            self.kernel_rules[:] = []
+            # `100 + i` for the disjoint case, so the rollback's
+            # argument (`192.168.9.42`) is not among them and every
+            # candidate costs its own pair.
+            base = 100 if disjoint else 40
+            for index in range(addresses):
+                address = "192.168.9.%d" % (base + index)
+                self.kernel_addresses[address] = 24
+                self.kernel_rules.append((address, "100", "29999"))
+            if displaced:
+                self.kernel_table_routes.append(
+                    "10.9.9.0/24 via 192.168.9.1 dev wlan0")
+                self.kernel_table_used = True
+            ran = self.radio(beacon)
+            del self.radio_timeouts[:]
+            beacon._radio_rollback_report(
+                "wlan0", "192.168.9.42", "measuring the worst case")
+            cost = float(sum(timeout for _argv, timeout
+                             in self.radio_timeouts))
+            del ran[:]
+            return cost, beacon
+
+        shapes = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 1))
+
+        def worst_measured(addresses):
+            return max(measure(addresses, *shape)[0] for shape in shapes)
+
+        beacon = None
+        for addresses in (0, 1, 2, 4, 8, 15, 16, 22):
+            for displaced, disjoint, lease_elsewhere in shapes:
+                with self.subTest(addresses=addresses, displaced=displaced,
+                                  disjoint=disjoint,
+                                  lease_elsewhere=lease_elsewhere):
+                    worst, beacon = measure(addresses, displaced, disjoint,
+                                            lease_elsewhere)
+                    self.assertLess(
+                        worst + siblings, budget,
+                        "the rollback's worst case with %d address(es) is "
+                        "%.0f s and the unit allows %d s for three "
+                        "components, so systemd kills it mid-teardown"
+                        % (addresses, worst, budget))
+                    # **And the formula the unit states**, not only an
+                    # inequality at a few convenient points: three
+                    # earlier versions of that comment were wrong, all
+                    # of them low, and the number was pinned while the
+                    # arithmetic was prose.
+                    #
+                    # 13 + 2N short commands is the ceiling: eleven
+                    # fixed, two per address, and two more when the
+                    # lease landed elsewhere or a route was displaced.
+                    self.assertLessEqual(
+                        worst, 2 * beacon._RADIO_TIMEOUT
+                        + (13 + 2 * addresses)
+                        * beacon._RADIO_KERNEL_TIMEOUT,
+                        "the rollback costs more than `125 + 10N`, which "
+                        "is what %s states"
+                        % (REPO_ROOT / "services"
+                           / "raccoon-implant.service"))
+        self.assertIn("125 + 10N", unit,
+                      "the unit no longer states the formula this test "
+                      "holds it to")
+        # **And it states it the same way in both places.** The unit
+        # carries the figure twice -- once on the rollback's own summand
+        # line, once in the sum of the three components -- and only the
+        # second was pinned, so a mutation that left the summand line
+        # saying `~115 s + 10N` while the sum said `125 + 10N` survived.
+        # A file that states one number twice and disagrees with itself
+        # is worse than one that states it once.
+        fixed = 2 * 30 + 13 * 5
+        figures = re.findall(r"(\d+) s \+ 10N", unit) + \
+            re.findall(r"^# (\d+) \+ 10N", unit, re.MULTILINE)
+        self.assertTrue(figures, "the unit states no `... + 10N` figure")
+        self.assertEqual(
+            sorted(set(figures)), [str(fixed)],
+            "the unit states more than one constant for the same cost, or "
+            "a constant other than the measured %d: %r" % (fixed, figures))
+
+        # **The ceiling is derived, not read back from a literal this
+        # test also wrote.** The previous version set `ceiling = 38` and
+        # then asserted the unit said 38, so both sides could move
+        # together -- which is the species the clamp-triple test twelve
+        # lines away exists to close, applied to the rows and not to the
+        # ceiling in the same commit. Here the number comes from the
+        # measurement and the unit is held to it.
+        bound = (lambda n: 2 * 30 + (13 + 2 * n) * 5)
+        ceiling = max(n for n in range(0, 400)
+                      if bound(n) + siblings < budget)
+        self.assertIn(
+            "up to **%d**" % ceiling, unit,
+            "the unit states a different ceiling than the %d this "
+            "measurement derives" % ceiling)
+        # And it really is the edge: one more address is outside.
+        self.assertGreaterEqual(
+            bound(ceiling + 1) + siblings, budget,
+            "%d addresses still fit, so %d is not the ceiling"
+            % (ceiling + 1, ceiling))
+        # Measured at the edge rather than only computed, because the
+        # bound above is this test's own arithmetic.
+        self.assertLess(worst_measured(ceiling) + siblings, budget,
+                        "the derived ceiling does not survive measurement")
+        self.assertGreaterEqual(
+            worst_measured(ceiling + 1) + siblings, budget,
+            "one past the derived ceiling still fits, so the formula is "
+            "looser than the code")
 
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then
@@ -4433,12 +4560,12 @@ class TestTheRadioVerb(RadioCase):
         ran = self.radio(restarted)
         real = restarted._radio_run
 
-        def no_such_table(argv, timeout=30):
+        def no_such_table(argv):
             if argv[:4] == ["ip", "route", "show", "table"]:
                 ran.append(list(argv))
                 return 2, ("Error: ipv4: FIB table does not exist.\n"
                            "Dump terminated\n")
-            return real(argv, timeout=timeout)
+            return real(argv)
 
         with mock.patch.object(restarted, "_radio_run", no_such_table):
             restarted._way_out_sweep_radio()

@@ -196,27 +196,23 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _accepts(port: int, timeout: float = 20.0) -> bool:
-    """Whether something accepts on loopback `port` within `timeout`.
-
-    **`test_egress_verbs`' helper, imported rather than copied.** This
-    was a second copy of the same eleven lines, with the same 5 second
-    ceiling, and the full suite hit the ceiling in *both* files in one
-    run -- two of the five failures here and two there. Fixing one copy
-    and leaving its sibling is the species this review keeps finding, so
-    there is now one helper, measured and documented at its definition.
-
-    Kept as a module-level name because ten call sites and two tests
-    patch `_accepts` by name.
-    """
-    return _egress_verbs._accepts(port, timeout)
-
-
-def _why_not_accepting(port: int) -> str:
-    """Why nothing accepted on `port`. See `test_egress_verbs`."""
-    return _egress_verbs._why_not_accepting(port)
-
-    return False
+# **`test_egress_verbs`' helpers, bound rather than wrapped.** These
+# were a second copy of the same eleven lines, with the same 5 second
+# ceiling, and the full suite hit that ceiling in *both* files in one
+# run -- two of the five failures here and two there.
+#
+# The first fix replaced the body with a wrapper that forwarded
+# `timeout` explicitly and kept a `20.0` default of its own. That is
+# worse than it looks: the default the test pinned lived in
+# `test_egress_verbs` and was therefore never reached from here, while
+# the one this module actually read was unpinned -- so lowering it back
+# to 5 s restored the flake and passed every test. Its docstring also
+# justified the wrapper with "ten call sites and two tests patch
+# `_accepts` by name", and there are two call sites and no patchers.
+#
+# A plain binding has one default, which is the measured one.
+_accepts = _egress_verbs._accepts
+_why_not_accepting = _egress_verbs._why_not_accepting
 
 
 class _TeamServer:
@@ -586,7 +582,8 @@ class TestTheLatch(LegFixture):
         self.assertTrue(_alive(pid))
         self.assertTrue(_accepts(beacon.gsocket_local_port),
                         "the forward never came up: %s"
-                        % _why_not_accepting(beacon.gsocket_local_port))
+                        % _why_not_accepting(beacon.gsocket_local_port,
+                                             beacon._gsocket_proc.pid))
         # The first cycle of an outage is the cycle that discovers it, and
         # the leg sits ahead of the point where that is concluded. So the
         # carrier it brings up was not there when the leg was tried, and
@@ -1071,7 +1068,8 @@ class TestRegisteringOverTheFirstUpstreamLeg(LegFixture):
         self.assertIsNotNone(beacon._gsocket_proc)
         self.assertTrue(_accepts(beacon.gsocket_local_port),
                         "the forward never came up: %s"
-                        % _why_not_accepting(beacon.gsocket_local_port))
+                        % _why_not_accepting(beacon.gsocket_local_port,
+                                             beacon._gsocket_proc.pid))
         self.assertEqual(beacon._registration_legs(), ["gsocket"])
 
         # The outage ends, as in `test_the_carrier_stays_up_once_started`:

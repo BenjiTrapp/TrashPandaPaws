@@ -11262,24 +11262,34 @@ class Beacon:
         it: a fake with its own default is a fake that models the
         opposite of the code, which is the root of four of this
         branch's defects. The fixture asks this.
+
+        **The basename**, because on this platform `dhclient` and `iw`
+        live in `/usr/sbin` and nowhere else -- which is why the unit
+        files carry a `PATH` naming it. Every call site passes a bare
+        name today, so nothing is broken; but anyone writing
+        `/usr/sbin/dhclient` would silently drop the DHCP deadline from
+        30 s to 5 s, and the failure would read as "DHCP on wlan0
+        failed" rather than "we did not wait for it". A deadline keyed
+        on a spelling is a deadline that changes when someone makes a
+        path explicit.
         """
-        return (cls._RADIO_TIMEOUT
-                if argv and argv[0] in ("dhclient", "iw")
+        head = argv[0].rsplit("/", 1)[-1] if argv else ""
+        return (cls._RADIO_TIMEOUT if head in ("dhclient", "iw")
                 else cls._RADIO_KERNEL_TIMEOUT)
 
-    def _radio_run(self, argv: List[str], timeout: Optional[int] = None):
+    def _radio_run(self, argv: List[str]):
         """One command, as `(returncode, output)`. Never raises.
 
         The seam the radio rung is tested through, and the shape
         `nac_bypass.py` already runs its own `ebtables` and `ip` with.
 
-        **The deadline comes from the command when the caller does not
-        name one**, because only two of this rung's commands wait on
-        anything outside the kernel: `dhclient`, which talks to a DHCP
-        server, and `iw`, which talks to a driver. Every `ip` here reads
-        or writes a kernel table and answers in milliseconds -- measured
-        under 32 competing netlink readers and CPU spinners, worst case
-        0.095 s for `ip rule del` and 0.058 s for `ip addr del`.
+        **The deadline comes from the command**, because only two of
+        this rung's commands wait on anything outside the kernel:
+        `dhclient`, which talks to a DHCP server, and `iw`, which talks
+        to a driver. Every `ip` here reads or writes a kernel table and
+        answers in milliseconds -- measured under 32 competing netlink
+        readers and CPU spinners, worst case 0.095 s for `ip rule del`
+        and 0.058 s for `ip addr del`.
 
         That matters because the *teardown's* worst case is the sum of
         these deadlines and `raccoon-implant.service`'s
@@ -11289,13 +11299,20 @@ class Beacon:
         **sixteen** addresses. Two call sites had already been given the
         short deadline by name; this is the same ruling as a rule rather
         than a third exception, which is the species this review keeps
-        finding. 105 + 10(N+1) now.
+        finding. The unit file carries the measured figure, which is
+        125 + 10N -- see there, and `_radio_deadline` for the rule.
 
-        A caller may still name one: the install's `dhclient -1` passes
-        its own, and a test passes `timeout` to drive the refusal path.
+        **And there is no `timeout` parameter.** There was one, and its
+        docstring said "the install's `dhclient -1` passes its own, and
+        a test passes `timeout` to drive the refusal path" -- both false
+        for every one of the sixteen call sites and for every test, so
+        `if timeout is None:` could be replaced by `if True:` without
+        any test noticing. A parameter no caller uses, defended by a
+        sentence naming callers that do not exist, is two of this
+        review's species at once. `_radio_deadline` is the only source
+        of a deadline here now.
         """
-        if timeout is None:
-            timeout = self._radio_deadline(argv)
+        timeout = self._radio_deadline(argv)
         try:
             done = subprocess.run(argv, capture_output=True, text=True,
                                   timeout=timeout)
@@ -13160,6 +13177,34 @@ class Beacon:
                     "every attempt would be a refusal that still cost an "
                     "attempt of the budget", number, verb)
                 continue
+            if (not self._way_out_enabled
+                    and _WAY_OUT_RUNG_OF.get(verb, _WAY_OUT_UNGATED_RUNG)
+                    > _WAY_OUT_UNGATED_RUNG):
+                # **Kept, and said once.** The three refusals above drop
+                # their rule because an attempt would cost the budget;
+                # these two -- `radio` and `identity` -- are refused by
+                # the *arithmetic* instead, and `_egress_act` walks past
+                # a refused rung without spending anything. Measured:
+                # `spent` stays 0 over three cycles with both rules in
+                # the policy, so there is nothing to protect the budget
+                # from and the rule stays where the operator put it.
+                #
+                # What was missing is the saying. An operator who writes
+                # a `radio` rule on a build with `c2.way_out` off got
+                # **no line anywhere**, while each of the three
+                # neighbouring classes names its rule number -- and
+                # `docs/EGRESS_DECIDER.md` sends them to read
+                # `docs/WAY_OUT.md` first, which the build did not back
+                # up. A rule that can never fire and says nothing is the
+                # worst of the three outcomes.
+                logger.warning(
+                    "The egress decider will never reach rule %d (try: "
+                    "%s): that verb is rung %d, and with c2.way_out off "
+                    "this build's arithmetic refuses anything above rung "
+                    "%d. The rule is kept and costs no attempt of the "
+                    "budget -- it simply cannot fire. See docs/WAY_OUT.md",
+                    number, verb, _WAY_OUT_RUNG_OF[verb],
+                    _WAY_OUT_UNGATED_RUNG)
             kept.append((number, rule))
         return kept
 
@@ -13272,7 +13317,17 @@ class Beacon:
         """
         path = self._way_out_path(_WAY_OUT_TRAIL_NAME)
         try:
-            flags = (os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            # **`O_RDWR` and not `O_WRONLY`**, so the one-byte tail read
+            # below can happen. `O_APPEND` is what makes this
+            # append-only -- every write goes to the end whatever the
+            # file offset says -- and that is unchanged; the read is the
+            # only thing the extra bit buys. It was `O_WRONLY`, and
+            # `os.pread` then failed with `EBADF` into an `except
+            # OSError: pass`, so the torn-line guard below was dead and
+            # said nothing about being dead. A silent `except` around
+            # the check that a guard depends on is how the guard became
+            # decoration.
+            flags = (os.O_RDWR | os.O_CREAT | os.O_APPEND
                      | getattr(os, "O_NOFOLLOW", 0))
             descriptor = os.open(path, flags, 0o600)
             try:
@@ -13316,25 +13371,71 @@ class Beacon:
                     return      # the `finally` below closes it
                 line = (json.dumps(entry, sort_keys=True, default=str)
                         + "\n").encode("utf-8")
-                # **And a write that did not finish is not a line.**
-                # `os.write`'s answer was discarded, so a short write --
-                # `ENOSPC` on a drop box whose disk has filled, which is
-                # a device that has been dark for days -- left a line
-                # with no newline and the next append continued on it:
-                # one line that is two half-entries and parses as
-                # neither. Looped, and said once if it still cannot
-                # finish.
-                written = 0
-                while written < len(line):
-                    step = os.write(descriptor, line[written:])
-                    if not step:
+                # **And a line never continues somebody else's torn
+                # one.** A short write leaves bytes with no newline, and
+                # the next append used to continue on them: one line
+                # that is two half-entries and parses as neither -- and
+                # the entry that gets swallowed is the *new* one, which
+                # on the last append of a burned deployment is
+                # `event: rollback`, the line this design means to
+                # outlive the outage.
+                #
+                # So the tail is inspected first and this entry starts
+                # on a fresh line either way. The torn fragment stays,
+                # as its own unparseable line: that is honest evidence
+                # that something was lost, and it is strictly better
+                # than truncating, which cannot be done safely while
+                # another process may have appended since (measured:
+                # eight concurrent appenders interleave not at all under
+                # `O_APPEND`, so a truncation computed from a stale size
+                # would destroy a line that is not ours).
+                if owner.st_size:
+                    try:
+                        tail = os.pread(descriptor, 1, owner.st_size - 1)
+                    except OSError as exc:
+                        # **Said, not swallowed.** This `except` held a
+                        # bare `pass` and the descriptor was `O_WRONLY`,
+                        # so the guard below never ran on any platform
+                        # and nothing recorded that it had not.
                         logger.warning(
-                            "way out: the trail %s took %d of %d bytes and "
-                            "then nothing, so the last line is incomplete "
-                            "and the next append would continue on it",
-                            path, written, len(line))
-                        break
-                    written += step
+                            "way out: the trail %s could not be read back "
+                            "to check it ends on a whole line (%s), so this "
+                            "entry may continue a torn one", path, exc)
+                        tail = b"\n"
+                    if tail != b"\n":
+                        logger.warning(
+                            "way out: the trail %s ends mid-line, so a "
+                            "previous append did not finish; this entry "
+                            "starts on a new line and that fragment is "
+                            "left as evidence", path)
+                        line = b"\n" + line
+                written = 0
+                try:
+                    while written < len(line):
+                        step = os.write(descriptor, line[written:])
+                        if not step:
+                            logger.warning(
+                                "way out: the trail %s took %d of %d bytes "
+                                "and then nothing, so the last line is "
+                                "incomplete; the next append will start a "
+                                "new one",
+                                path, written, len(line))
+                            break
+                        written += step
+                except OSError as exc:
+                    # **The branch a real `ENOSPC` takes.** `os.write`
+                    # does not return 0 when the disk fills: it writes
+                    # what fits and *raises*, so the loop above never
+                    # saw it and the outer handler said "could not be
+                    # appended to" over 162 bytes that had been.
+                    # Measured on a real tmpfs. A log line that denies a
+                    # write that happened is how the torn line went
+                    # unexplained.
+                    logger.warning(
+                        "way out: the trail %s took %d of %d bytes before "
+                        "the write failed (%s), so the last line is "
+                        "incomplete; the next append will start a new one",
+                        path, written, len(line), exc)
             finally:
                 os.close(descriptor)
         except Exception as exc:

@@ -1227,8 +1227,12 @@ class TestTeardown(_TheBridgeAgrees):
         path = os.path.join(root, "keep_addr_on_down")
         with patch.object(nac_bypass, "_keep_addr_path",
                           lambda device: path):
-            self.assertIsNone(nac_bypass._keep_addr_read("br0.100"),
-                              "an unreadable setting is not a value")
+            # A file that is not there is a **device that is gone**, and
+            # not "a setting that could not be read": `stop()` treats
+            # the two differently, so the reader has to.
+            self.assertEqual(nac_bypass._keep_addr_read("br0.100"),
+                             nac_bypass._GONE,
+                             "a missing file is a device that is gone")
             self.assertTrue(nac_bypass._keep_addr_write("br0.100", "1"))
             self.assertEqual(nac_bypass._keep_addr_read("br0.100"), "1")
         # And a path nothing can write answers False rather than raising:
@@ -1236,7 +1240,40 @@ class TestTeardown(_TheBridgeAgrees):
         with patch.object(nac_bypass, "_keep_addr_path",
                           lambda device: os.path.join(root, "no", "such")):
             self.assertFalse(nac_bypass._keep_addr_write("br0.100", "1"))
-            self.assertIsNone(nac_bypass._keep_addr_read("br0.100"))
+            self.assertEqual(nac_bypass._keep_addr_read("br0.100"),
+                             nac_bypass._GONE)
+
+    def test_a_setting_that_exists_and_cannot_be_read_is_not_gone(self):
+        # **The distinction `stop()` depends on.** One `None` for every
+        # `OSError` meant a device that is *present* but momentarily
+        # unreadable -- `EACCES` under `ProtectKernelTunables`, `EINTR`,
+        # an I/O error -- was dropped from the teardown's ledger exactly
+        # like a device that had been removed. It may still be carrying
+        # this rung's `keep_addr_on_down=1`, so the teardown then
+        # answered "torn down" over a setting it had written and left:
+        # the same lie the ledger exists to prevent, narrowed to a
+        # smaller input class rather than removed.
+        from software import nac_bypass
+
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "keep_addr_on_down")
+        with open(path, "w") as handle:
+            handle.write("1\n")
+
+        real = open
+
+        def refuses(name, *args, **kwargs):
+            if name == path:
+                raise PermissionError(13, "Permission denied")
+            return real(name, *args, **kwargs)
+
+        with patch.object(nac_bypass, "_keep_addr_path",
+                          lambda device: path), \
+                patch("builtins.open", refuses):
+            self.assertIsNone(
+                nac_bypass._keep_addr_read("br0.100"),
+                "a device that is there but unreadable is not gone")
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
@@ -2039,6 +2076,65 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
             "a second climb recorded this rung's own setting as the "
             "operator's: %r" % (nac._keep_addr_was,))
 
+    def test_an_unreadable_setting_is_still_residue_the_teardown_names(self):
+        # The same distinction, through `stop()`: a device whose sysctl
+        # cannot be read must stay in `_teardown_left`, because this
+        # rung's `1` may still be on it.
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._keep_addr_was = {"br0.100": "0"}
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: False), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            with self.assertLogs("raccoon.nac", level="WARNING"):
+                stopped = main_mod._stop_the_sequence(nac)
+
+        self.assertEqual(
+            stopped, "failed",
+            "a setting that could not be read back was reported as a clean "
+            "stop: %r" % (nac._teardown_left,))
+        self.assertTrue(
+            any("keep_addr_on_down" in left for left in nac._teardown_left),
+            "the unreadable setting is not named in what the teardown "
+            "left: %r" % (nac._teardown_left,))
+
+    def test_a_device_that_vanished_mid_climb_records_no_value(self):
+        # `_bridge_devices` lists what exists, so this is the race
+        # between that listing and the read a line later. Without the
+        # guard the sentinel `_GONE` is recorded as if it were the
+        # operator's setting, and the restore then writes the string
+        # `"gone"` to a sysctl -- which fails, and lands in
+        # `_teardown_left` as a device "still this rung's setting and
+        # not the 'gone' it had". A ledger entry that reads as nonsense
+        # is a ledger an operator stops trusting.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._keep_addr_was = None
+        with patch.object(nac_mod, "_bridge_devices",
+                          lambda _b: ["br0", "br0.100"]), \
+                patch.object(nac_mod, "_keep_addr_read",
+                             lambda _d: nac_mod._GONE), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+
+        self.assertEqual(
+            nac._keep_addr_was, {"br0": None, "br0.100": None},
+            "the sentinel for a device that is gone was recorded as a "
+            "value the restore would write: %r" % (nac._keep_addr_was,))
+
     def test_a_device_that_is_gone_is_not_residue(self):
         # `_keep_addr_write` answers False for a path that does not
         # exist, so the ledger kept a removed VLAN child for ever:
@@ -2054,7 +2150,8 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         nac._keep_addr_was = {"br0.100": "0"}
         with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
-                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_read",
+                             lambda _d: nac_mod._GONE), \
                 patch.object(nac_mod, "_keep_addr_write",
                              lambda _d, _v: False), \
                 patch.object(type(nac), "_bridge_mac",
@@ -2111,6 +2208,169 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
             [command for command in replayed if "dev br0" in command], [],
             "the teardown re-installed this rung's own default route over "
             "the host's: %r" % (replayed,))
+
+    def test_every_merge_refuses_this_rungs_own_route_not_just_stops(self):
+        # The filter was delivered to `stop()` alone, and
+        # `_displaced_routes` is merged into the ledger at **three**
+        # places: `apply_rewrite_rules`, `configure_network` and
+        # `stop()`. A review reproduced the harm on a real bridge in a
+        # privileged container through `apply_rewrite_rules`, which sits
+        # four lines from the `setdefault` fix made in the same commit:
+        # two climbs with different gateways, the second climb adopting
+        # the first's route as the operator's, and the replay putting it
+        # back over the host's own default.
+        #
+        # So the question each merge has to answer identically is asked
+        # of each merge.
+        from software import nac_bypass as nac_mod
+
+        theirs = ("", "default via 172.17.0.1 dev eth0")
+        first = ("", "default via 10.77.0.1 dev br0")
+        second = ("", "default via 10.77.0.5 dev br0")
+
+        for site in ("apply_rewrite_rules", "configure_network", "stop"):
+            with self.subTest(site=site):
+                nac = self.refusing()
+                nac._route_displaced = []
+                # Two climbs, different gateways, and the first one's
+                # `del` refused -- so its route is still in the table
+                # for this merge to find.
+                nac._routes_taken = ["10.77.0.1", "10.77.0.5"]
+                nac._route_taken = "10.77.0.5"
+                with patch.object(nac_mod, "_displaced_routes",
+                                  lambda _b: [theirs, first, second]):
+                    nac._adopt_displaced(site)
+                self.assertEqual(
+                    nac._route_displaced, [theirs],
+                    "%s adopted a route of this rung's own, which the "
+                    "teardown would replay over the host's default: %r"
+                    % (site, nac._route_displaced))
+
+    def test_both_sibling_merges_really_call_the_one_reader(self):
+        # The test above asks the *reader* the right question; it does
+        # not prove the two sibling sites go through it. Reverting
+        # either one to its old unfiltered loop survived that test --
+        # which is the same species one layer up: a property tested as
+        # wide as the helper and not as wide as its callers. So these
+        # drive `apply_rewrite_rules` and `configure_network`
+        # themselves, through a `_displaced_routes` that offers this
+        # rung's own route.
+        from software import nac_bypass as nac_mod
+
+        theirs = ("", "default via 172.17.0.1 dev eth0")
+        ours = ("", "default via 10.77.0.1 dev br0")
+
+        with self.subTest(site="apply_rewrite_rules"):
+            nac = self.refusing()
+            nac._route_displaced = []
+            nac._routes_taken = ["10.77.0.1"]
+            nac._route_taken = "10.77.0.1"
+            with patch.object(nac_mod, "_bridge_devices", lambda _b: ["br0"]), \
+                    patch.object(nac_mod, "_keep_addr_read",
+                                 lambda _d: "0"), \
+                    patch.object(nac_mod, "_keep_addr_write",
+                                 lambda _d, _v: True), \
+                    patch.object(nac_mod, "_displaced_routes",
+                                 lambda _b: [theirs, ours]), \
+                    patch.object(nac_mod, "_run_quiet",
+                                 lambda *a, **k: True), \
+                    patch.object(nac_mod, "_run",
+                                 lambda *a, **k: _completed()), \
+                    patch.object(type(nac), "_bridge_mac",
+                                 lambda _s: "aa:bb:cc:dd:ee:ff"):
+                nac.apply_rewrite_rules()
+            self.assertEqual(
+                nac._route_displaced, [theirs],
+                "apply_rewrite_rules adopted this rung's own route: %r"
+                % (nac._route_displaced,))
+
+        with self.subTest(site="configure_network"):
+            # **Two climbs**, because that is where the harm is.
+            # `configure_network` merges *before* it records its own
+            # gateway, and that is deliberate: on a first climb nothing
+            # of this object installed the route, so a route through the
+            # bridge is genuinely the operator's and has to be in the
+            # ledger. On a second climb the first climb's gateway is in
+            # the history, and its leftover route must not be adopted.
+            nac = _make_nac()
+            nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+            nac.victim_ip = "10.77.0.9"
+            nac.gateway_ip = "10.77.0.1"
+            nac._route_displaced = []
+            with patch.object(nac_mod, "_displaced_routes",
+                              lambda _b: [theirs]), \
+                    patch.object(nac_mod, "_run_quiet",
+                                 lambda *a, **k: True), \
+                    patch.object(nac_mod, "_run",
+                                 lambda *a, **k: _completed()):
+                nac.configure_network()
+                self.assertEqual(
+                    nac._route_displaced, [theirs],
+                    "the host's own default was not recorded on the first "
+                    "climb: %r" % (nac._route_displaced,))
+                self.assertIn("10.77.0.1", nac._routes_taken,
+                              "the gateway this climb routed through is not "
+                              "in the history the filter reads")
+            # The second climb, with this rung's own route from the
+            # first one still in the table because its `del` was
+            # refused.
+            with patch.object(nac_mod, "_displaced_routes",
+                              lambda _b: [theirs, ours]), \
+                    patch.object(nac_mod, "_run_quiet",
+                                 lambda *a, **k: True), \
+                    patch.object(nac_mod, "_run",
+                                 lambda *a, **k: _completed()):
+                nac.configure_network()
+            self.assertEqual(
+                nac._route_displaced, [theirs],
+                "configure_network adopted the previous climb's own route, "
+                "which the teardown would replay over the host's default: "
+                "%r" % (nac._route_displaced,))
+
+    def test_the_filter_knows_an_older_climbs_gateway_too(self):
+        # `_route_taken` holds only the newest gateway, and the route a
+        # *refused* `del` leaves behind is the older one -- so a filter
+        # built from `_route_taken` alone adopts exactly the route that
+        # survived. This is the dimension `_routes_taken` exists for.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._route_displaced = []
+        older = ("", "default via 10.77.0.1 dev br0")
+        nac._routes_taken = ["10.77.0.1", "10.77.0.5"]
+        nac._route_taken = "10.77.0.5"
+        with patch.object(nac_mod, "_displaced_routes", lambda _b: [older]):
+            nac._adopt_displaced("measuring")
+        self.assertEqual(
+            nac._route_displaced, [],
+            "the older climb's route was adopted as the operator's: %r"
+            % (nac._route_displaced,))
+
+    def test_a_gateway_whose_route_really_went_away_is_forgotten(self):
+        # The other half of the rule: `_routes_taken` must not grow for
+        # ever, or a gateway an operator later uses legitimately would
+        # be filtered out of the ledger as "ours". A successful
+        # `ip route del` is the proof the route is gone, and that is
+        # when the gateway is dropped.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._routes_taken = ["10.77.0.1"]
+        nac._route_taken = "10.77.0.1"
+        nac._address_taken = None
+        nac._lease_taken = False
+        with patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run",
+                             lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            nac.stop()
+        self.assertEqual(
+            nac._routes_taken, [],
+            "a gateway whose route was really deleted is still being "
+            "filtered out of the ledger: %r" % (nac._routes_taken,))
 
     def test_a_teardown_that_works_still_says_so(self):
         # The other side, so the readings above cannot be what makes

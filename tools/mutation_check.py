@@ -87,38 +87,57 @@ import importlib.util
 import json
 import os
 import pathlib
-import re
 import signal
 import subprocess
 import sys
+import tempfile
 
 # What `unittest` prints when it ran: `Ran 0 tests` is a selection that
-# matched nothing, which is not a test's verdict about anything. The
-# **last** match, because a test that dumps a captured nested run prints
-# one of these too -- and a first-match read turned a genuine detection
-# into "the selection matched no tests".
-_RAN = re.compile(r"^Ran (\d+) tests?", re.MULTILINE)
-# And how many of those were skipped. A skip is not a verdict either,
-# which is the same argument this file makes about an exit status: a
-# selection whose tests all skip reported `baseline green` and then
-# `SURVIVED` for every mutation, exit 0. None of the way-out modules
-# skips, and twelve others in this suite do.
-_SKIPPED = re.compile(r"skipped=(\d+)")
-# And what it prints when the *selection* could not be built: `unittest`
-# turns a loader failure into a synthetic failing test called
-# `_FailedTest`, whose exit status is the one a real assertion failure
-# gives.
+# **Nothing here is scraped from the child's output any more.** Six
+# audits of this file found the same defect in five different places,
+# and every one of them was a reading of text or of an exit status that
+# a test can produce for reasons of its own:
 #
-# **Narrow on purpose**, and narrower in practice than the name
-# suggests. Measured on 3.9 and 3.11: a module-level import of a target
-# this tool has just broken produces a bare traceback and **no summary
-# line at all**, so `_FailedTest` never appears -- it fires only for a
-# selection naming a module that does not exist. What actually catches
-# the broken-target case is `_compiles` below for a syntax break and the
-# `no summary line` branch for the rest. The marker is kept because a
-# mis-typed selection is a real mistake a reviewer makes and it is the
-# only thing that names it.
-_DID_NOT_LOAD = ("_FailedTest",)
+#   * the status alone read `caught` for a syntax error, for a selection
+#     that matched nothing, and -- measured in the sixth audit -- for a
+#     mutation under which `unittest` printed `Ran 1 test` and **`OK`**
+#     while the interpreter exited 120 failing to flush stdout at
+#     shutdown;
+#   * the `Ran N tests` scrape read a summary-shaped line a test printed
+#     to **stdout**, which defeated the all-skipped guard; moving the
+#     read to stderr moved the same hole to a shutdown hook writing
+#     there.
+#
+# So the child now **reports its own verdict** through
+# `unittest.TextTestRunner(...).run(...)`, as a JSON document written to
+# a path this process chose and only this process knows. There is no
+# summary to forge, no status to misread, and a child that dies before
+# writing it leaves no document -- which is `unusable`, the honest
+# answer. `_RUNNER` below is that child.
+_RUNNER = r'''
+import json, os, sys, unittest
+
+destination = os.environ["MUTATION_CHECK_VERDICT"]
+loader = unittest.TestLoader()
+suite = loader.loadTestsFromNames(sys.argv[1:])
+# `loader.errors` is how a selection that could not be *built* is told
+# from a test that failed: `loadTestsFromNames` turns a loader failure
+# into a synthetic `_FailedTest` that runs and errors like an assertion,
+# which is the confusion the old `_FailedTest` string match existed for.
+if loader.errors:
+    json.dump({"outcome": "unbuildable",
+               "detail": loader.errors[0][-400:]},
+              open(destination, "w"))
+    raise SystemExit(0)
+result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr).run(suite)
+json.dump({"outcome": "ran",
+           "tests": result.testsRun,
+           "failures": len(result.failures),
+           "errors": len(result.errors),
+           "skipped": len(result.skipped),
+           "successful": bool(result.wasSuccessful())},
+          open(destination, "w"))
+'''
 
 
 def _compiles(target: pathlib.Path, text: str) -> bool:
@@ -187,6 +206,22 @@ def _importable(target: pathlib.Path, timeout: int):
 
 def run(target: pathlib.Path, tests: str, mutations, timeout=600):
     sidecar = target.with_suffix(target.suffix + ".mutation-backup")
+    if sidecar.exists():
+        # **Refused, because the next thing a human does after a killed
+        # run is run it again.** The sidecar is the recovery copy for a
+        # run this process did not survive -- and a re-run used to read
+        # the *mutated* target as `original`, overwrite the sidecar with
+        # it, refuse to measure because the baseline was not green, and
+        # then `restore()` the mutated bytes and `unlink` the sidecar.
+        # The true original was gone from both places. Measured with a
+        # real `kill -9` mid-run.
+        print("  A SIDECAR IS ALREADY THERE: %s\n"
+              "  A previous run did not finish. It holds the original; %s\n"
+              "  may be mutated. Recover first:\n"
+              "      cp %s %s && rm %s\n"
+              "  -- nothing measured."
+              % (sidecar, target, sidecar, target, sidecar), flush=True)
+        return 1
     # **Bytes, not text.** `read_text`/`write_text` translate newlines,
     # so a CRLF target came back LF from a fully successful run and the
     # sidecar held the translated copy too -- which leaves `git status`
@@ -297,6 +332,18 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
 
         caught = survived = missing = unusable = 0
         for name, find, replace in mutations:
+            if find == replace:
+                # **A mutation that changes nothing is a mistake, not a
+                # measurement.** It applies cleanly, compiles, and the
+                # tests pass -- so it printed `SURVIVED`, which reads as
+                # "no test covers this line" about a line that was never
+                # changed. The same argument the non-unique refusal
+                # above makes: it usually means the entry is not the one
+                # its author thought they wrote.
+                print("  %-44s PATTERN IS A NO-OP (find equals replace)"
+                      % name, flush=True)
+                missing += 1
+                continue
             found = text.count(find)
             if found != 1:
                 print("  %-44s PATTERN %s" % (
@@ -364,56 +411,57 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
 def _verdict(tests: str, timeout: int):
     """`("passed"|"failed"|"unusable", why)` for one run of the selection.
 
-    Three answers and not two, because `unittest`'s exit status gives
-    the same non-zero for an assertion that failed, a module that would
-    not import, a selection that matched nothing and a run killed by the
-    timeout -- and only the first is a test's verdict. The tool used to
-    read the status alone, so a mutation that broke the file *before any
-    test ran* was reported as the strongest result this tool can give.
-    Measured: against a selection containing only `assertTrue(True)`, a
-    mutation that introduces a syntax error printed `caught`.
+    Three answers and not two, because a non-zero exit status is given
+    for an assertion that failed, a module that would not import, a
+    selection that matched nothing, a run killed by the timeout **and a
+    run in which every test passed and the interpreter then failed to
+    flush a stream at shutdown** -- and only the first is a test's
+    verdict.
 
-    `tests` may name several selections separated by whitespace, which
-    `unittest` takes as separate arguments. Passing them as one string
-    made it look for a test case with a space in its name, the baseline
-    check refused to measure anything, and that is the only reason the
-    mistake was cheap.
+    **The child reports its own verdict.** Every audit of this file
+    found the same defect in a different place: a reading of output or
+    of a status that a test can produce for reasons of its own. The
+    sixth found the headline one still in place -- a mutation under
+    which `unittest` printed `OK` and the process exited 120 was
+    reported as `caught`, the strongest claim this tool makes. So there
+    is no scrape and no status read left here: `_RUNNER` runs the
+    selection in-process and writes `result.testsRun`, the failure and
+    error counts, the skip count and `wasSuccessful()` to a path chosen
+    here. A child that dies before writing it leaves no document, which
+    is `unusable` -- the honest answer rather than the strongest one.
     """
     selections = tests.split()
-    try:
-        done = subprocess.run(
-            [sys.executable, "-B", "-m", "unittest"] + selections,
-            capture_output=True, text=True, timeout=timeout,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
-    except subprocess.TimeoutExpired:
-        # A hang is not an assertion. It may well *be* the mutation's
-        # effect -- an infinite loop is a defect a test should catch --
-        # but this tool cannot tell that from a slow machine, and
-        # "caught" is a claim about a test.
-        return "unusable", "no verdict in %ds" % timeout
-    # **The summary from stderr alone.** `unittest` writes it there, and
-    # `stderr + stdout` put the test's own output *after* it -- so the
-    # `findall(...)[-1]` reads below took a summary-shaped line a test
-    # printed to stdout in preference to the real one. Measured: a
-    # selection in which every test skipped, with a `setUpModule` that
-    # printed `Ran 9 tests` and `OK` to stdout, read `baseline green (9
-    # tests)` and then `SURVIVED` at exit 0 -- which is the exact
-    # failure the all-skipped guard exists to stop. The marker search
-    # keeps both streams, because a loader traceback can land on either.
-    summary = done.stderr
-    output = done.stderr + done.stdout
-    seen = _RAN.findall(summary)
-    if any(mark in output for mark in _DID_NOT_LOAD):
+    with tempfile.TemporaryDirectory() as scratch:
+        destination = os.path.join(scratch, "verdict.json")
+        try:
+            subprocess.run(
+                [sys.executable, "-B", "-c", _RUNNER] + selections,
+                capture_output=True, text=True, timeout=timeout,
+                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                         MUTATION_CHECK_VERDICT=destination))
+        except subprocess.TimeoutExpired:
+            # A hang is not an assertion. It may well *be* the
+            # mutation's effect -- an infinite loop is a defect a test
+            # should catch -- but this tool cannot tell that from a slow
+            # machine, and "caught" is a claim about a test.
+            return "unusable", "no verdict in %ds" % timeout
+        try:
+            with open(destination) as handle:
+                answer = json.load(handle)
+        except (OSError, ValueError):
+            return "unusable", "the run reached no verdict"
+    if answer.get("outcome") != "ran":
         return "unusable", "the selection could not be built"
-    if not seen:
-        return "unusable", "no summary line"
-    ran = int(seen[-1])
+    ran = answer.get("tests") or 0
     if ran == 0:
         return "unusable", "the selection matched no tests"
-    skipped = _SKIPPED.findall(summary)
-    if skipped and int(skipped[-1]) >= ran:
+    if answer.get("skipped", 0) >= ran:
+        # A skip is not a verdict either, which is the same argument
+        # this file makes about an exit status: a selection whose tests
+        # all skip reported `baseline green` and then `SURVIVED` for
+        # every mutation, at exit 0.
         return "unusable", "all %d tests skipped" % ran
-    if done.returncode == 0:
+    if answer.get("successful"):
         return "passed", "%d tests" % ran
     return "failed", "%d tests" % ran
 

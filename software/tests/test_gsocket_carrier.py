@@ -68,30 +68,24 @@ from software.c2.gsocket.carrier import (
 )
 from software.c2.gsocket.config import CarrierSpec, LEG_DEFAULTS
 from software.c2.gsocket.secrets import SecretStore
+# One authority for how long a spawned stand-in may take; see the note
+# above `_CHILD_DEADLINE` below.
+from software.tests import test_egress_verbs as _egress_verbs
 
 FAKE_GS_NETCAT = Path(__file__).resolve().parent / "data" / "fake_gs_netcat.sh"
 
-# **How long to wait for a spawned stand-in to do something observable**
-# -- record its argv, write its pid, bind a port, or die. Every wait in
-# this file is one of those, and every one of them used to carry its own
-# literal `5.0`.
+# **How long to wait for a spawned stand-in to do something observable
+# -- or to end.** Three of this file's seven waits are for a spawn to
+# produce something (its argv, its pid, a bound port) and **four** are
+# for a child to be gone; the name said "spawn" for all seven, and the
+# measurement behind it is a measurement of a spawn. Both halves are
+# named here now, because a constant whose evidence covers three of its
+# seven users is a number with a role it has not earned.
 #
-# Measured, not chosen: the stand-in is `/bin/sh` reaching an `exec
-# python3`, so the cost is a process spawn. Across 48 attempts while the
-# machine was driven from load 7 to load 65 with CPU spinners, and again
-# with workers each holding 400 loopback ports and spawning interpreters
-# in a loop, the observable arrived in a median 0.16 s and a worst case
-# 0.44 s.
-#
-# The 5 s ceiling was nevertheless hit in the full 5167-test suite: one
-# run failed five tests, four of them `_accepts` in the two files that
-# each had a copy of it and the fifth the "a process that died" wait
-# here. So the suite's own accumulated pressure after ~800 s is slower
-# for a spawn than anything reproducible in isolation, and a ceiling 45x
-# the measured worst case costs a passing run nothing -- each wait
-# returns as soon as its condition holds. One name, so the next person
-# raising it does not have to find seven literals.
-_SPAWN_DEADLINE = 20.0
+# `test_egress_verbs.SPAWN_DEADLINE` and not a third literal: the first
+# attempt at centralising this left the number in three places, one of
+# them pinned and not the one that was read. See the note there.
+_CHILD_DEADLINE = _egress_verbs.SPAWN_DEADLINE
 
 
 def _free_port() -> int:
@@ -168,7 +162,7 @@ class CarrierFixture(unittest.TestCase):
         self._carriers.append(built)
         return built
 
-    def recorded_argv(self, timeout=_SPAWN_DEADLINE):
+    def recorded_argv(self, timeout=_CHILD_DEADLINE):
         """The argv the spawned process saw, waited for."""
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -182,7 +176,7 @@ class CarrierFixture(unittest.TestCase):
         self.fail("the fake gs-netcat never recorded its argv at %s"
                   % self.argv_file)
 
-    def recorded_environment(self, timeout=_SPAWN_DEADLINE):
+    def recorded_environment(self, timeout=_CHILD_DEADLINE):
         """The child's environment as a dict, read back off disk.
 
         Parsed into names and values rather than handed back as text,
@@ -216,7 +210,7 @@ class CarrierFixture(unittest.TestCase):
                 environment[name] += "\n" + line
         return environment
 
-    def recorded_pid(self, timeout=_SPAWN_DEADLINE) -> int:
+    def recorded_pid(self, timeout=_CHILD_DEADLINE) -> int:
         deadline = time.time() + timeout
         while time.time() < deadline:
             try:
@@ -403,7 +397,7 @@ class TestLifecycle(CarrierFixture):
         # Not merely "the handle says stopped": a `stop` that returned
         # while the process kept running would leave the relay address
         # occupied and look identical to a carrier that never started.
-        deadline = time.time() + _SPAWN_DEADLINE
+        deadline = time.time() + _CHILD_DEADLINE
         while time.time() < deadline and _alive(pid):
             time.sleep(0.02)
         self.assertFalse(_alive(pid),
@@ -498,17 +492,17 @@ class TestLifecycle(CarrierFixture):
         path = self.binary(content=b"#!/bin/sh\nexit 3\n")
         carrier = self.carrier(binary_path=path)
         carrier.start()
-        # `_SPAWN_DEADLINE`, like every other wait in this file: this
+        # `_CHILD_DEADLINE`, like every other wait in this file: this
         # one is the fifth of the five failures the full suite produced
         # in one run, and the other four were the same ceiling in
         # `_accepts`. See the constant for the measurement.
-        deadline = time.time() + _SPAWN_DEADLINE
+        deadline = time.time() + _CHILD_DEADLINE
         while time.time() < deadline and carrier.is_running():
             time.sleep(0.02)
         self.assertFalse(carrier.is_running(),
                          "a carrier that exits 3 was still running after "
                          "%.0f s, so `status()` cannot have an exit code"
-                         % _SPAWN_DEADLINE)
+                         % _CHILD_DEADLINE)
         status = carrier.status()
         self.assertEqual(status["exit_code"], 3)
         self.assertIn("3", status["detail"])
@@ -571,7 +565,7 @@ class TestProbe(CarrierFixture):
         # the one the stand-in recorded for itself, so this cannot pass
         # by matching nothing.
         pid = self.recorded_pid()
-        deadline = time.time() + _SPAWN_DEADLINE
+        deadline = time.time() + _CHILD_DEADLINE
         while time.time() < deadline and _alive(pid):
             time.sleep(0.02)
         self.assertFalse(_alive(pid),
@@ -676,7 +670,7 @@ class TestFakeBinaryFixture(unittest.TestCase):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True)
         try:
-            deadline = time.time() + _SPAWN_DEADLINE
+            deadline = time.time() + _CHILD_DEADLINE
             connected = False
             while time.time() < deadline and not connected:
                 probe = socket.socket()

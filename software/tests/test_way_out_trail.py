@@ -31,6 +31,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from software.c2 import beacon as _beacon
 from software.c2.beacon import read_way_out_policy
 from software.scout import handoff
 from software.scout.scout import Scout
@@ -294,6 +295,148 @@ class TestTheScoutNoLongerCopiesIt(TrailCase):
             scout._scan_ssids = lambda: []
             scout.publish_once()
         self.assertEqual(len(self.trail()), 1)
+
+
+class TestATornLineDoesNotSwallowTheNextEntry(TrailCase):
+    """What a full disk does to the one record meant to outlive it.
+
+    `ENOSPC` on a drop box that has been dark for days is the case the
+    short-write loop was written for, and it was written for the wrong
+    failure: `os.write` does not return 0 when the disk fills, it writes
+    what fits and **raises**. So the `if not step:` branch never ran,
+    the partial bytes were committed, and the only thing said was the
+    outer handler's "could not be appended to" -- false, because the
+    bytes had been. The next append then continued on the fragment, and
+    the entry that got swallowed was the *new* one: on the last append
+    of a burned deployment that is `event: rollback`, which the unit
+    file calls the one artefact this design means to outlive an outage.
+
+    Measured on a real tmpfs by a review; reproduced here without one,
+    because a torn tail is a property of the file and not of the kernel
+    that made it.
+    """
+
+    def torn(self, fragment=b'{"event": "attempt", "i": 406, "pad": "xxx'):
+        """A trail whose last line has no newline, as `ENOSPC` leaves it."""
+        path = handoff.trail_path(self.state)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(b'{"event": "first", "i": 1}\n' + fragment)
+        os.chmod(path, 0o600)
+        return path
+
+    def test_the_new_entry_is_still_a_whole_line_of_its_own(self):
+        path = self.torn()
+        beacon = self.beacon()
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            beacon._way_out_append_trail({"event": "rollback",
+                                   "outcome": "every step undone"})
+        self.assertTrue(
+            any("ends mid-line" in message for message in logs.output),
+            "nothing said the trail was torn: %r" % (logs.output,))
+
+        lines = Path(path).read_bytes().split(b"\n")
+        whole = [line for line in lines if line.strip()]
+        parsed = []
+        broken = []
+        for line in whole:
+            try:
+                parsed.append(json.loads(line.decode("utf-8")))
+            except ValueError:
+                broken.append(line)
+        self.assertEqual(
+            len(broken), 1,
+            "the torn fragment should stay as exactly one unparseable "
+            "line: %r" % (broken,))
+        self.assertIn(
+            {"event": "rollback", "outcome": "every step undone"}, parsed,
+            "the new entry was swallowed by the torn line: %r" % (whole,))
+
+    def test_an_untorn_trail_gains_no_blank_line(self):
+        # The guard must not cost a line on the ordinary path, or every
+        # reader's line count would drift.
+        beacon = self.beacon()
+        beacon._way_out_append_trail({"event": "one"})
+        beacon._way_out_append_trail({"event": "two"})
+        raw = Path(handoff.trail_path(self.state)).read_bytes()
+        self.assertNotIn(b"\n\n", raw,
+                         "a blank line was inserted into an intact trail")
+        self.assertEqual(len(self.trail()), 2)
+
+    def test_a_fresh_trail_is_not_accused_of_being_torn(self):
+        # The size guard: on a brand-new file there is no last byte to
+        # read, and without the guard the read fails and this warns
+        # about a torn line on **every** first append -- a guard that
+        # cries wolf is one people learn to ignore, and `if True:` in
+        # its place survived the no-blank-line test because the
+        # fallback inserts nothing.
+        beacon = self.beacon()
+        path = handoff.trail_path(self.state)
+        self.assertFalse(os.path.exists(path))
+        with mock.patch.object(_beacon.logger, "warning") as warned:
+            beacon._way_out_append_trail({"event": "first"})
+        self.assertEqual(
+            warned.call_args_list, [],
+            "a first append warned about something: %r"
+            % (warned.call_args_list,))
+        self.assertEqual(self.trail(), [{"event": "first"}])
+
+    def test_a_tail_that_cannot_be_read_is_said_out_loud(self):
+        # This branch held a bare `except OSError: pass`, and the
+        # descriptor was `O_WRONLY` -- so `os.pread` failed with
+        # `EBADF` on every platform, the torn-line guard never ran at
+        # all, and nothing recorded that it had not. A silent `except`
+        # around the check a guard depends on is how the guard became
+        # decoration, so the silence is what is held here.
+        beacon = self.beacon()
+        beacon._way_out_append_trail({"event": "first"})
+
+        def refuses(*_args, **_kwargs):
+            raise OSError(9, "Bad file descriptor")
+
+        with mock.patch("os.pread", refuses):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                beacon._way_out_append_trail({"event": "second"})
+        said = " ".join(logs.output)
+        self.assertIn("could not be read back", said, said)
+        # And the entry is still written: an unreadable tail is a
+        # reason to say so, not a reason to drop the record.
+        self.assertIn({"event": "second"}, self.trail())
+
+    def test_a_write_that_fails_part_way_says_how_much_it_wrote(self):
+        # The log line is the only thing an operator has to explain the
+        # fragment, and it used to deny the write entirely.
+        beacon = self.beacon()
+        beacon._way_out_append_trail({"event": "first"})
+        real = os.write
+
+        state = {"left": 8}
+
+        def fills_up(descriptor, data):
+            # **POSIX-shaped.** `write()` returns the count when it
+            # wrote *some* of the buffer and only fails when it could
+            # write nothing -- so a full disk is a short return followed
+            # by `ENOSPC` on the next call, which is exactly why the
+            # `if not step:` branch never saw it. A fake that raised
+            # mid-call would have measured a sequence the kernel does
+            # not produce.
+            if state["left"]:
+                wrote = real(descriptor, data[:state["left"]])
+                state["left"] -= wrote
+                return wrote
+            raise OSError(28, "No space left on device")
+
+        with mock.patch("os.write", fills_up):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                beacon._way_out_append_trail({"event": "rollback"})
+        said = " ".join(logs.output)
+        self.assertIn("before the write failed", said, said)
+        self.assertIn("8 of", said,
+                      "the line does not say how many bytes landed: %s"
+                      % said)
+        self.assertNotIn("could not be appended to", said,
+                         "the handler still denies a write that happened: "
+                         "%s" % said)
 
 
 if __name__ == "__main__":

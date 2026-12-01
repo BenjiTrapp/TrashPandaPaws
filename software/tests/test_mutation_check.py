@@ -1,0 +1,395 @@
+"""`tools/mutation_check.py` -- the instrument, held to its own rules.
+
+**Why this file exists.** Six independent audits of that tool each found
+it unsound, and five of the six found the *same* defect in a different
+place: a verdict read from text or from an exit status that a test can
+produce for reasons of its own. Every round the hole was moved rather
+than closed -- the status, then `stderr + stdout` with a last-match
+scrape, then stderr alone, then a shutdown hook on stderr.
+
+The reviewer who found the sixth named the structural cause: the file
+had no test. An instrument whose verdicts are the evidence for "every
+new test demonstrably kills a mutation" is load-bearing for this
+branch's whole claim, and it was the only load-bearing module here with
+nothing holding it.
+
+So this file holds the tool to the four rules it states about itself:
+
+  * a verdict comes from a test's verdict, never from an exit status
+    (`tools/mutation_check.py`'s own bold line);
+  * `caught`, `SURVIVED` and `NO VERDICT` each mean one thing, and a run
+    that executed no assertion may print none of them;
+  * the exit status answers "did the instrument reach a verdict for
+    every entry", and nothing else;
+  * the target comes back byte-identical, and the recovery copy for a
+    run the process did not survive is not destroyed by the next one.
+
+Each test drives the real tool as a subprocess against a throwaway
+package, because what is under test is the *answer a reviewer reads* and
+not an internal.
+"""
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+INSTRUMENT = REPO_ROOT / "tools" / "mutation_check.py"
+
+
+class InstrumentCase(unittest.TestCase):
+    """A throwaway package, and the tool run against it for real."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = pathlib.Path(scratch.name)
+        (self.root / "pkg").mkdir()
+        (self.root / "pkg" / "__init__.py").write_text("")
+        shutil.copy(INSTRUMENT, self.root / "mutation_check.py")
+
+    def module(self, name, text):
+        (self.root / "pkg" / (name + ".py")).write_text(text)
+
+    def target(self, text, name="sut.py"):
+        path = self.root / "pkg" / name
+        path.write_text(text)
+        return path
+
+    def spec(self, entries):
+        path = self.root / "spec.json"
+        path.write_text(json.dumps(
+            [{"name": name, "find": find, "replace": replace}
+             for name, find, replace in entries]))
+        return path
+
+    def measure(self, target, selection, entries):
+        """Run the tool and return `(exit status, what it printed)`."""
+        done = subprocess.run(
+            [sys.executable, "-B", str(self.root / "mutation_check.py"),
+             str(pathlib.Path(target).relative_to(self.root)),
+             selection, str(self.spec(entries).relative_to(self.root))],
+            cwd=str(self.root), capture_output=True, text=True, timeout=300,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        return done.returncode, done.stdout + done.stderr
+
+    def sidecars(self):
+        return sorted(str(path.name) for path
+                      in self.root.rglob("*.mutation-backup"))
+
+    def said_about(self, name, output):
+        """The one verdict line for the mutation called `name`.
+
+        **Not a search of the whole output**, which is how the first
+        draft of this file failed: `assertNotIn("caught", output)`
+        matched the summary's `0 caught, 1 survived` and reported the
+        tool had said `caught` when it had said `SURVIVED`. That is "an
+        assertion that is a substring of its own negation" -- the
+        species this branch's review keeps finding -- committed in the
+        test written to catch it.
+        """
+        lines = [line for line in output.splitlines()
+                 if line.strip().startswith(name)]
+        self.assertEqual(len(lines), 1,
+                         "expected exactly one verdict line for %r in:\n%s"
+                         % (name, output))
+        return lines[0]
+
+
+class TestAVerdictNeverComesFromAnExitStatus(InstrumentCase):
+    """The rule the file states in bold, which it broke for six rounds."""
+
+    def test_a_passing_run_that_exits_non_zero_is_not_caught(self):
+        # The sixth audit's finding, reproduced: every assertion passes,
+        # `unittest` prints `OK`, and the interpreter exits **120**
+        # failing to flush a stream at shutdown. Read from the status
+        # alone that is `caught` -- the strongest claim the tool makes
+        # -- about a run in which nothing failed.
+        target = self.target(
+            "def answer():\n"
+            "    return 1\n")
+        self.module("test_it", (
+            "import sys\n"
+            "import unittest\n"
+            "\n"
+            "from pkg.sut import answer\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_answer_is_a_number(self):\n"
+            "        # True either way, so the mutation changes no\n"
+            "        # verdict: the honest answer is SURVIVED.\n"
+            "        self.assertIsInstance(answer(), int)\n"
+            "        # And the interpreter cannot flush at shutdown,\n"
+            "        # which is exit 120 whatever the tests said.\n"
+            "        os_level = sys.stdout.fileno()\n"
+            "        import os\n"
+            "        os.close(os_level)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the answer changes", "    return 1", "    return 2")])
+        verdict = self.said_about("the answer changes", said)
+        self.assertNotIn("caught", verdict,
+                         "a run in which every test passed was reported as "
+                         "caught:\n%s" % said)
+        self.assertIn("SURVIVED", verdict,
+                      "the honest answer is SURVIVED:\n%s" % said)
+        self.assertEqual(status, 0, said)
+
+    def test_a_real_failure_is_still_caught(self):
+        # The other direction, so the test above cannot be satisfied by
+        # a tool that never says `caught`.
+        target = self.target(
+            "def answer():\n"
+            "    return 1\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "from pkg.sut import answer\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_answer_is_one(self):\n"
+            "        self.assertEqual(answer(), 1)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the answer changes", "    return 1", "    return 2")])
+        verdict = self.said_about("the answer changes", said)
+        self.assertIn("caught", verdict, said)
+        self.assertNotIn("SURVIVED", verdict, said)
+        self.assertEqual(status, 0, said)
+
+
+class TestARunThatExecutedNothingSaysSo(InstrumentCase):
+    """`NO VERDICT` and the refusals, each for its own reason."""
+
+    def test_a_selection_whose_tests_all_skip_measures_nothing(self):
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_skipped", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "@unittest.skipIf(True, 'not here')\n"
+            "class TestSkipped(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_skipped",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("skipped", said.lower(), said)
+        self.assertIn("nothing measured", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_forged_summary_on_stdout_does_not_make_a_baseline_green(self):
+        # Audit five: `stderr + stdout` with a last-match scrape read a
+        # summary-shaped line a test printed to **stdout** in preference
+        # to `unittest`'s own.
+        self._forged("sys.stdout")
+
+    def test_a_forged_summary_on_stderr_does_not_make_a_baseline_green(self):
+        # Audit six: moving the scrape to stderr alone moved the same
+        # hole to a shutdown hook writing there. Both are gone only
+        # because nothing is scraped any more, so both directions are
+        # held.
+        self._forged("sys.stderr")
+
+    def _forged(self, stream):
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_forged", (
+            "import sys\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "def setUpModule():\n"
+            "    %s.write('Ran 99 tests in 0.001s\\n\\nOK\\n')\n"
+            "    %s.flush()\n"
+            "\n"
+            "\n"
+            "@unittest.skipIf(True, 'not here')\n"
+            "class TestSkipped(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        self.assertTrue(True)\n" % (stream, stream)))
+        status, said = self.measure(
+            target, "pkg.test_forged",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertNotIn("99 tests", said,
+                         "the tool believed a summary a test printed:\n%s"
+                         % said)
+        self.assertIn("nothing measured", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_selection_naming_nothing_is_refused(self):
+        target = self.target("def width():\n    return 7\n")
+        status, said = self.measure(
+            target, "pkg.test_that_does_not_exist",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("nothing measured", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_mutation_that_is_not_python_reaches_no_verdict(self):
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("a syntax error", "    return 7", "    return return")])
+        verdict = self.said_about("a syntax error", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_mutation_that_changes_nothing_is_refused(self):
+        # It applies cleanly, compiles, and the tests pass -- so it read
+        # `SURVIVED`, which a reviewer reads as "no test covers this
+        # line" about a line that was never changed.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("a no-op", "    return 7", "    return 7")])
+        verdict = self.said_about("a no-op", said)
+        self.assertIn("NO-OP", verdict, said)
+        self.assertNotIn("SURVIVED", verdict, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_pattern_that_matches_twice_is_refused(self):
+        target = self.target("def width():\n    return 7\n\n\n"
+                             "def height():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_both(self):\n"
+            "        from pkg.sut import height, width\n"
+            "        self.assertEqual((width(), height()), (7, 7))\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("ambiguous", "    return 7", "    return 8")])
+        self.assertIn("NOT UNIQUE", said, said)
+        self.assertEqual(status, 1, said)
+
+
+class TestTheTargetAndItsRecoveryCopySurvive(InstrumentCase):
+    """What a reviewer's tree looks like afterwards."""
+
+    def test_the_target_comes_back_byte_identical(self):
+        source = "def width():\r\n    return 7\r\n"
+        target = self.target(source)
+        target.write_bytes(source.encode("utf-8"))
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertEqual(status, 0, said)
+        self.assertEqual(target.read_bytes(), source.encode("utf-8"),
+                         "CRLF came back translated")
+        self.assertEqual(self.sidecars(), [],
+                         "a sidecar was left behind: %r" % self.sidecars())
+
+    def test_a_target_that_is_not_utf_8_leaves_no_sidecar(self):
+        target = self.root / "pkg" / "blob.bin"
+        target.write_bytes(b"hello\xff\xfeworld")
+        status, said = self.measure(
+            target, "pkg.test_nothing",
+            [("flip a byte", "hello", "HELLO")])
+        self.assertIn("NOT UTF-8", said, said)
+        self.assertEqual(status, 1, said)
+        self.assertEqual(self.sidecars(), [],
+                         "the sidecar was written before the decode that "
+                         "refused the target: %r" % self.sidecars())
+        self.assertEqual(target.read_bytes(), b"hello\xff\xfeworld")
+
+    def test_a_second_run_does_not_destroy_the_first_runs_recovery_copy(self):
+        # The sixth audit's second Major, reproduced with a real
+        # `kill -9`: a re-run read the **mutated** target as `original`,
+        # overwrote the sidecar with it, refused to measure because the
+        # baseline was not green, and then restored the mutated bytes
+        # and unlinked the sidecar. The true original was gone from both
+        # places -- and re-running is the first thing a human does after
+        # a killed run.
+        target = self.target("def width():\n    return 8\n")   # mutated
+        sidecar = target.with_suffix(target.suffix + ".mutation-backup")
+        sidecar.write_bytes(b"def width():\n    return 7\n")   # the truth
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 8", "    return 9")])
+        self.assertEqual(status, 1, said)
+        self.assertIn("SIDECAR IS ALREADY THERE", said, said)
+        self.assertEqual(sidecar.read_bytes(),
+                         b"def width():\n    return 7\n",
+                         "the re-run overwrote the recovery copy with the "
+                         "mutated target, so the original is unrecoverable")
+        self.assertIn("cp ", said,
+                      "the refusal does not tell the reviewer how to "
+                      "recover:\n%s" % said)
+
+
+class TestANonPythonTargetSaysWhatWasNotChecked(InstrumentCase):
+    """A unit file or an installer is measurable, with a named gap."""
+
+    def test_the_note_rides_on_every_verdict(self):
+        # Not on the baseline line alone, where it could be read without
+        # the `caught` it qualifies: a non-`.py` target gets neither the
+        # compile check nor the import probe, so a mutation that makes a
+        # unit file structurally invalid is indistinguishable from one a
+        # test caught.
+        target = self.root / "pkg" / "thing.service"
+        target.write_text("[Service]\nTimeoutStopSec=600\n")
+        self.module("test_unit", (
+            "import pathlib\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestUnit(unittest.TestCase):\n"
+            "    def test_it_says_600(self):\n"
+            "        text = pathlib.Path('pkg/thing.service').read_text()\n"
+            "        self.assertIn('TimeoutStopSec=600', text)\n"))
+        status, said = self.measure(
+            target, "pkg.test_unit",
+            [("the number moves", "TimeoutStopSec=600",
+              "TimeoutStopSec=400")])
+        self.assertEqual(status, 0, said)
+        verdict = self.said_about("the number moves", said)
+        self.assertIn("caught", verdict, said)
+        self.assertIn("not a Python file", verdict,
+                      "the verdict line does not carry the note, so it can "
+                      "be read without it:\n%s" % said)
+
+
+if __name__ == "__main__":
+    unittest.main()

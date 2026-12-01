@@ -115,7 +115,21 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _accepts(port: int, timeout: float = 20.0) -> bool:
+# **How long to wait for a spawned stand-in to do something
+# observable** -- bind a port, record its argv, write its pid, or end.
+# One name across the three carrier test modules, because the number was
+# the thing that had to be centralised and the first attempt centralised
+# only the *code*: `test_gsocket_leg` kept its own `20.0` default and its
+# own wrapper, `test_gsocket_carrier` kept a third literal, and the one
+# of the three that a test pinned was the one the leg never read. Then
+# lowering the leg's ceiling back to 5 s -- which restores the exact
+# flake this exists to fix -- passed every test.
+#
+# Measured at `_accepts` below.
+SPAWN_DEADLINE = 20.0
+
+
+def _accepts(port: int, timeout: float = SPAWN_DEADLINE) -> bool:
     """Whether something accepts on loopback `port` within `timeout`.
 
     **20 seconds, and the number is measured rather than chosen.** What
@@ -160,11 +174,24 @@ def _accepts(port: int, timeout: float = 20.0) -> bool:
     return False
 
 
-def _why_not_accepting(port: int) -> str:
+def _why_not_accepting(port: int, child: int = 0) -> str:
     """Why nothing accepted on `port`, for a failure message.
 
     Asked only after `_accepts` has given up, so the cost does not land
     on a passing run.
+
+    **It reports what it can see and does not name a culprit.** The
+    first version said a held port "was taken between `_free_port` and
+    the child's bind" -- a definite claim about a race, inferred from a
+    probe taken twenty seconds *after* it, and wrong in the case this
+    whole helper exists for: a child slow enough to miss the old 5 s
+    ceiling is a child that can be caught between `bind` and `listen`,
+    holding the port itself. A diagnosis that accuses a stranger sends
+    the next reader looking for one.
+
+    `child`, when given, is the stand-in's pid, so the message can say
+    whether it is still alive -- which is the fact that actually tells
+    the two apart.
     """
     sock = socket.socket()
     # `SO_REUSEADDR` so a port in `TIME_WAIT` does not read as held.
@@ -175,14 +202,20 @@ def _why_not_accepting(port: int) -> str:
     # socket to linger. It stays for the case where a future caller asks
     # after a real connection.
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if child:
+        whose = " (the stand-in, pid %d, is %s)" % (
+            child, "alive" if _alive(child) else "gone")
+    else:
+        whose = ""
     try:
         sock.bind(("127.0.0.1", port))
-        return ("nothing holds port %d, so the child never bound it"
-                % port)
+        return ("nothing holds port %d, so nothing ever bound it%s"
+                % (port, whose))
     except OSError:
-        return ("port %d is held by something that will not accept, so it "
-                "was taken between `_free_port` and the child's bind"
-                % port)
+        return ("port %d is held by something that will not accept -- "
+                "either the stand-in itself, bound and not yet listening, "
+                "or another process that took it after `_free_port` closed "
+                "its probe%s" % (port, whose))
     finally:
         sock.close()
 
@@ -544,12 +577,40 @@ class TestTheAcceptWaitDiagnosesItsOwnFailure(unittest.TestCase):
     both modules.
     """
 
-    def test_a_port_nobody_holds_says_the_child_never_bound(self):
+    def test_a_port_nobody_holds_says_nothing_ever_bound_it(self):
         port = _free_port()
         said = _why_not_accepting(port)
-        self.assertIn("never bound", said)
+        self.assertIn("nothing ever bound it", said)
         self.assertIn(str(port), said)
         self.assertNotIn("held by", said)
+
+    def test_the_message_names_no_culprit_it_cannot_see(self):
+        # The first version said a held port "was taken between
+        # `_free_port` and the child's bind" -- a definite claim about a
+        # race, from a probe taken twenty seconds after it, and wrong in
+        # exactly the case the helper exists for: a child slow enough to
+        # miss the old ceiling can be caught between `bind` and
+        # `listen`, holding the port itself. A message that accuses a
+        # stranger sends the next reader looking for one.
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        self.addCleanup(holder.close)
+        said = _why_not_accepting(holder.getsockname()[1])
+        self.assertIn("either the stand-in itself", said, said)
+        self.assertNotIn("was taken between", said, said)
+
+    def test_the_childs_pid_is_reported_when_it_is_known(self):
+        # The fact that actually tells the two apart: a child that is
+        # gone cannot be holding the port, and a child that is alive
+        # might be.
+        port = _free_port()
+        mine = os.getpid()
+        self.assertIn("pid %d, is alive" % mine,
+                      _why_not_accepting(port, mine))
+        # A pid that cannot exist, so the "gone" arm is reached without
+        # racing a real process.
+        dead = 2 ** 22
+        self.assertIn("is gone", _why_not_accepting(port, dead))
 
     def test_a_port_held_without_accepting_says_it_was_taken(self):
         # Bound and **not** listening, which is what a process that took
@@ -573,10 +634,35 @@ class TestTheAcceptWaitDiagnosesItsOwnFailure(unittest.TestCase):
         # held rather than left as a default somebody tidies. 20 s is 45x
         # the measured worst case of 0.44 s; anything near the old 5 s
         # is a ceiling the suite has already been measured to exceed.
-        self.assertGreaterEqual(
-            inspect.signature(_accepts).parameters["timeout"].default, 20.0,
-            "the accept wait's ceiling was lowered; the full suite has "
-            "already failed five tests at 5 s")
+        self.assertGreaterEqual(SPAWN_DEADLINE, 20.0,
+                                "the spawn deadline was lowered; the full "
+                                "suite has already failed five tests at 5 s")
+        self.assertEqual(
+            inspect.signature(_accepts).parameters["timeout"].default,
+            SPAWN_DEADLINE,
+            "the accept wait's default is not the one constant")
+
+    def test_every_module_that_waits_reads_the_same_number(self):
+        # **Where the number is actually read, not where it is
+        # declared.** The first attempt at centralising this left three
+        # literals -- here, in `test_gsocket_leg`'s wrapper, and in
+        # `test_gsocket_carrier` -- and pinned the one the leg never
+        # reached, because its wrapper forwarded `timeout` explicitly.
+        # Lowering the leg's own ceiling back to 5 s restored the exact
+        # flake and passed every test. So each module is asked what it
+        # reads.
+        from software.tests import test_gsocket_carrier as carrier
+        from software.tests import test_gsocket_leg as leg
+
+        self.assertIs(
+            leg._accepts, _accepts,
+            "test_gsocket_leg has its own accept wait again, so it has "
+            "its own ceiling again")
+        self.assertIs(leg._why_not_accepting, _why_not_accepting)
+        self.assertEqual(
+            carrier._CHILD_DEADLINE, SPAWN_DEADLINE,
+            "test_gsocket_carrier carries a second copy of the number")
+        self.assertGreaterEqual(carrier._CHILD_DEADLINE, 20.0)
 
 
 class TestTheCarrierVerb(EgressCase):
@@ -630,7 +716,8 @@ class TestTheCarrierVerb(EgressCase):
         # came up.
         self.assertTrue(_accepts(self.forward_port),
                         "the carrier's forward never accepted: %s"
-                        % _why_not_accepting(self.forward_port))
+                        % _why_not_accepting(self.forward_port,
+                                             beacon._gsocket_proc.pid))
         self.assertIn(str(self.forward_port), output)
 
         # The caveat is the contract, and both starts carry it: a
@@ -674,7 +761,8 @@ class TestTheCarrierVerb(EgressCase):
         self.assertIsNotNone(beacon._gsocket_proc)
         self.assertTrue(_accepts(self.forward_port),
                         "the carrier's forward never accepted: %s"
-                        % _why_not_accepting(self.forward_port))
+                        % _why_not_accepting(self.forward_port,
+                                             beacon._gsocket_proc.pid))
 
     def test_a_carrier_whose_binary_is_missing_reports_the_latched_reason(self):
         beacon = self.a_beacon(gsocket={

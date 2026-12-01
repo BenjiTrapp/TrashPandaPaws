@@ -36,29 +36,37 @@ RestartSec=10
 # than reasoned, after a review found all three of the previous
 # comment's numbers wrong:
 #
-#   the radio rung's rollback   ~115 s + 10N   measured by summing the
-#       deadline of every command it issues, with a **fresh** beacon per
-#       N (the first rollback is the only one the field sees):
+#   the radio rung's rollback   ~125 s + 10N   measured by summing the
+#       deadline of every command it issues, over **four** dimensions
+#       and with a fresh beacon per case (the first rollback is the only
+#       one the field sees). The worst of the four is a lease that
+#       landed somewhere else together with addresses the rollback's own
+#       argument is not among:
 #
-#         N=0  110 s     N=4  145 s     N=15  255 s
-#         N=1  125 s     N=8  185 s     N=22  325 s
+#         N=0  120 s     N=4  165 s     N=22  345 s
+#         N=1  135 s     N=8  205 s     N=37  495 s
 #
 #       `Beacon.stop()` runs it on the stopping thread, after
 #       `join(timeout=5)`. Two commands wait on something outside the
 #       kernel -- `dhclient -r` and `iw ... disconnect` -- and carry
 #       `_RADIO_TIMEOUT = 30`; every `ip` reads or writes a kernel table
 #       and carries `_RADIO_KERNEL_TIMEOUT = 5`, which `_radio_run`
-#       decides from the command name rather than per call site. Nine of
-#       those `ip` commands are fixed and two more run per address the
-#       radio still carries, worst case 11 + 2N of them.
+#       decides from the command name rather than per call site. Eleven
+#       of those `ip` commands are fixed, two more run per address the
+#       radio still carries, and two more again when the lease moved or
+#       a route was displaced: worst case 13 + 2N of them.
 #
-#       Two earlier versions of this comment were wrong, both upward:
-#       "ten commands" then "nine", against a measured **eleven** at 30 s
-#       before the deadlines were split, which made the real cost
-#       340 + 10N and passed 600 s at sixteen addresses rather than the
-#       twenty-two claimed. The numbers above are measured, and a test
-#       in `test_way_out_rungs` adds the fake's recorded deadlines up
-#       and holds the sum against the number in this file.
+#       **Three earlier versions of this comment were wrong, all of
+#       them low.** "Ten commands", then "nine", against a measured
+#       eleven at 30 s before the deadlines were split; then
+#       `115 + 10N` with a ceiling of 38, measured against a sweep that
+#       seeded `192.168.9.40+i` while calling the rollback with
+#       `192.168.9.42` -- so from N=3 the argument was inside the
+#       seeded set, one candidate pair disappeared, and the fixture was
+#       cheaper than the field by construction. The sweep in
+#       `test_way_out_rungs` now has the three missing dimensions, and
+#       it **derives** the ceiling below from the measurement instead of
+#       reading back a literal it also wrote.
 #   nac_bypass.stop()           ~100 s   measured: one command waits on
 #       the network, the DHCP release, now bounded at
 #       `_NAC_DHCP_TIMEOUT = 90` (not the 60 the previous comment
@@ -69,10 +77,13 @@ RestartSec=10
 #       an earlier comment claimed is not bounded by anything in it,
 #       because nothing in it waits.
 #
-# 115 + 10N + 100 + 1, which is inside 600 for any N up to **38** --
+# 125 + 10N + 100 + 1, which is inside 600 for any N up to **37** --
 # far more addresses than a radio can carry this rung's rule on, since
 # the install writes one and N grows only on a climb whose `ip addr del`
-# the kernel refused.
+# the kernel refused. Measured at the edge: N=37 costs 596 s of 600 and
+# N=38 costs 606 s, so 38 -- which this comment claimed -- is the first
+# N that is SIGKILLed mid-rollback with no `event: rollback` line on
+# the trail.
 #
 # The 5 s `join` is not a bound on the rollback: the beacon's *loop*
 # thread is abandoned there (it is a daemon and dies with the
