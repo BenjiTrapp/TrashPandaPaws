@@ -1991,10 +1991,18 @@ class TestTheCardVocabulary(unittest.TestCase):
                              cls.page.index("</style>")]
 
     def _rule(self, selector):
-        """The body of the first rule whose selector list is exactly this."""
+        """The body of the first rule whose selector list is exactly this.
+
+        Comments are stripped before the search. The pattern anchors on
+        the previous rule's `}`, so a rule that acquired an explanatory
+        comment above it stopped being found at all -- which reported as
+        "no rule for .loot-panel" on the day one was written, not as the
+        width being wrong. `test_operator_shell._css_rules` strips them
+        for the same reason.
+        """
+        css = re.sub(r"/\*.*?\*/", "", self.style, flags=re.S)
         match = re.search(
-            r"(?:^|\})\s*%s\s*\{([^}]*)\}" % re.escape(selector),
-            self.style)
+            r"(?:^|\})\s*%s\s*\{([^}]*)\}" % re.escape(selector), css)
         self.assertIsNotNone(match, "no rule for %s" % selector)
         return match.group(1)
 

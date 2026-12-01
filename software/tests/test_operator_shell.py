@@ -3660,14 +3660,26 @@ class TestTheGlyphAndTheView(_GuiCase):
         # design, and fails the day someone reaches for a newer feature.
         for forbidden in (":has(", "@container", "aspect-ratio:"):
             self.assertNotIn(forbidden, STYLE_BLOCK)
-        # Scoped to this view's rules: `.toolbar button` elsewhere in the
-        # page already uses the unprefixed property and is not this view's.
+        # Page-wide since 2026-12-01, where it used to be scoped to this
+        # view's own rules. The scope was never the property: at the
+        # Safari 14.1 floor the unprefixed `backdrop-filter` does
+        # nothing, so a pane that declares it alone is a pane that is
+        # translucent and not blurred -- unreadable over a photograph,
+        # whichever view it belongs to. The old comment excused
+        # `.toolbar button` for using it bare, which is exactly the rule
+        # the glass re-skin turned into one of twenty-odd panes.
         # Comments stripped first, as `_css_rules` does: one that mentions
-        # `opshell` or holds a brace would otherwise distort the parse.
+        # a selector or holds a brace would otherwise distort the parse.
         bare = re.sub(r"/\*.*?\*/", "", STYLE_BLOCK, flags=re.S)
+        blurred = 0
         for sel, body in _css_blocks(bare):
-            if "opshell" in sel and "backdrop-filter" in body:
-                self.assertIn("-webkit-backdrop-filter", body, sel)
+            if "backdrop-filter:" not in body:
+                continue
+            blurred += 1
+            self.assertIn("-webkit-backdrop-filter", body, sel)
+        self.assertGreater(blurred, 15,
+                           "only %d rules blur: the glass has gone, or "
+                           "this reader has" % blurred)
 
     def test_the_header_carries_a_terminal_glyph_that_opens_the_view(self):
         self.assertIn("showOperatorShell()", self.header_block())
@@ -4567,7 +4579,8 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
         self.assertGreaterEqual(len(decls), 6, "the view's state is not "
                                 "declared with `let opshell...` any more")
         src = "\n".join(decls + [self.js_function(n) for n in (
-            "esc", "opshellEndSession", "opshellTeardown", "opshellPicker",
+            "esc", "ico", "opshellEndSession", "opshellTeardown",
+            "opshellPicker",
             "opshellRender", "opshellOpen", "opshellB64",
             "opshellClean", "opshellPlain", "opshellSay", "opshellDropRest",
             "opshellFlushKeys",
@@ -4576,6 +4589,17 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
             "opshellClose", "opshellMinimise", "opshellRestore",
             "opshellParked", "opshellRetitle", "opshellPoll",
             "opshellAttach", "opshellMeasure", "opshellFont")]) + "\n"
+        # `ico` needs its own "said once" record and a sprite to look an
+        # id up in. The ids are read out of the page's own sprite rather
+        # than listed here: a harness that names its own icons is a
+        # harness testing its own invention, which is what this class
+        # exists not to be.
+        symbols = re.findall(r'<symbol id="(i-[a-z0-9-]+)"', SERVER_SRC)
+        self.assertGreaterEqual(len(symbols), 20,
+                                "the page no longer carries an icon sprite")
+        src = ("const _icoSaid = {};\n"
+               + "".join("el(%s);\n" % json.dumps(s) for s in symbols)
+               + src)
         # The one module constant the keystroke path reads.
         const = re.search(r"^const OPSHELL_KEYS_CEILING = .*$",
                           SERVER_SRC, re.M)
@@ -4767,7 +4791,13 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
             " gone.parentNode === null, gone.parentElement === null,"
             " removed.includes('gone')];\n"
             "document.body.appendChild(other);\n"
-            "const registered = Object.keys(els).sort();\n"
+            # The sprite's symbol ids are harness fixtures, not nodes the
+            # page made, so they are not what this question is about: the
+            # question is whether `createElement` registers and `remove`
+            # unregisters. `el('i-...')` puts 63 of them in before any test
+            # runs, which is why they are dropped here rather than listed.
+            "const registered = Object.keys(els)"
+            ".filter(k => k.indexOf('i-') !== 0).sort();\n"
             # a subtree leaves the page whole: remove() and an innerHTML
             # write each unregister a grandchild, not just the child
             "const outer = document.createElement('div'); outer.id = 'outer';\n"
@@ -7635,17 +7665,36 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
         for name in ("opshellPicker", "opshellRender"):
             self.assertNotIn("fd-btn", self.js_function(name))
 
-    def test_the_file_browsers_button_is_kept_untouched(self):
-        # A fence and not an endorsement. `.fd-btn` is worn only by the file
-        # browser's detail actions, which `fbShowDetail` draws: `fbLootDir`,
-        # `fbLoadDir`, `fbDownloadFile`, the `View` button and `fbUploadTo`.
-        # Named by function, because line numbers rot. Its `var(--bg2)` and
-        # `var(--bg3)` are defined nowhere, which is a real defect there.
-        # Fixing it is separate work that needs that panel's own
-        # verification; this pins it so it cannot ship inside the Operator
-        # Shell's branch without that.
+    def test_the_file_browsers_button_still_has_one_rule_and_a_background(self):
+        # Was `test_the_file_browsers_button_is_kept_untouched`, and it
+        # pinned the literal `var(--bg2)`. That was a fence, not an
+        # endorsement: `.fd-btn` is worn only by the file browser's detail
+        # actions (`fbShowDetail`: `fbLootDir`, `fbLoadDir`,
+        # `fbDownloadFile`, the `View` button, `fbUploadTo`), `--bg2` and
+        # `--bg3` were defined nowhere when it was written, and the fence
+        # said so: "fixing it is separate work that needs that panel's own
+        # verification".
+        #
+        # 2026-12-01 is that work. The glass re-skin shows that panel in
+        # `docs/screenshots/05_file_browser.png`, shot from a real beacon,
+        # so the verification the fence waited for exists. What the fence
+        # was really protecting -- and what stays pinned here -- is that
+        # `.fd-btn` keeps exactly ONE rule with that selector, so no second
+        # one can quietly take the shell's old shape back, and that its
+        # background resolves to something defined in `:root`. The
+        # page-wide proof that every `var()` read resolves is
+        # `test_no_custom_property_is_read_without_being_defined`.
+        body = self.one_rule("fd-btn", ".fd-btn")
         self.assertEqual(len(_css_rules(STYLE_BLOCK, "fd-btn", ".fd-btn")), 1)
-        self.assertIn("var(--bg2)", self.one_rule("fd-btn", ".fd-btn"))
+        found = re.search(r"background:var\((--[a-z0-9-]+)\)", body)
+        self.assertIsNotNone(found, ".fd-btn has no background: " + body)
+        root = re.search(r":root\{(.*?)\}", STYLE_BLOCK, re.S)
+        self.assertIn(found.group(1) + ":", root.group(1),
+                      ".fd-btn reads %s, which :root does not define"
+                      % found.group(1))
+        # And it is still a row, which is the other half of what the shell
+        # found wrong here: two of these side by side must not stack.
+        self.assertIn("display:flex", body)
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_picker_is_themed_and_still_readable_by_its_id(self):

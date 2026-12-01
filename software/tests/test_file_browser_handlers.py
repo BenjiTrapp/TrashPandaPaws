@@ -146,11 +146,24 @@ class El {
 const CMD_INPUT = new El("input");
 CMD_INPUT.value = "";
 CMD_INPUT.focus = () => {};
+// The icon sprite. Every `#i-<name>` resolves, because the page's own
+// `ico()` looks the id up only to report a name the sprite does not
+// carry; what the row gets either way is the `<use>` markup. Answering
+// here keeps the real `ico()` on its happy path instead of writing to
+// this test's stderr once per file type.
+const SPRITE = {};
 const document = {
   createElement: tag => new El(tag),
-  getElementById: id => (id === "cmd-input" ? CMD_INPUT : STUBS[id] || null),
+  getElementById: id => {
+    if(id.indexOf("i-") === 0){
+      if(!SPRITE[id]) SPRITE[id] = new El("symbol");
+      return SPRITE[id];
+    }
+    return id === "cmd-input" ? CMD_INPUT : STUBS[id] || null;
+  },
 };
 const STUBS = {};
+const _icoSaid = {};
 const calls = [];
 function esc(s){
   if(s==null) return "";
@@ -166,7 +179,9 @@ function fbShowDetail(){}
 let fbSelected = null;
 let fbPath = "/tmp";
 let fbData = [];
-const FB_ICONS = { file: "f", dir: "d" };
+// Sprite names, as the page's own FB_ICONS holds since 2026-12-01:
+// the map says which drawing a file type gets, not which glyph.
+const FB_ICONS = { file: "doc", dir: "folder" };
 function alert(){ throw new Error("a name became code"); }
 """
 
@@ -193,7 +208,8 @@ class TestAHostileNameStaysText(unittest.TestCase):
         return json.loads(out.stdout)
 
     def test_the_path_reaches_the_handler_unchanged(self):
-        script = (_DOM + _const("FB_ACTIONS") + _function("fbBindActions")
+        script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 const names = %s;
 STUBS["fb-list"] = new El("div");
@@ -227,7 +243,8 @@ console.log(JSON.stringify(seen));
                          "sent")
 
     def test_the_cat_action_puts_the_name_in_the_input_and_nowhere_else(self):
-        script = (_DOM + _const("FB_ACTIONS") + _function("fbBindActions")
+        script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 STUBS["fb-list"] = new El("div");
 fbData = [{name: %s, is_dir: false, size: 1, mtime: "", type: "file",
@@ -249,7 +266,8 @@ console.log(JSON.stringify([fired, calls]));
         self.assertEqual(calls, [], "the cat button called something")
 
     def test_the_markup_carries_no_handler_at_all(self):
-        script = (_DOM + _const("FB_ACTIONS") + _function("fbBindActions")
+        script = (_DOM + _const("FB_ACTIONS") + _function("ico")
+                  + _function("fbBindActions")
                   + _function("fbRenderList") + r"""
 STUBS["fb-list"] = new El("div");
 fbData = %s.map(name => ({name: name, is_dir: false, size: 1, mtime: "",

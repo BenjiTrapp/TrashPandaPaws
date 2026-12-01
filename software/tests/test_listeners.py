@@ -3215,7 +3215,8 @@ class _EndlessSocket:
 
 
 class TestTheListenerPanel(unittest.TestCase):
-    """The 📡 panel's route, and the properties a new route erodes first.
+    """The Listeners panel's route, and the properties a new route erodes
+    first.
 
     The interface is the only reason the listeners are separate processes
     rather than a config file -- goal 4 of the design was runtime listing,
@@ -3411,8 +3412,18 @@ class TestThePanelMarkup(unittest.TestCase):
         self.assertLess(panel, loot,
                         "the listeners button is after the loot button")
         window = self.page[generator:loot]
-        self.assertIn("&#128225;", window,
-                      "the button is not the satellite antenna")
+        # Was `&#128225;`, the satellite-antenna emoji. The property was
+        # never that entity: it is that this button is told apart from the
+        # five beside it by an antenna, and that it draws an antenna
+        # rather than inheriting whatever the row's last glyph was. Since
+        # 2026-12-01 the page draws its icons from an inline SVG sprite,
+        # so the antenna is `#i-antenna` -- which this also checks is a
+        # symbol the sprite actually carries, because a `<use>` of a name
+        # nobody defined draws nothing at all and says nothing about it.
+        self.assertIn('href="#i-antenna"', window,
+                      "the button does not draw the antenna icon")
+        self.assertIn('<symbol id="i-antenna"', self.page,
+                      "the sprite has no antenna to draw")
 
     def test_the_panel_states_the_dns_limit_in_words(self):
         # An operator tasking a DNS-only agent must be told, in the place
