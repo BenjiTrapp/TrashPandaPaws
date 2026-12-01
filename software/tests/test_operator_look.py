@@ -48,7 +48,16 @@ from software.c2 import server as server_mod
 
 PAGE = server_mod._OPERATOR_HTML
 STYLE = PAGE[PAGE.index("<style>") + len("<style>"):PAGE.index("</style>")]
-SCRIPT = PAGE[PAGE.index("<script>") + len("<script>"):PAGE.index("</script>")]
+# The page's own inline script, and the slice has to name it precisely.
+# `PAGE.index("<script>")` finds the vendored terminal's tag in the head --
+# `<script src="/static/xterm.js" defer>` -- whose own close tag follows
+# immediately, so the first version of this line produced an EMPTY string
+# and every reader of it passed by finding nothing. Anchored on the bare
+# tag on its own line, and ending at the LAST close tag, because
+# `agent.js` is pulled in by one more after it.
+SCRIPT = PAGE[PAGE.index("\n<script>\n") + len("\n<script>\n")
+              :PAGE.rindex("</script>")]
+assert len(SCRIPT) > 100000, "the script slice is %d bytes" % len(SCRIPT)
 STATIC = REPO / "software" / "c2" / "static"
 AGENT_JS = (STATIC / "agent.js").read_text()
 AGENT_CSS = (STATIC / "agent.css").read_text()
@@ -140,6 +149,11 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
         """
         loads = re.findall(
             r'<(?:script|link|img)\b[^>]*?(?:src|href)="([^"]+)"', PAGE)
+        # And what the script fetches without a tag. The pivot map's
+        # team-server node draws the project's logo with `drawImage`, so
+        # its source is an assignment and no element in the markup -- a
+        # reader that only walked the tags would have let a CDN in there.
+        loads += re.findall(r'\.src = "([^"]+)"', SCRIPT)
         self.assertTrue(loads, "nothing was parsed: the reader is broken")
         for url in loads:
             with self.subTest(url=url):
@@ -161,6 +175,11 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
             sorted(u for u in loads if u.endswith((".js", ".css"))),
             ["/static/agent.css", "/static/agent.js", "/static/xterm.css",
              "/static/xterm.js"])
+        # Not vacuous for the assignment half either: the logo is fetched
+        # that way and nowhere else.
+        self.assertIn("/logo.gif", re.findall(r'\.src = "([^"]+)"', SCRIPT),
+                      "the map no longer draws the logo, or it no longer "
+                      "takes it from /logo.gif")
         for sheet in (AGENT_CSS, AGENT_JS):
             self.assertEqual(
                 re.findall(r'(?:src|href|url\()\s*["\']?(https?://[^"\')\s]+)',
@@ -779,8 +798,18 @@ class TestNoHandlerInThePageIsOrphaned(unittest.TestCase):
         # looks for the same shape inside the JavaScript.
         declared = self._declared(PAGE, AGENT_JS) | self.BUILT_IN
         missing = {}
-        for code in re.findall(r"\bon[a-z]+=\\?[\"']([^\"'\\]{3,200}?)\\?[\"']",
-                               SCRIPT):
+        # Two shapes. The markup-like one, `onclick="fn()"` inside a
+        # string the script composes; and ACT_GROUPS' `act:` field, which
+        # is where the sixteen agent actions keep theirs -- a handler the
+        # first version of this reader could not see, so a typo in one of
+        # the sixteen was invisible here. Checked by putting one in.
+        handlers = re.findall(r"\bon[a-z]+=\\?[\"']([^\"'\\]{3,200}?)\\?[\"']",
+                              SCRIPT)
+        handlers += re.findall(r'act: "([^"]+)"', SCRIPT)
+        self.assertGreaterEqual(
+            len(re.findall(r'act: "([^"]+)"', SCRIPT)), 16,
+            "fewer than sixteen act: handlers were found")
+        for code in handlers:
             for name in re.findall(r"(?<![.\w$])([A-Za-z_$][\w$]*)\s*\(",
                                    code):
                 if name in declared:
@@ -790,6 +819,10 @@ class TestNoHandlerInThePageIsOrphaned(unittest.TestCase):
         self.assertEqual(missing, {},
                          "composed handlers call something nothing defines: "
                          "%s" % missing)
+        # Not vacuous: this test was green for a day on an empty SCRIPT.
+        self.assertGreater(len(handlers), 40,
+                           "only %d composed handlers were found, so little "
+                           "was checked" % len(handlers))
 
     def test_the_scan_is_not_vacuous(self):
         # It has to find the handlers before it can clear them.

@@ -12000,6 +12000,10 @@ async function refreshAgentLog(){
 }
 
 // ── Pivot map ──
+// The logo the team-server node is drawn with. One Image for the whole
+// page, requested once; the header's <img> already has it in cache.
+const PIVOT_LOGO = new Image();
+PIVOT_LOGO.src = "/logo.gif";
 let pivotScanData = {};
 let pivotNodes = [];
 let pivotDrag = null;
@@ -12377,10 +12381,39 @@ function drawPivotFrame(){
     ctx.stroke();
 
     if(n.type === "c2"){
-      ctx.font = "16px serif";
-      ctx.fillStyle = "#fff";
-      ctx.textAlign = "center";
-      pivotDrawMask(ctx, n.x, n.y, 8);
+      // The team server wears the project's own logo: the same
+      // /logo.gif the header serves, and no second asset. drawImage
+      // takes whatever frame the <img> is showing and this map repaints
+      // on every animation frame, so the eyes blink here too.
+      //
+      // `contain` and not `cover`, for the reason the header's own rule
+      // gives at length: the beret is at the very top of the artwork and
+      // the hands and the USB stick at the very bottom, which is what it
+      // was chosen for.
+      //
+      // The box is 2.1 radii and not 2, which sounds like overflow and is
+      // not. Measured on static/logo.gif: the frame is 443x394 and the
+      // ink inside it spans 387x383 -- 87% of the width, 97% of the
+      // height -- so a `contain` fit to the circle's own 2r box leaves
+      // the drawing at 78% of the disc and swimming in it. At 2.1r the
+      // ink spans 1.83r across and 1.82r down, inside the circle both
+      // ways, and what hangs past the disc is the artwork's transparent
+      // margin. A ring of the node's red stays visible all round, which
+      // is what the legend reads C2 Server by.
+      if(PIVOT_LOGO.complete && PIVOT_LOGO.naturalWidth){
+        const box = rr * 2.1;
+        const fit = Math.min(box / PIVOT_LOGO.naturalWidth,
+                             box / PIVOT_LOGO.naturalHeight);
+        const lw = PIVOT_LOGO.naturalWidth * fit;
+        const lh = PIVOT_LOGO.naturalHeight * fit;
+        ctx.drawImage(PIVOT_LOGO, n.x - lw / 2, n.y - lh / 2, lw, lh);
+      } else {
+        // The first frames before it has decoded, and every frame if it
+        // never does -- a served file can 404. The mask is drawn, so the
+        // node is never a blank disc.
+        ctx.fillStyle = "#fff";
+        pivotDrawMask(ctx, n.x, n.y, 8);
+      }
     } else if(n.type === "beacon"){
       ctx.font = "bold 10px " + mono;
       ctx.fillStyle = "#000";
