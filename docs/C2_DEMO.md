@@ -532,6 +532,11 @@ Full-featured editor for creating and managing Malleable C2 profiles that make b
 | **Line Numbers** | Synced scrolling between line numbers and the code area |
 | **Real-Time Linting** | Validates structure, required blocks, and field values — returns errors, warnings, and info messages |
 
+The linter runs before a profile ever reaches a beacon, and says so in
+the bar under the editor:
+
+![Profile linter](screenshots/14_profile_lint.png)
+
 ### Top Bar Actions
 
 | Button | Function |
@@ -796,6 +801,16 @@ Server-side tool execution — these tools run on the C2 server, not on the beac
 | **Custom** | Run any Impacket command |
 
 Each tool prompts for: target IP, domain, username, password/hash.
+
+### RDP and VNC sessions
+
+**Lateral → RDP / VNC** (`Alt+R`) opens a desktop session against a
+discovered host from the team server itself — xfreerdp with
+Pass-the-Hash, or a VNC viewer. The dialog takes the target, the port,
+the domain and either a password or an NTLM hash, and it is the one
+place that says which of the two binaries it will run.
+
+![RDP and VNC](screenshots/22_rdp_vnc.png)
 
 ### NetExec (NXC) Scans
 

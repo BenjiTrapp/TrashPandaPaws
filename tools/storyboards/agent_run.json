@@ -137,10 +137,10 @@
     "settle": 2.0
   },
   {
-    "note": "The status panel, reached from the same button once a campaign is being followed. It names the fallback chain, which nothing else in the GUI does.",
+    "note": "The status panel, reached from the same button once a campaign is being followed. It names the capability tier and the phase ceiling the run is held to, which nothing else in the GUI does. It names the fallback chain too, when there is one -- this capture configures none, because any chain it could configure without an API key would hold the run to phase 4 and cost the two frames above; tools/capture_figures.sh says so where the link used to be injected.",
     "hold": 5.0,
     "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('.ai-btn').click(); true",
-    "caption": "The service panel — model, tier, and the fallback chain behind it",
+    "caption": "The service panel — the model, its tier and the phase ceiling it allows",
     "wait": "#ai-detail dl",
     "timeout": 30,
     "settle": 2.4

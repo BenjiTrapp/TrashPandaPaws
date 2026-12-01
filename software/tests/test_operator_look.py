@@ -847,6 +847,72 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
                          "a storyboard calls something the page does not "
                          "define: %s" % missing)
 
+    def test_the_capture_configures_no_chain_that_lowers_the_phase_ceiling(self):
+        """The trap that cost `agent_run.gif` two frames.
+
+        `tools/capture_figures.sh` used to inject a fallback link into the
+        demo config -- `local / qwen2.5-coder` -- so the service panel
+        would have a chain to show. `config.phase_tier` takes a run's
+        phase ceiling from the **weakest** link the chain can reach,
+        because phase 5 is exploitation and that is a boundary rather
+        than a budget; and `llm/provider.capability_tier` never lets a
+        `local` provider reach "full" on a model name alone. So the run
+        was held to phase 4, the scripted exploitation was never
+        proposed, no approval was ever created, and the capture died at
+        the knock frame with "timed out waiting for .ai-knock" -- on this
+        branch and on main alike.
+
+        The link is gone. This is the fence: whatever chain the capture
+        configures, the storyboard asks for a phase-5 frame, so the chain
+        must not hold the run below it.
+        """
+        from software.agent import config as agent_config
+        from software.agent.llm import provider as llm_provider
+
+        script = (REPO / "tools" / "capture_figures.sh").read_text()
+        links = re.findall(r"^\s*(?:\"|')?\s*-\s*provider:\s*(\w+)",
+                           script, re.M)
+        links += re.findall(r'"\s*-\s*provider:\s*(\w+)', script)
+        models = re.findall(r'"\s*model:\s*([\w.:-]+)', script)
+        for provider, model in zip(links, models):
+            with self.subTest(link="%s / %s" % (provider, model)):
+                tier = llm_provider.capability_tier(model, provider)
+                self.assertEqual(
+                    llm_provider.TIER_LIMITS[tier]["max_phase"], 5,
+                    "the capture configures %s / %s as a fallback; its "
+                    "tier is %r, which holds the run to phase %d and "
+                    "costs agent_run.json its knock frame"
+                    % (provider, model, tier,
+                       llm_provider.TIER_LIMITS[tier]["max_phase"]))
+        # Not vacuous in the other direction either: the ceiling the
+        # capture needs is the one the storyboard asks for.
+        board = json.dumps(self.boards["agent_run.json"])
+        self.assertIn("ai-knock", board,
+                      "the agent storyboard no longer waits for the knock "
+                      "card, so this fence guards nothing")
+        self.assertIn("Phase 5", board)
+        self.assertEqual(
+            llm_provider.TIER_LIMITS["full"]["max_phase"], 5,
+            "phase 5 is no longer the top phase; this fence names it")
+        self.assertTrue(hasattr(agent_config, "phase_tier"),
+                        "config.phase_tier is gone, so the ceiling comes "
+                        "from somewhere this fence does not read")
+
+    def test_the_service_panel_frame_does_not_claim_a_chain(self):
+        # The caption and the note moved with the link. A frame that still
+        # promised "the fallback chain behind it" would be a caption the
+        # capture cannot keep.
+        panel = [s for s in self.boards["agent_run.json"]
+                 if "service panel" in (s.get("caption") or "")]
+        self.assertEqual(len(panel), 1, panel)
+        caption = panel[0]["caption"]
+        self.assertNotIn("chain", caption.lower(),
+                         "the caption claims a chain the capture does not "
+                         "configure: %r" % caption)
+        self.assertIn("phase ceiling", caption.lower())
+        self.assertIn("capture_figures.sh", panel[0]["note"],
+                      "the note does not say where the reason is written")
+
     def test_the_tour_still_shoots_the_figures_the_documentation_names(self):
         shot = [step["name"] for step in self.boards["c2_tour.json"]
                 if step.get("shoot", True) and step.get("name")]
