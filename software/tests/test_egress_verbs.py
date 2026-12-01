@@ -54,6 +54,7 @@ own cleanup.
 """
 
 import base64
+import inspect
 import os
 import pathlib
 import shutil
@@ -114,8 +115,37 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def _accepts(port: int, timeout: float = 5.0) -> bool:
-    """Whether something accepts on loopback `port` within `timeout`."""
+def _accepts(port: int, timeout: float = 20.0) -> bool:
+    """Whether something accepts on loopback `port` within `timeout`.
+
+    **20 seconds, and the number is measured rather than chosen.** What
+    this waits for is `data/fake_gs_netcat.sh` in its client shape, which
+    is `/bin/sh` reaching an `exec python3 -c ...` that binds the port --
+    a fresh interpreter, so the cost is a process spawn and not a
+    syscall. Measured here across 48 attempts while the machine was
+    driven from load 7 to load 65 with CPU spinners, and again with six
+    and sixteen workers each holding 400 loopback ports and spawning
+    interpreters in a loop: median **0.16 s**, worst case **0.44 s**.
+    Nothing came close to the old ceiling of 5 s.
+
+    It was nevertheless hit, twice, in the full 5167-test suite -- four
+    of the five failures in one run were this helper, and the two
+    assertions in front of it had already established that the child was
+    spawned and its pid alive. So the child existed and had not bound
+    yet: the suite's own accumulated pressure after ~800 s is slower for
+    this than anything I could reproduce in isolation. 20 s is 45x the
+    measured worst case and costs a passing run nothing, because this
+    returns as soon as the connect succeeds.
+
+    A timeout therefore now **says which of the two things it was**, the
+    way `test_tunnel_shell.written` does for its sibling race: a port
+    nothing holds means the child never bound, and a port held by
+    something that will not accept means a different process took it
+    between `_free_port` closing its probe and the child binding. The
+    second is the real risk in `_free_port`'s "free a moment ago", and
+    guessing between them is what made this flake survive several
+    rounds.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         sock = socket.socket()
@@ -128,6 +158,33 @@ def _accepts(port: int, timeout: float = 5.0) -> bool:
         finally:
             sock.close()
     return False
+
+
+def _why_not_accepting(port: int) -> str:
+    """Why nothing accepted on `port`, for a failure message.
+
+    Asked only after `_accepts` has given up, so the cost does not land
+    on a passing run.
+    """
+    sock = socket.socket()
+    # `SO_REUSEADDR` so a port in `TIME_WAIT` does not read as held.
+    # Recorded as deliberate and **unpinned**: the mutation that drops
+    # this line survives, because this path cannot produce a `TIME_WAIT`
+    # port -- it is reached only after twenty seconds of *refused*
+    # connects, and a connection that was never established leaves no
+    # socket to linger. It stays for the case where a future caller asks
+    # after a real connection.
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind(("127.0.0.1", port))
+        return ("nothing holds port %d, so the child never bound it"
+                % port)
+    except OSError:
+        return ("port %d is held by something that will not accept, so it "
+                "was taken between `_free_port` and the child's bind"
+                % port)
+    finally:
+        sock.close()
 
 
 class _ProxyThatCarriesNothing:
@@ -475,6 +532,53 @@ class TestTheProxyProhibition(EgressCase):
         self.assertIsNone(beacon._proxy_session)
 
 
+class TestTheAcceptWaitDiagnosesItsOwnFailure(unittest.TestCase):
+    """The helper that explains a timeout, which only runs on failure.
+
+    `_why_not_accepting` is the message four assertions in two files
+    print when the carrier's forward does not come up, and it exists
+    because guessing between its two answers is what let this flake
+    survive several rounds. Code that runs only when something is
+    already broken is code nothing proves -- the mutation that collapsed
+    both answers into "it did not accept" survived every other test in
+    both modules.
+    """
+
+    def test_a_port_nobody_holds_says_the_child_never_bound(self):
+        port = _free_port()
+        said = _why_not_accepting(port)
+        self.assertIn("never bound", said)
+        self.assertIn(str(port), said)
+        self.assertNotIn("held by", said)
+
+    def test_a_port_held_without_accepting_says_it_was_taken(self):
+        # Bound and **not** listening, which is what a process that took
+        # the port for its own purposes looks like from here: the connect
+        # is refused exactly as it is for a free port, so the two cases
+        # are indistinguishable without this bind probe. That is the
+        # whole reason the helper exists.
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        self.addCleanup(holder.close)
+        port = holder.getsockname()[1]
+        self.assertFalse(_accepts(port, timeout=0.2),
+                         "a bound, non-listening port must not accept")
+        said = _why_not_accepting(port)
+        self.assertIn("held by something that will not accept", said)
+        self.assertIn(str(port), said)
+        self.assertNotIn("never bound", said)
+
+    def test_the_wait_is_long_enough_to_be_about_the_code(self):
+        # The ceiling is the fix for five full-suite failures, so it is
+        # held rather than left as a default somebody tidies. 20 s is 45x
+        # the measured worst case of 0.44 s; anything near the old 5 s
+        # is a ceiling the suite has already been measured to exceed.
+        self.assertGreaterEqual(
+            inspect.signature(_accepts).parameters["timeout"].default, 20.0,
+            "the accept wait's ceiling was lowered; the full suite has "
+            "already failed five tests at 5 s")
+
+
 class TestTheCarrierVerb(EgressCase):
     """`egress gsocket`: bring the carrier up now, not at the latch.
 
@@ -525,7 +629,8 @@ class TestTheCarrierVerb(EgressCase):
         # forward that accepts is the observable half of a carrier that
         # came up.
         self.assertTrue(_accepts(self.forward_port),
-                        "the carrier's forward never accepted")
+                        "the carrier's forward never accepted: %s"
+                        % _why_not_accepting(self.forward_port))
         self.assertIn(str(self.forward_port), output)
 
         # The caveat is the contract, and both starts carry it: a
@@ -567,7 +672,9 @@ class TestTheCarrierVerb(EgressCase):
         self.assertNotIn("[error]", output)
         self.assertNotIn("c2.proxy.mode", output)
         self.assertIsNotNone(beacon._gsocket_proc)
-        self.assertTrue(_accepts(self.forward_port))
+        self.assertTrue(_accepts(self.forward_port),
+                        "the carrier's forward never accepted: %s"
+                        % _why_not_accepting(self.forward_port))
 
     def test_a_carrier_whose_binary_is_missing_reports_the_latched_reason(self):
         beacon = self.a_beacon(gsocket={
