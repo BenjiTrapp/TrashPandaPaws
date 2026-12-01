@@ -352,6 +352,15 @@ Three things only the browser could say, each measured on 2026-12-01 at
   comes later in the DOM, so it covered the open menu completely — the
   group button lit up olive and nothing appeared under it. `.toolbar` now
   carries `z-index:30`.
+- **The agent capture could not reach its own knock card**, and had not been
+  able to since the phase ceiling became the chain's. `tools/capture_figures.sh`
+  injected a `local / qwen2.5-coder` fallback so the service panel would have a
+  chain to show; `config.phase_tier` takes the ceiling from the weakest link the
+  chain can reach, and a `local` provider never reaches `full` on a model name
+  alone, so every run was held to phase 4 and the scripted exploitation was never
+  proposed. Reproduced on `main` at `2e228b1`, so it is not this round's doing.
+  The link is out — the lever `phase_tier`'s own docstring names first — and the
+  service-panel frame says what the panel shows instead of claiming a chain.
 - **Four form fields in the beacon generator were white.** The dialog
   stylesheet named `input[type="text"]`, `input[type="password"]` and a
   bare `input`, so the generator's `type="number"` interval and jitter and

@@ -49,7 +49,8 @@
 - [x] **Task 3 — The action groups.** `ACT_GROUPS`, the bar, the menu, the Alt chords. Tests: `TestTheAgentActionsAreFourGroups`, `TestTheKeyboardFlowsAreUnchanged`.
 - [x] **Task 4 — The handlers.** Nothing an `onclick` names may be missing. Tests: `TestNoHandlerInThePageIsOrphaned`.
 - [x] **Task 5 — The capture.** The storyboard shows a group menu where it used to show a flat bar, and asks the page for the Impacket anchor. Tests: `TestTheStoryboardsStillFindWhatTheyReachFor`, then `tools/capture_figures.sh stills` through all 22 steps.
-- [ ] **Task 6 — The figures, after acceptance.** Copy the 22 stills into `docs/screenshots/`, re-render `c2_tour.gif` and `agent_run.gif`, and bring the README badge to the then-actual counts so `test_docs.test_the_badge_counts_the_figures` stays green. **Gated on the operator accepting the look.**
+- [x] **Task 6 — The figures, after acceptance.** The 22 stills copied into `docs/screenshots/` (20 replaced, `14_profile_lint` and `22_rdp_vnc` new and now referenced from `C2_DEMO.md`), both GIFs re-rendered, the badge at 36 stills and 2 GIFs. The 14 hand-taken figures are byte-identical, checked by md5.
+- [x] **Task 7 — The agent capture, which had stopped reaching its knock.** Not caused by this round: reproduced on `main` at `2e228b1`. `tools/capture_figures.sh` injected a `local / qwen2.5-coder` fallback so the service panel would have a chain to show, and `config.phase_tier` takes the phase ceiling from the weakest link — so the run was held to phase 4, `set_phase(5)` was refused and no approval row was ever written. The link is out, the service-panel frame says what the panel shows instead, and `test_operator_look` fences both. Nothing about the tier system changed.
 
 ## Verification
 
