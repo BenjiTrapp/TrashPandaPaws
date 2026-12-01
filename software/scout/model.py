@@ -73,7 +73,17 @@ logger = logging.getLogger("raccoon.scout.model")
 # runs and there is one vocabulary rather than two.
 ALLOWED = EGRESS_VERBS
 
-_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+# **Literals only, and a copy of `beacon.py`'s `_way_out_is_loopback`
+# set.** `"localhost"` was in here and in that one, and both docstrings
+# give the reason it must not be: a name that resolves to 127.0.0.1
+# today is a name somebody else's DNS can move tomorrow. Measured in a
+# container with `172.17.0.3 localhost` in `/etc/hosts` -- the prompt
+# left the host and a third party answered with a recommendation for
+# rung 4. `evidence._is_local` and `_way_out_on_this_network` already
+# refused the same string for rung 2's target; the two guards disagreed
+# about it in the direction that matters. The shipped endpoint is
+# `http://127.0.0.1:11434`.
+_LOOPBACK = ("127.0.0.1", "::1")
 # A reason is for a human reading the trail after the device comes back.
 # Bounded, because it is a model's free text landing in a file on the
 # implant's disk.

@@ -111,28 +111,43 @@ import tempfile
 # So the child now **reports its own verdict** through
 # `unittest.TextTestRunner(...).run(...)`, as a JSON document written to
 # a path this process chose and takes out of the child's environment
-# before any test code runs -- see `_RUNNER`. There is no
+# before any test code runs -- see `_RUNNER`, which also says plainly
+# what this is *not*: a hostile test in the selection can still write
+# that document, because under `-c` the runner's globals are the test
+# process's own. This is a guard against a test reaching it by
+# accident, not a boundary against one aiming for it. There is no
 # summary to forge, no status to misread, and a child that dies before
 # writing it leaves no document -- which is `unusable`, the honest
 # answer. `_RUNNER` below is that child.
 _RUNNER = r'''
 import json, os, sys, unittest
 
-# **Taken out of the environment and opened first.** The docstring
-# below used to say the path was one "only this process knows", and it
-# was in the child's environment: a test in the selection could read it,
-# write `{"successful": true}` and `os._exit(0)`, and the parent would
-# report `SURVIVED` for a mutation a test caught. Measured. `pop`
-# removes it before any test code runs, and the handle is opened now so
-# a later `chdir` cannot change where it lands.
+# **Taken out of the environment**, so a test cannot read the path from
+# there. It is not opened yet: holding the handle open for the whole run
+# made the descriptor itself findable (measured on macOS, `F_GETPATH`
+# over fds 3-63 found it), and a test that closes every descriptor then
+# turned a green selection into `unusable` because `close()` raised
+# `EBADF`. The justification for the early open was that "a later
+# `chdir` cannot change where it lands" -- and the path is absolute, so
+# a `chdir` never could.
+#
+# **This is not a boundary.** Under `-c` these globals are `__main__`'s,
+# so a hostile test in the selection can still reach `destination`, and
+# no in-process verdict can prevent that: the runner's frame is on the
+# test's own stack. The environment and the live descriptor were the two
+# doors worth shutting; the rest is a reviewer choosing their own
+# selection.
 destination = os.environ.pop("MUTATION_CHECK_VERDICT")
-answer = open(destination, "w")
-# **`sys.path[0]` as `python -m` sets it.** Under `-c` it is `""`,
-# resolved at each import, so a test that `chdir`s broke a later lazy
-# import here and not under `-m` -- and a broken import reads as a
-# failing test, which reads as `caught`. Measured: `-m` sets the
-# absolute cwd.
-sys.path[0] = os.getcwd()
+# **`sys.path` as `python -m` leaves it.** Under `-c` entry 0 is `""`,
+# resolved at each import, so a test that `chdir`s broke a later
+# top-level import here and not under `-m` -- and a broken import reads
+# as a failing test, which reads as `caught`. Inserted rather than
+# assigned: with `PYTHONSAFEPATH=1` there is no `""` to replace and the
+# assignment overwrote the stdlib zip instead.
+if sys.path and sys.path[0] == "":
+    sys.path[0] = os.getcwd()
+else:
+    sys.path.insert(0, os.getcwd())
 loader = unittest.TestLoader()
 suite = loader.loadTestsFromNames(sys.argv[1:])
 # `loader.errors` is how a selection that could not be *built* is told
@@ -140,9 +155,9 @@ suite = loader.loadTestsFromNames(sys.argv[1:])
 # into a synthetic `_FailedTest` that runs and errors like an assertion,
 # which is the confusion the old `_FailedTest` string match existed for.
 if loader.errors:
-    json.dump({"outcome": "unbuildable",
-               "detail": loader.errors[0][-400:]}, answer)
-    answer.close()
+    with open(destination, "w") as answer:
+        json.dump({"outcome": "unbuildable",
+                   "detail": loader.errors[0][-400:]}, answer)
     raise SystemExit(0)
 # **`warnings="default"`, which is what `unittest.main` sets.** Left as
 # `None` the filters stay at the interpreter's, so a test asserting a
@@ -150,13 +165,13 @@ if loader.errors:
 # and a failing test reads as `caught`. Measured.
 result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr,
                                  warnings="default").run(suite)
-json.dump({"outcome": "ran",
-           "tests": result.testsRun,
-           "failures": len(result.failures),
-           "errors": len(result.errors),
-           "skipped": len(result.skipped),
-           "successful": bool(result.wasSuccessful())}, answer)
-answer.close()
+with open(destination, "w") as answer:
+    json.dump({"outcome": "ran",
+               "tests": result.testsRun,
+               "failures": len(result.failures),
+               "errors": len(result.errors),
+               "skipped": len(result.skipped),
+               "successful": bool(result.wasSuccessful())}, answer)
 '''
 
 
@@ -220,7 +235,11 @@ def _importable(target: pathlib.Path, timeout: int):
             capture_output=True, text=True, timeout=timeout,
             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
     except subprocess.TimeoutExpired:
-        return None
+        # **Its own answer.** This returned `None`, which both callers
+        # print as "the target is not importable" / "the mutated module
+        # will not import" -- false for an import that was merely slow,
+        # and it sent a reviewer to look for a broken module.
+        return "slow"
     return done.returncode == 0
 
 
@@ -273,12 +292,30 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # environment -- so under `python3 -O tools/mutation_check.py`
         # the parent unlinked `opt-1` while the child read the plain
         # one. Measured: 2 of 8 caught under `-O`, 8 of 8 without it.
-        for level in ("", "1", "2"):
-            try:
-                pathlib.Path(importlib.util.cache_from_source(
-                    str(target), optimization=level)).unlink()
-            except (OSError, ValueError):
-                pass
+        # **Both spellings of the path.** `cache_from_source` works on
+        # the string it is given, and a relative target gives a relative
+        # cache name -- while the child imports through an absolute
+        # `sys.path` entry, so the cache Python actually writes is the
+        # one derived from the absolute path. On most systems the two
+        # names are the same file; on macOS they are not, because the
+        # system interpreter redirects the cache for a file outside a
+        # writable tree to `~/Library/Caches/com.apple.python/...` and
+        # only the absolute form resolves there. Measured: a planted
+        # cache at the redirected name survived a run that unlinked only
+        # the relative one.
+        # Three spellings and not two: `resolve()` follows symlinks, so
+        # on macOS it turns `/var/...` into `/private/var/...` while the
+        # child's `sys.path` entry is the unresolved `/var/...` form and
+        # the cache is written under *that*. `abspath` is the one that
+        # matches what the interpreter does.
+        for spelling in {str(target), os.path.abspath(str(target)),
+                         str(target.resolve())}:
+            for level in ("", "1", "2"):
+                try:
+                    pathlib.Path(importlib.util.cache_from_source(
+                        spelling, optimization=level)).unlink()
+                except (OSError, ValueError):
+                    pass
 
     def restore(*_args):
         write(original)
@@ -314,6 +351,12 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # text-scraping test" is a live species here.
         loads = True if target.suffix != ".py" else _importable(target,
                                                                 timeout)
+        if loads == "slow":
+            print("  THE IMPORT PROBE DID NOT FINISH IN %ds -- importing "
+                  "this target is slower than the deadline, so the probe "
+                  "cannot tell a broken mutation from a slow one. Raise "
+                  "MUTATION_CHECK_TIMEOUT." % timeout, flush=True)
+            return 1
         if loads is not True:
             # **Refused, not noted.** The first form of this printed
             # ", import not probed" and carried on -- and with `loads`
@@ -393,10 +436,15 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
                 note = ""
             write(mutated)
             try:
-                if (target.suffix == ".py"
-                        and _importable(target, timeout) is not True):
-                    print("  %-44s NO VERDICT (the mutated module will not "
-                          "import, so no assertion ran)" % name, flush=True)
+                probe = (True if target.suffix != ".py"
+                         else _importable(target, timeout))
+                if probe is not True:
+                    print("  %-44s NO VERDICT (%s, so no assertion ran)"
+                          % (name,
+                             "importing the mutated module did not finish "
+                             "in %ds" % timeout if probe == "slow"
+                             else "the mutated module will not import"),
+                          flush=True)
                     unusable += 1
                     continue
                 verdict, why = _verdict(tests, timeout)

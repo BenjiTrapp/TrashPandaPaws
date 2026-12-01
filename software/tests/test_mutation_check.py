@@ -29,6 +29,7 @@ package, because what is under test is the *answer a reviewer reads* and
 not an internal.
 """
 
+import importlib.util
 import json
 import os
 import pathlib
@@ -68,14 +69,20 @@ class InstrumentCase(unittest.TestCase):
              for name, find, replace in entries]))
         return path
 
-    def measure(self, target, selection, entries):
+    def measure(self, target, selection, entries, timeout=None,
+                limit=300):
         """Run the tool and return `(exit status, what it printed)`."""
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        if timeout is not None:
+            environment["MUTATION_CHECK_TIMEOUT"] = str(timeout)
+        else:
+            environment.pop("MUTATION_CHECK_TIMEOUT", None)
         done = subprocess.run(
             [sys.executable, "-B", str(self.root / "mutation_check.py"),
              str(pathlib.Path(target).relative_to(self.root)),
              selection, str(self.spec(entries).relative_to(self.root))],
-            cwd=str(self.root), capture_output=True, text=True, timeout=300,
-            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+            cwd=str(self.root), capture_output=True, text=True, timeout=limit,
+            env=environment)
         return done.returncode, done.stdout + done.stderr
 
     def sidecars(self):
@@ -552,6 +559,263 @@ class TestTheChildBehavesLikeUnittestItself(InstrumentCase):
             cwd=str(self.root), capture_output=True, text=True, timeout=120)
         self.assertIn("Ran 3 tests", done.stderr, done.stderr)
         self.assertEqual(status, 0, said)
+
+
+class TestTheRulesTheDocstringStates(InstrumentCase):
+    """The file's own documented rules, each with a test.
+
+    Found by running the instrument on itself: twelve of twenty-eight
+    self-mutations survived, and five of the survivors were rules this
+    file argues for at length -- including its **first** ("a pattern
+    that is not in the file is refused"), the round-43 fix (the
+    per-mutation import probe, whose absence produced a false `caught`)
+    and `MUTATION_CHECK_TIMEOUT`, which the previous round added
+    *because* "untestable, not merely untested" was the objection, and
+    then did not test.
+    """
+
+    def test_a_pattern_that_is_not_in_the_file_is_refused(self):
+        # The docstring's first rule. `NOT UNIQUE` and `NO-OP` each had
+        # a test; `NOT FOUND` had none, and `found != 1` → `found > 1`
+        # printed `SURVIVED` at exit 0 for a `find` string with a typo
+        # in it -- which reads as "no test covers this line" about a
+        # line nobody changed.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("a find string with a typo", "    retrun 7", "    return 8")])
+        self.assertIn("NOT FOUND", said, said)
+        self.assertNotIn("SURVIVED", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_mutation_that_breaks_the_import_reaches_no_verdict(self):
+        # **Round 43's defect, and the probe that fixed it.** A mutation
+        # that compiles and then raises at import leaves `_compiles`
+        # satisfied and no assertion executed -- and the per-mutation
+        # probe is the only thing that sees it. Disabling the probe
+        # printed `caught`.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("valid Python that raises at import", "def width():",
+              "NOT_A_NAME\n\n\ndef width():")])
+        verdict = self.said_about("valid Python that raises at import", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertIn("will not import", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_hanging_mutation_is_not_a_caught_one(self):
+        # "A hang is not an assertion. It may well *be* the mutation's
+        # effect -- an infinite loop is a defect a test should catch --
+        # but this tool cannot tell that from a slow machine." No test
+        # held it, and `return "unusable"` → `return "failed"` printed
+        # `caught` for a run that never finished.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("an endless loop", "    return 7",
+              "    import time\n    time.sleep(30)\n    return 7")],
+            timeout=3, limit=120)
+        verdict = self.said_about("an endless loop", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertIn("no verdict in 3s", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertEqual(status, 1, said)
+
+    def test_the_timeout_comes_from_the_environment(self):
+        # `MUTATION_CHECK_TIMEOUT` was added to make the hang rule
+        # reachable through the only entry point, and nothing read it
+        # back: `timeout=timeout` → `600`, `if timeout < 1` → `< -1`,
+        # and the `except ValueError` all survived.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_slow", (
+            "import time\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        time.sleep(4)\n"
+            "        self.assertEqual(width(), 7)\n"))
+        spec = [("the width changes", "    return 7", "    return 8")]
+        # Below the test's own cost, so even the baseline cannot finish.
+        status, said = self.measure(target, "pkg.test_slow", spec,
+                                    timeout=1, limit=120)
+        self.assertIn("no verdict in 1s", said, said)
+        self.assertEqual(status, 1, said)
+        # And a value it cannot use is refused rather than ignored.
+        for bad in ("nonsense", "0", "-5"):
+            with self.subTest(timeout=bad):
+                status, said = self.measure(target, "pkg.test_slow", spec,
+                                            timeout=bad, limit=120)
+                self.assertEqual(status, 2, said)
+                self.assertIn("MUTATION_CHECK_TIMEOUT", said, said)
+
+    def test_a_target_it_cannot_name_as_a_module_is_refused(self):
+        # "Refused, not noted." The first form printed ", import not
+        # probed" and carried on -- and with the probe uncalibrated the
+        # per-mutation probe is skipped, so round 43's false `caught`
+        # came straight back for any target this cannot name. A
+        # reviewer invoking the tool from anywhere but the root got the
+        # weaker instrument silently.
+        # A `.py` file whose path cannot be a dotted module name, which
+        # is what `_importable` builds from it: a hyphen is not an
+        # identifier, so `import pkg.not-a-module` is a syntax error and
+        # the probe cannot be calibrated.
+        odd = self.target("def width():\n    return 7\n",
+                          name="not-a-module.py")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_it(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            odd, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("COULD NOT BE CALIBRATED", said, said)
+        self.assertIn("nothing is measured", said, said)
+        self.assertNotIn("SURVIVED", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_target_whose_import_outlasts_the_deadline_says_so(self):
+        # `_importable` answered `None` for a timeout, and both callers
+        # printed "the target is not importable" / "the mutated module
+        # will not import" -- false for an import that was merely slow,
+        # and it sent a reviewer looking for a broken module.
+        target = self.target(
+            "import time\n"
+            "time.sleep(6)\n"
+            "\n"
+            "\n"
+            "def width():\n"
+            "    return 7\n")
+        # **The selection must not import the target**, or the baseline
+        # verdict -- which runs before the probe -- is what times out
+        # and the probe is never reached. The probe is a *bare* import,
+        # so it is the only thing the sleep delays.
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_something_else(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")],
+            timeout=2, limit=120)
+        self.assertIn("DID NOT FINISH", said, said)
+        self.assertNotIn("not importable", said, said)
+        self.assertIn("MUTATION_CHECK_TIMEOUT", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_the_closing_baseline_check_is_made(self):
+        # The docstring's first bullet: "the baseline is checked again
+        # at the end, because a mutation can leave state behind." A
+        # selection that poisons itself on its second run must void the
+        # results rather than report them.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_poisons", (
+            "import os\n"
+            "import unittest\n"
+            "\n"
+            "MARK = os.path.join(os.path.dirname(__file__), 'ran.once')\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"
+            "        # Every run after the first one fails, so the\n"
+            "        # closing baseline check is the only thing that\n"
+            "        # can notice.\n"
+            "        existed = os.path.exists(MARK)\n"
+            "        open(MARK, 'a').close()\n"
+            "        self.assertFalse(existed, 'state was left behind')\n"))
+        status, said = self.measure(
+            target, "pkg.test_poisons",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("BASELINE BROKE DURING THE RUN", said, said)
+        self.assertIn("void", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_the_targets_bytecode_cache_is_cleared(self):
+        # Thirty-five lines of docstring and a `caught=0 SURVIVED=10`
+        # measurement behind it, and `for level in ("", "1", "2")` →
+        # `()` survived. A stale `.pyc` means the child imports the
+        # text that was there a moment ago, so every mutation reads as
+        # `SURVIVED`.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        # **The caches are planted, not produced.** Letting Python
+        # write them makes this test's verdict depend on the platform:
+        # macOS's system interpreter redirects the cache for a file
+        # outside a writable tree to
+        # `~/Library/Caches/com.apple.python/...`, so a
+        # `pkg/__pycache__` glob finds nothing here and would have
+        # found something on Linux -- measured. Planting the three
+        # names `importlib.util.cache_from_source` chooses asks the
+        # tool directly whether it removes them, everywhere.
+        # From the **resolved** path, which is the one the child's
+        # `sys.path[0] = os.getcwd()` produces: macOS resolves the
+        # working directory, so a cache planted under the unresolved
+        # `/var/...` spelling is a name the interpreter would never
+        # write and asserting on it measured the test rather than the
+        # tool. The tool covers all three spellings; this plants the
+        # reachable one.
+        planted = []
+        for level in ("", "1", "2"):
+            where = pathlib.Path(importlib.util.cache_from_source(
+                str(target.resolve()), optimization=level))
+            where.parent.mkdir(parents=True, exist_ok=True)
+            where.write_bytes(b"not really bytecode")
+            planted.append(where)
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")])
+        verdict = self.said_about("the width changes", said)
+        self.assertIn("caught", verdict, said)
+        self.assertEqual(status, 0, said)
+        left = [str(where) for where in planted if where.exists()]
+        self.assertEqual(
+            left, [],
+            "a stale bytecode cache was left in place, so a child could "
+            "import the text that was there a moment ago: %r" % (left,))
 
 
 class TestTheTargetAndItsRecoveryCopySurvive(InstrumentCase):

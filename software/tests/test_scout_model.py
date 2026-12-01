@@ -60,8 +60,19 @@ A_TAP = {"flags": ["portal_answered"], "proxies": ["10.0.0.1:3128"],
 LOOPBACK_ENDPOINTS = (
     ("http://127.0.0.1:11434", True),
     ("http://127.0.0.1", True),
-    ("http://localhost:11434", True),
-    ("HTTP://LOCALHOST:11434", True),
+    # **`localhost` is refused**, and both checkers took it until a
+    # review measured what it buys: in a container with
+    # `172.17.0.3 localhost` in `/etc/hosts`,
+    # `gethostbyname("localhost")` answers `172.17.0.3`, the prompt --
+    # which says there is an implant, what it bridges and how long it
+    # has been dark -- left the host, and the second listener answered
+    # with a complete recommendation for rung 4. Both docstrings give
+    # the reason in advance ("a name that resolves to 127.0.0.1 today
+    # is a name somebody else's DNS can move tomorrow") and
+    # `_way_out_on_this_network` already refused the same string for
+    # rung 2's borrow target. The shipped endpoint is a literal.
+    ("http://localhost:11434", False),
+    ("HTTP://LOCALHOST:11434", False),
     ("http://[::1]:11434", True),
     ("https://127.0.0.1:11434", True),
     ("http://evil.com@127.0.0.1/", True),

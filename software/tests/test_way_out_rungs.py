@@ -646,6 +646,61 @@ class TestThePortalVerb(RungCase):
                 beacon = self.beacon(borrow={"portal": portal})
                 self.assertIn("[error]", beacon._exec_egress("portal"))
 
+    def test_the_refusal_never_prints_the_captured_body(self):
+        # **`borrow["portal"]["body"]` is a third party's password.**
+        # It is the host's captive-portal login form verbatim, taken off
+        # the wire -- and this refusal printed the whole record with
+        # `%r`. A verb's answer is the task result: it reaches the team
+        # server's database and panel, and on the decider's path
+        # `_egress_act` writes it onto `way_out_trail.jsonl` as
+        # `outcome`. `Scout._forget` deletes the borrow file when a
+        # window closes precisely so no captured password is left on
+        # the disk; this copied one into the append-only trail, which
+        # nothing ever removes and which the operator page tells the
+        # operator to read first.
+        #
+        # Both siblings already had it right: the credential refusal
+        # prints kinds and a count, and the decider's portal decline is
+        # a fixed sentence. This was the third.
+        secret = "user=alice&password=Sup3rS3cret!"
+        for portal in ({"url": "http://portal.lan/login", "body": 17,
+                        "extra": secret},
+                       {"url": "ftp://portal.lan/login", "body": secret},
+                       {"url": "", "body": secret},
+                       {"body": secret},
+                       secret):
+            with self.subTest(portal=portal):
+                beacon = self.beacon(borrow={"portal": portal})
+                said = beacon._exec_egress("portal")
+                self.assertIn("[error]", said)
+                self.assertNotIn("Sup3rS3cret", said,
+                                 "the captured body is in the answer, which "
+                                 "reaches the panel and the trail: %s" % said)
+                self.assertNotIn("password", said.lower(), said)
+                self.assertNotIn("alice", said, said)
+
+    def test_the_refusal_still_says_enough_to_act_on(self):
+        # The other side, so the fix is not "say nothing": an operator
+        # has to be able to tell a missing record from a malformed one,
+        # and a malformed one from a wrong URL.
+        beacon = self.beacon(borrow={"portal": None})
+        self.assertIn("nothing", beacon._exec_egress("portal"))
+
+        beacon = self.beacon(borrow={"portal": {"url": "ftp://p.lan/l",
+                                                "body": "a=1"}})
+        said = beacon._exec_egress("portal")
+        self.assertIn("body", said, said)
+        self.assertIn("url", said, said)
+        self.assertIn("ftp://p.lan/l", said, said)
+
+        # And the query goes, because a portal's redirect carries a
+        # session token in one.
+        beacon = self.beacon(borrow={"portal": {
+            "url": "ftp://p.lan/l?token=abc123", "body": "a=1"}})
+        said = beacon._exec_egress("portal")
+        self.assertIn("ftp://p.lan/l", said, said)
+        self.assertNotIn("abc123", said, said)
+
     def test_nothing_is_sent_for_a_record_it_cannot_replay(self):
         # Asserted as "no request was made" and not only as an error
         # string: a guard that let a non-http URL through would still

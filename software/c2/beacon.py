@@ -2668,6 +2668,14 @@ _WAY_OUT_DEFAULTS = {
     "dot1x_detect": 0.15,
     "portal_detect": -0.10,
 }
+# `scout/scout.py`'s `_CAPTURE_SLICE`, **copied** -- `beacon.py` is
+# served to a target as source text and may import nothing from this
+# repository, the same reason `_RESCUE_CLASSES` and `_WAY_OUT_ROWS` are
+# copies. A comparison test in `test_way_out_handoff` holds the two
+# together. It is read here to bound `model.timeout_seconds`: the
+# scout's cycle spends this many seconds capturing before it asks.
+_WAY_OUT_CAPTURE_SLICE = 15
+
 _WAY_OUT_MODEL_DEFAULTS = {
     "enabled": False,
     # Loopback, and the reader refuses anything else by name. The model
@@ -3205,16 +3213,25 @@ def _way_out_model(raw, document_max_age: int) -> dict:
 
     `document_max_age` is passed in because the model's deadline has to
     be bounded by it: the scout asks on its **publishing thread**, and
-    it publishes every `document_max_age_seconds / 2`
-    (`scout/__main__.py`'s `scout.run(...)`). A `timeout_seconds` above
-    that silently stops the thing the scout exists for -- the beacon's
-    document goes stale, the freshness window ignores it, and the
-    ladder quietly drops to the five lines of evidence the decider
-    already had, with nothing saying why. The setting had a floor of 1
-    and no ceiling at all.
+    it publishes every `document_max_age_seconds / 2` (`scout/scout.py`'s
+    `main`, not `__main__.py`, which an earlier version of this
+    docstring cited and which has eight lines and no such call). A
+    `timeout_seconds` above that silently stops the thing the scout
+    exists for -- the beacon's document goes stale, the freshness window
+    ignores it, and the ladder quietly drops to the five lines of
+    evidence the decider already had, with nothing saying why. The
+    setting had a floor of 1 and no ceiling at all.
     """
     if raw is None:
-        return dict(_WAY_OUT_MODEL_DEFAULTS)
+        # **Through the same bound as a written block.** This early
+        # return handed back the defaults unchecked, so the one
+        # construction that carries no `model` mapping at all kept a
+        # 120 s deadline on a window that leaves 15 -- the bound
+        # enforced on one path and not its sibling, which is this
+        # review's commonest species. `_way_out_model(None, ...)` is
+        # what a file with no `model:` key produces, which is most
+        # files.
+        raw = {}
     if not isinstance(raw, dict):
         raise ValueError(
             "c2.way_out.model is %r, which is not a mapping of %s"
@@ -3247,21 +3264,53 @@ def _way_out_model(raw, document_max_age: int) -> dict:
         raise ValueError("c2.way_out.model.name is %r, which is not a model "
                          "name" % (name,))
     model["name"] = name
+    asked_for = raw.get("timeout_seconds")
     model["timeout_seconds"] = _way_out_whole(
-        "model.timeout_seconds", raw.get("timeout_seconds",
-                                         model["timeout_seconds"]), 1)
-    # **And bounded above by the publishing interval it runs on.** Half
-    # the freshness window, which is what `scout.run` is given.
-    publishes_every = max(1, int(document_max_age // 2))
-    if model["timeout_seconds"] > publishes_every:
+        "model.timeout_seconds",
+        model["timeout_seconds"] if asked_for is None else asked_for, 1)
+    # **And bounded above by the time the publishing cycle has for it.**
+    # The scout's cycle is `capture_slice()` then `publish_once()` --
+    # which is where the model is asked -- then
+    # `sleep(max(1, interval - _CAPTURE_SLICE))`, with `interval` half
+    # the freshness window (`scout/scout.py`'s `main`). So the period is
+    # `interval + ask`, and the document stays inside its own window
+    # only while `ask` leaves the slice's worth of room: at the window's
+    # exact half the period equals `document_max_age_seconds` and the
+    # first jitter makes every document stale. One capture slice of
+    # margin is the smallest honest bound.
+    ceiling = max(1, int(document_max_age // 2) - _WAY_OUT_CAPTURE_SLICE)
+    if asked_for is None:
+        # **The default is clamped, not refused.** A `ValueError` here
+        # becomes `_way_out_disabled()` in `read_way_out_policy`, so
+        # bounding the *default* turned the whole way out off -- all
+        # four rungs, the handoff and the trail -- for any
+        # `document_max_age_seconds` between 30 and 239 as soon as the
+        # file carried any `model` mapping at all, including the
+        # shipped spelling `model: {enabled: false}`. Measured. The
+        # operator never wrote the number they were blamed for, and the
+        # feature that exists for an implant with no channel was the
+        # thing switched off. A default that does not fit is a default
+        # to lower.
+        if model["timeout_seconds"] > ceiling:
+            logger.info(
+                "c2.way_out.model.timeout_seconds was not set and its "
+                "default of %ds does not fit the scout's publishing cycle "
+                "(document_max_age_seconds = %d leaves %ds), so it is %ds "
+                "here", model["timeout_seconds"], document_max_age,
+                ceiling, ceiling)
+            model["timeout_seconds"] = ceiling
+    elif model["timeout_seconds"] > ceiling:
         raise ValueError(
-            "c2.way_out.model.timeout_seconds is %d and the scout publishes "
-            "every %d seconds (half of document_max_age_seconds = %d). The "
-            "model is asked on the publishing thread, so a longer deadline "
-            "stops the scout publishing at all and the beacon's document "
-            "goes stale with nothing saying why: lower it, or raise "
+            "c2.way_out.model.timeout_seconds is %d and the scout's "
+            "publishing cycle leaves %d seconds for the question "
+            "(document_max_age_seconds = %d, so it publishes every %d and "
+            "the capture slice takes %d of that). The model is asked on "
+            "the publishing thread, so a longer deadline stops the scout "
+            "publishing at all and the beacon's document goes stale with "
+            "nothing saying why: lower it, or raise "
             "document_max_age_seconds"
-            % (model["timeout_seconds"], publishes_every, document_max_age))
+            % (model["timeout_seconds"], ceiling, document_max_age,
+               int(document_max_age // 2), _WAY_OUT_CAPTURE_SLICE))
     if model["enabled"] and not model["name"]:
         raise ValueError(
             "c2.way_out.model is enabled and names no model, so the scout "
@@ -3286,7 +3335,22 @@ def _way_out_is_loopback(endpoint: str) -> bool:
                 host = host[1:].split("]", 1)[0]
             else:
                 host = host.split(":", 1)[0]
-            return host in ("127.0.0.1", "localhost", "::1")
+            # **Literals only.** This set held `"localhost"`, and the
+            # docstring above gives the reason it must not: "a name
+            # that resolves to 127.0.0.1 today is a name somebody
+            # else's DNS can move tomorrow". Measured in a container
+            # with `172.17.0.3 localhost` in `/etc/hosts` --
+            # `gethostbyname("localhost")` answered `172.17.0.3`, the
+            # prompt left the host, and a third party answered with a
+            # recommendation for rung 4.
+            #
+            # And `_way_out_on_this_network`, three hundred lines up,
+            # already **refuses** `localhost` for rung 2's borrow
+            # target with that same reasoning. The two guards disagreed
+            # about the same string, in the direction that matters. The
+            # shipped endpoint is `http://127.0.0.1:11434`, so this
+            # costs nothing.
+            return host in ("127.0.0.1", "::1")
     return False
 
 
@@ -11166,10 +11230,43 @@ class Beacon:
             return refusal
         portal = self._replayable_portal(borrow)
         if portal is None:
+            # **The shape, never the body.** `borrow["portal"]["body"]`
+            # is the host's captive-portal login form **verbatim** --
+            # the username and password a user typed, taken off the
+            # wire -- and this printed the whole record with `%r`. A
+            # verb's answer is the task result: it reaches the team
+            # server's database and panel, and on the decider's path
+            # `_egress_act` writes it onto `way_out_trail.jsonl` as
+            # `outcome`. `Scout._forget` deletes the borrow file when a
+            # window closes precisely so no captured password is left
+            # on the disk; this copied one into the append-only trail,
+            # which nothing ever removes and which the operator page
+            # tells the operator to read first.
+            #
+            # Both siblings already had it right: the credential
+            # refusal above prints kinds and a count, and
+            # `_egress_nothing_to_work_on`'s portal decline is a fixed
+            # sentence with no document in it. This is the third.
+            shape = "nothing"
+            if isinstance(borrow.get("portal"), dict):
+                shape = "a record with %s" % (
+                    ", ".join(sorted(str(key) for key
+                                     in borrow["portal"])) or "no fields")
+                where = borrow["portal"].get("url")
+                if isinstance(where, str) and where:
+                    # Scheme, host and path. **Not the query**, which a
+                    # portal's own redirect can carry a session token
+                    # in, and not the userinfo, for the reason
+                    # `_way_out_on_this_network` refuses a URL that has
+                    # any.
+                    trimmed = where.split("?", 1)[0].split("#", 1)[0]
+                    shape += " for %s" % trimmed[:200]
+            elif borrow.get("portal") is not None:
+                shape = "a %s" % type(borrow["portal"]).__name__
             return ("[error] Not answering a captive portal: the scout has "
                     "not seen the host get past one, or its record of it is "
-                    "%r, which this verb cannot replay. Nothing was "
-                    "changed." % (borrow.get("portal"),))
+                    "%s, which this verb cannot replay. Nothing was "
+                    "changed." % (shape,))
         url = portal.get("url")
         body = portal.get("body")
         content_type = portal.get("content_type") or \

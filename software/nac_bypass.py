@@ -753,6 +753,41 @@ class NACBypass:
         _run_quiet(f"iptables -D OUTPUT -o {self.upstream} -j DROP")
         _run_quiet(f"iptables -D OUTPUT -o {self.downstream} -j DROP")
 
+    def _routes_a_default_through(self, gateway: str) -> bool:
+        """Whether the main table still has a default via `gateway`.
+
+        **The question an exit status cannot answer.** `ip route del`
+        returns non-zero both for "I refused" and for "there was
+        nothing there", and `ip route replace` makes the second case
+        the *normal* one for any gateway but the newest -- measured on
+        a real bridge, where the del of a superseded default answers
+        "RTNETLINK answers: No such process". A teardown that recorded
+        residue from that status claimed a route nobody had, which is
+        the ledger lying in the direction that never converges.
+
+        Read through `_route_entries`, like `_displaced_routes`, so a
+        multipath default is one spec rather than a head line and some
+        orphaned legs. `_route_through` compares the device as a device
+        and not as text, because `dev br0` and `dev br01` are two
+        devices.
+        """
+        done = _run(f"ip route show default dev {self.bridge}")
+        if done is None or done.returncode != 0:
+            # **Unknown is not absent.** A reading that failed must not
+            # be reported as "the route is gone": the whole point of
+            # this ledger is that it never claims more than it knows.
+            logger.warning(
+                "nac_bypass: the main table could not be read back, so "
+                "whether the default via %s is still there cannot be said; "
+                "it is recorded as left", gateway)
+            return True
+        wanted = "via %s" % gateway
+        for spec in _route_entries(done.stdout or ""):
+            if wanted in spec.split(" dev ")[0] + " " and \
+                    _route_through(spec, (self.bridge,)):
+                return True
+        return False
+
     def _adopt_displaced(self, where):
         """Merge the routes through the bridge into the ledger.
 
@@ -1439,25 +1474,46 @@ class NACBypass:
         # `_teardown_left`. One field got the fix and its sibling list
         # did not, which is this review's commonest species.
         #
+        # **The kernel is read back, which is this file's own rule.**
+        # The first version of this loop recorded residue from the
+        # `del`'s exit status, and `configure_network` installs its
+        # route with `ip route replace` -- which *removes* the older
+        # default. Measured on a real bridge: after two climbs with
+        # different gateways the first route is already gone, the `del`
+        # answers "RTNETLINK answers: No such process" with exit 2, and
+        # the loop then logged "this implant is NOT transparent" about a
+        # route that was not there, left `_phase` at `"failed"` and
+        # `_installed` true, and kept the gateway so **every later stop
+        # repeated it**. That is "the teardown could never converge" --
+        # the harm `_adopt_displaced` exists to prevent -- manufactured
+        # by the guard added to prevent it. An exit status is a
+        # statement about a command; what is in the table is a question
+        # for the table.
+        #
         # **Unreachable in production today, and kept anyway.** Checked:
         # `main.py` builds `NACBypass` at two places and each calls
-        # `start()` once, `_run_sequence` calls `configure_network` once,
-        # so the list holds at most one gateway in the field and this
-        # loop has nothing to do. It is here because the filter that
-        # reads the list is general, and a filter wider than the
+        # `start()` once, `_run_sequence` calls `configure_network`
+        # once, so the list holds at most one gateway in the field and
+        # this loop has nothing to do. It is here because the filter
+        # that reads the list is general, and a filter wider than the
         # teardown that undoes it is exactly how a route becomes
         # invisible residue. Saying which half is live is better than
         # letting the two drift.
+        #
+        # Before the bridge bounce below, deliberately: after it every
+        # route on the bridge is gone and every gateway would read as
+        # residue.
         for gateway in list(self._routes_taken):
             if gateway == self._route_taken:
                 continue        # named above, and its refusal recorded
-            if _run_quiet(f"ip route del default via {gateway} "
-                          f"dev {self.bridge}"):
-                self._routes_taken.remove(gateway)
-            else:
+            _run_quiet(f"ip route del default via {gateway} "
+                       f"dev {self.bridge}")
+            if self._routes_a_default_through(gateway):
                 self._teardown_left.append(
                     "the default route this rung added through %s via %s is "
                     "still in the main table" % (self.bridge, gateway))
+            else:
+                self._routes_taken.remove(gateway)
         if self._address_taken:
             if _run_quiet(
                     f"ip addr del {self._address_taken} dev {self.bridge}"):

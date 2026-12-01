@@ -1999,11 +1999,11 @@ class TestTheWayOutBlock(WayOutCase):
                 # window ignores it, and the ladder drops silently to
                 # the five lines of evidence the decider already had.
                 # The setting had a floor of 1 and no ceiling.
-                ({"model": {"timeout_seconds": 451}},
-                 "publishes every"),
+                ({"model": {"timeout_seconds": 436}},
+                 "leaves 435 seconds"),
                 ({"document_max_age_seconds": 60,
-                  "model": {"timeout_seconds": 31}},
-                 "publishes every")):
+                  "model": {"timeout_seconds": 16}},
+                 "leaves 15 seconds")):
             with self.subTest(block=block):
                 self.logged.records = []
                 block = dict(block)
@@ -2011,21 +2011,92 @@ class TestTheWayOutBlock(WayOutCase):
                               "state_dir": "/opt/raccoon/state"})
                 self.assertIn(needle, self.refused(block))
 
-    def test_a_deadline_inside_the_publishing_interval_is_kept(self):
-        # The other side, so the ceiling cannot be "refuse everything":
-        # exactly half the window is allowed, and the shipped default
-        # is well inside it.
+    def test_a_deadline_inside_the_publishing_cycle_is_kept(self):
+        # The other side, so the ceiling cannot be "refuse everything".
+        # The bound is half the window **less one capture slice**: at
+        # exactly half, the cycle is `interval + ask` = the whole
+        # window, so every document is stale the moment the beacon
+        # reads it -- the ceiling sat on the value where the thing it
+        # protects stops working.
         policy = self.read({"enabled": True,
                             "state_dir": "/opt/raccoon/state",
-                            "model": {"timeout_seconds": 450}})
-        self.assertEqual(policy["model"]["timeout_seconds"], 450)
+                            "model": {"timeout_seconds": 435}})
+        self.assertEqual(policy["model"]["timeout_seconds"], 435)
         shipped = self.read({"enabled": True,
                              "state_dir": "/opt/raccoon/state"})
         self.assertLessEqual(
             shipped["model"]["timeout_seconds"],
-            shipped["document_max_age_seconds"] // 2,
+            shipped["document_max_age_seconds"] // 2
+            - beacon_mod._WAY_OUT_CAPTURE_SLICE,
             "the shipped default is outside the bound this validator "
             "enforces, so a default build would be refused")
+
+    def test_a_default_that_does_not_fit_is_lowered_and_not_refused(self):
+        # **The way out stayed on.** The ceiling was applied to the
+        # *default* too, and `read_way_out_policy` turns a `ValueError`
+        # into `_way_out_disabled()` -- so any
+        # `document_max_age_seconds` between 30 and 239 plus any `model`
+        # mapping at all, including the shipped spelling
+        # `model: {enabled: false}`, switched off all four rungs, the
+        # handoff and the trail. Measured. The operator never wrote the
+        # number they were blamed for, and the one feature that exists
+        # for an implant with no channel was the thing turned off.
+        for extra in ({"document_max_age_seconds": 60},
+                      {"document_max_age_seconds": 60, "model": {}},
+                      {"document_max_age_seconds": 60,
+                       "model": {"enabled": False}},
+                      {"document_max_age_seconds": 60,
+                       "model": {"name": "qwen2.5:0.5b"}},
+                      {"document_max_age_seconds": 239}):
+            with self.subTest(block=extra):
+                block = {"enabled": True, "state_dir": "/opt/raccoon/state"}
+                block.update(extra)
+                policy = self.read(block)
+                self.assertTrue(
+                    policy["enabled"],
+                    "the way out was switched off over a default nobody "
+                    "wrote: %r" % (extra,))
+                ceiling = max(
+                    1, policy["document_max_age_seconds"] // 2
+                    - beacon_mod._WAY_OUT_CAPTURE_SLICE)
+                self.assertLessEqual(
+                    policy["model"]["timeout_seconds"], ceiling,
+                    "the default was kept above the bound")
+
+    def test_an_explicit_deadline_that_does_not_fit_is_still_refused(self):
+        # The distinction: a number the operator wrote is a mistake they
+        # can see and fix, so it is refused by name. A default they did
+        # not write is lowered.
+        self.assertIn(
+            "leaves", self.refused({"enabled": True,
+                                    "state_dir": "/opt/raccoon/state",
+                                    "document_max_age_seconds": 60,
+                                    "model": {"timeout_seconds": 400}}))
+
+    def test_a_block_with_no_model_key_goes_through_the_same_bound(self):
+        # `_way_out_model(None, ...)` is what a file with no `model:`
+        # key produces, which is most files -- and it early-returned the
+        # defaults **unchecked**, so that one construction kept a 120 s
+        # deadline on a window that leaves 15. The bound enforced on one
+        # path and not its sibling.
+        policy = self.read({"enabled": True,
+                            "state_dir": "/opt/raccoon/state",
+                            "document_max_age_seconds": 60})
+        self.assertEqual(policy["model"]["timeout_seconds"], 15)
+
+    def test_the_capture_slice_is_the_scouts_own(self):
+        # A declared copy, like `_RESCUE_CLASSES` and the gate rows:
+        # `beacon.py` is served to a target as source text and may
+        # import nothing from this repository, so the number is written
+        # twice and held together here.
+        from software.scout import scout as scout_mod
+
+        self.assertEqual(beacon_mod._WAY_OUT_CAPTURE_SLICE,
+                         scout_mod._CAPTURE_SLICE,
+                         "the beacon's copy of the scout's capture slice "
+                         "has drifted")
+        self.assertEqual(beacon_mod._WAY_OUT_CAPTURE_SLICE, 15,
+                         "the copy moved on both sides at once")
 
     def test_the_model_ships_off(self):
         policy = self.read({"enabled": True,
