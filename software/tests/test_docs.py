@@ -3704,7 +3704,16 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
             "docs", "superpowers", "specs",
             "2026-11-27-implant-way-out-design.md").split()).lower()
         for on_the_page, in_the_design in (
-                ("about **24 µs** of cpu per packet", "24.2 µs cpu per packet"),
+                # The page said "about **24 µs**" while the design said
+                # 24.2, and both were the *parser* alone -- which the
+                # design read as the scout's cost per packet. `sniff`
+                # pays the dissection before calling `observe`, so the
+                # capture path is ~122 µs and the published share of a
+                # core was understated more than fourfold. This pin is
+                # what made the page change with the design.
+                ("about **122 µs** of cpu per packet",
+                 "~122 µs cpu per packet"),
+                ("~94 µs of it", "~94 µs"),
                 ("the handoff about **1 ms**", "1000 µs per write-and-read"),
                 ("between 0.7 and 1.3 ms", "between 697 and 1286 µs"),
                 ("about **4 µs** per decision", "4.2 µs per decision"),

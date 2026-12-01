@@ -13,6 +13,7 @@ thread would cost the implant the evidence it exists to collect. So the
 malformed cases below are not politeness: they are the contract.
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -480,23 +481,78 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
         self.assertEqual([c["where"] for c in self.evidence.credentials],
                          ["10.0.0.1:3128"])
 
-    def test_a_portal_redirect_is_bound_to_the_flow_that_answered_it(self):
-        # The commit that narrowed this claimed "the whole
-        # redirect/POST/2xx sequence on one flow" and `_portal_host` was
-        # global, so a redirect seen on any flow blessed a POST on any
-        # other.
+    def test_a_portal_redirect_is_bound_to_the_host_it_named(self):
+        # **The narrowing is the host, not the connection.** This test
+        # used to assert that a POST on a *different flow* could not
+        # count -- and its own comment names a different concern, "a
+        # redirect seen on any flow blessed a POST on any other", while
+        # the POST it played went to the host the redirect had named.
+        # So it pinned the field sequence as "must not count": a real
+        # captive portal answers a public request with
+        # `302 Location: http://portal.lan/login`, and the client opens
+        # a **new connection** to fetch and submit the form. Measured:
+        # nothing set, and `portal_answered` -- which moves rung 2's
+        # crossing from 1 hour to 0 -- could essentially never set.
+        #
+        # What must still be refused is a POST to a host nobody was
+        # redirected to.
         self.evidence.observe(self.http_response(
             302, ["Location: http://10.0.0.1/login"], sport=80))
-        other = (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
-                 / IP(src=self.HOST, dst="10.0.0.1")
-                 / TCP(sport=33333, dport=80))
-        self.evidence.observe(other / Raw(
-            b"POST /x HTTP/1.1\r\nHost: 10.0.0.1\r\n\r\na=1"))
+        elsewhere = (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
+                     / IP(src=self.HOST, dst="10.0.0.9")
+                     / TCP(sport=33333, dport=80))
+        self.evidence.observe(elsewhere / Raw(
+            b"POST /x HTTP/1.1\r\nHost: 10.0.0.9\r\n\r\na=1"))
         self.evidence.observe(
-            (Ether() / IP(src="10.0.0.1", dst=self.HOST)
+            (Ether() / IP(src="10.0.0.9", dst=self.HOST)
              / TCP(sport=80, dport=33333))
             / Raw(b"HTTP/1.1 200 OK\r\n\r\n"))
+        self.assertFalse(self.evidence.portal_answered,
+                         "a POST to a host nobody was redirected to counted")
+        self.assertIsNone(self.evidence.portal)
+
+    def test_a_portal_answered_on_a_second_connection_is_recorded(self):
+        # The sequence the field produces, which nothing played: a
+        # cross-origin redirect, then the form fetched and submitted on
+        # a **new** connection from a fresh ephemeral port.
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://10.0.0.1/login"], sport=80))
+        fresh = (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
+                 / IP(src=self.HOST, dst="10.0.0.1")
+                 / TCP(sport=51515, dport=80))
+        self.evidence.observe(fresh / Raw(
+            b"POST /login HTTP/1.1\r\nHost: 10.0.0.1\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\n"
+            b"\r\nuser=bob&pass=hunter2"))
+        self.evidence.observe(
+            (Ether() / IP(src="10.0.0.1", dst=self.HOST)
+             / TCP(sport=80, dport=51515))
+            / Raw(b"HTTP/1.1 200 OK\r\n\r\n"))
+        self.assertTrue(self.evidence.portal_answered,
+                        "the ordinary captive-portal sequence set nothing")
+        portal = self.evidence.portal
+        self.assertIsNotNone(portal)
+        self.assertEqual(portal["url"], "http://10.0.0.1/login")
+        self.assertEqual(portal["body"], "user=bob&pass=hunter2")
+
+    def test_a_portal_on_a_public_address_is_still_refused(self):
+        # The guard that must survive the widening: a redirect to a
+        # public address is one frame anybody on the segment can send,
+        # and the rung would replay it -- a request to somebody else's
+        # canary URL from the one host that cannot afford to make one.
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://8.8.8.8/login"], sport=80))
+        fresh = (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
+                 / IP(src=self.HOST, dst="8.8.8.8")
+                 / TCP(sport=51516, dport=80))
+        self.evidence.observe(fresh / Raw(
+            b"POST /login HTTP/1.1\r\nHost: 8.8.8.8\r\n\r\na=1"))
+        self.evidence.observe(
+            (Ether() / IP(src="8.8.8.8", dst=self.HOST)
+             / TCP(sport=80, dport=51516))
+            / Raw(b"HTTP/1.1 200 OK\r\n\r\n"))
         self.assertFalse(self.evidence.portal_answered)
+        self.assertIsNone(self.evidence.portal)
 
     def test_what_the_407s_leave_behind_is_bounded(self):
         # The one container the bounding pass missed, and the fix commit
@@ -653,6 +709,78 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
         self.evidence.observe(self.http_response(200))
         self.assertIsNone(self.evidence.portal,
                           "a body this size is not a portal form")
+
+    def test_a_portal_url_is_capped(self):
+        # **The body had a cap and the URL did not.** The URL is the
+        # `Host:` header plus the request target, both attacker-chosen
+        # and both up to a frame's worth of bytes -- measured, a 60 KB
+        # target gave a `url` of 60,016 characters in the document the
+        # beacon reads and the model prompt carries verbatim. The
+        # body's own cap is the sibling that had a test.
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://portal.lan/login"]))
+        self.evidence.observe(self.http_request(
+            "POST", "portal.lan", "/" + "A" * 60000, body=b"a=1"))
+        self.evidence.observe(self.http_response(200))
+        self.assertIsNone(self.evidence.portal,
+                          "a URL this size is not a portal form")
+
+    def test_the_portals_content_type_is_bounded(self):
+        # The third attacker-chosen string in that record, and the one
+        # the rung sends as a header. A 60 KB `Content-Type` was kept in
+        # full while its two siblings were capped.
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://portal.lan/login"]))
+        self.evidence.observe(self.http_request(
+            "POST", "portal.lan", "/login", body=b"a=1",
+            headers=["Content-Type: %s" % ("E" * 60000)]))
+        self.evidence.observe(self.http_response(200))
+        portal = self.evidence.portal
+        self.assertIsNotNone(portal, "this case needs a recorded portal")
+        self.assertLessEqual(len(portal["content_type"]),
+                             evidence_mod.MAX_FIELD,
+                             "the content type is %d characters"
+                             % len(portal["content_type"]))
+
+    def test_what_a_published_list_holds_is_bounded_in_bytes_too(self):
+        # `MAX_ENTRIES` bounds the **count**. Measured before
+        # `MAX_FIELD`: 256 `GET /<50 KB>.pac` frames made
+        # `as_document_fields()` serialise to **12.8 MB** -- a document
+        # that is `fsync`ed every publish, re-read by the beacon every
+        # stuck cycle, and `json.dumps`ed into the model prompt, which
+        # is then POSTed. The comment above the ceilings exists because
+        # 40,000 frames once measured 400 MB resident; a count ceiling
+        # alone left the same order reachable on purpose.
+        for index in range(evidence_mod.MAX_ENTRIES + 20):
+            self.evidence.observe(self.http_request(
+                "GET", "h%d.lan" % index,
+                "/%s%d.pac" % ("B" * 50000, index)))
+            self.evidence.observe(self.client_hello(
+                "%s%d.example.com" % ("C" * 60000, index)))
+            self.evidence.observe(self.server_hello())
+        document = json.dumps(self.evidence.as_document_fields())
+        self.assertLess(
+            len(document), 64 * 1024,
+            "the published document is %.1f KB, which the beacon reads "
+            "every cycle and the model prompt carries"
+            % (len(document) / 1024.0))
+
+    def test_a_field_too_long_to_be_true_is_refused_not_truncated(self):
+        # Half of a hostname is not a shorter hostname, it is a
+        # different one -- and every one of these is replayed or
+        # dialled by a rung. A truncated `10.7.0.5:3128` could name a
+        # host nobody meant.
+        long_name = "%s.example.com" % ("D" * evidence_mod.MAX_FIELD)
+        self.evidence.observe(self.client_hello(long_name))
+        self.evidence.observe(self.server_hello())
+        self.assertEqual(self.evidence.tls_destinations, [],
+                         "an over-long SNI was kept")
+        # And a true-length one still arrives, so the bound is not
+        # "refuse everything".
+        self.evidence.observe(self.client_hello("real.example.com"))
+        self.evidence.observe(self.server_hello())
+        self.assertEqual(self.evidence.tls_destinations,
+                         ["real.example.com"])
 
     def test_the_lists_are_bounded(self):
         # Every container here grows for as long as the implant is dark,

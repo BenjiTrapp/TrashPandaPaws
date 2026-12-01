@@ -92,7 +92,6 @@ import subprocess
 import sys
 import tempfile
 
-# What `unittest` prints when it ran: `Ran 0 tests` is a selection that
 # **Nothing here is scraped from the child's output any more.** Six
 # audits of this file found the same defect in five different places,
 # and every one of them was a reading of text or of an exit status that

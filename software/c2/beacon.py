@@ -3389,8 +3389,32 @@ def _way_out_is_loopback(endpoint: str) -> bool:
     text = (endpoint or "").strip().lower()
     for scheme in ("http://", "https://"):
         if text.startswith(scheme):
-            host = text[len(scheme):].split("/", 1)[0]
-            host = host.rsplit("@", 1)[-1]
+            # **The authority ends where `urlsplit` ends it**, which
+            # is at `/`, `?` **or** `#`. This read stopped at `/`
+            # alone, so `http://evil.lan:11434?@127.0.0.1` had an
+            # "authority" of `evil.lan:11434?@127.0.0.1`, whose last
+            # `@`-segment is `127.0.0.1` -- and the guard said loopback
+            # while urllib sent the request to `evil.lan`. Measured end
+            # to end with an off-host listener: the prompt left the
+            # device in cleartext and the answer that came back put a
+            # `p_success` of 0.99 on **rung 4**, the one irreversible
+            # move. `#` is the same hole.
+            #
+            # And **userinfo is refused rather than stripped**, which is
+            # what `_way_out_on_this_network` has always done for rung
+            # 2's target and says why: an authority with a `@` in it is
+            # a URL somebody is being clever with, no Ollama endpoint
+            # carries one, and its presence is the answer. That removes
+            # the `rsplit("@")` whose only purpose was to accept
+            # `http://evil.com@127.0.0.1/` -- which nobody needs and
+            # which is the shape this whole family of tricks is built
+            # from. `evidence._netloc` already reads an authority this
+            # way, with the same comment.
+            host = text[len(scheme):]
+            for stop in ("/", "?", "#"):
+                host = host.split(stop, 1)[0]
+            if "@" in host:
+                return False
             if host.startswith("["):
                 host = host[1:].split("]", 1)[0]
             else:
@@ -12367,6 +12391,13 @@ class Beacon:
         # not be asked something, which is when both facts matter most.
         held, _already = self._radio_table_route("")
         left_mine = bool(installed_route) and held == installed_route
+        # Cleared before the three refusal returns below, so a reader
+        # cannot see a previous report's answer. Also a conservative
+        # line this suite cannot reach: the sweep calls this once per
+        # process, and the teardown's caller does not read the flag --
+        # it is here so that a second reader added later cannot inherit
+        # a stale True.
+        self._radio_only_the_table = False
         if held is None:
             about_the_table = (" Table %s could not be read afterwards, so "
                                "this answer cannot say what is left in it."
@@ -12484,6 +12515,34 @@ class Beacon:
         # what whoever recovers the device reads first.
         clean = (not (up and downed) and not refused and not left_mine
                  and held is not None)
+        # **And whether the table was the *only* thing holding it
+        # back.** The startup sweep replays the displaced route after
+        # this report, which takes back exactly the route `left_mine`
+        # is about -- and with nothing else unclean, the box then is
+        # clean while this report's `rolled: false` says otherwise.
+        # Measured: one append-only trail line carried
+        # `rolled: false` and "it is **not** clean" beside
+        # `route_left: ''`, about a box whose table, rules and
+        # addresses were all the operator's.
+        #
+        # Recorded on the instance rather than returned, because three
+        # of this method's four returns are refusals where the question
+        # does not arise, and a fourth tuple element on all of them
+        # would be four callers changed to carry a value three of them
+        # must ignore. `_radio_sweep_finish` is the one reader.
+        # `not refused` and `held is not None` are **conservative terms
+        # this suite cannot reach**, recorded rather than left looking
+        # tested: `refused` is only set when this report had a
+        # displacement of its own to replay, which on the fresh-process
+        # path comes from the ledger -- and then `_radio_replay_ledger`
+        # has nothing left to replay, so `replayed` is empty and the
+        # promotion below never runs. `held is None` is already excluded
+        # by `left_mine`, which compares `held` to a route. Both stay
+        # because the flag's whole job is to be narrower than `rolled`,
+        # and a term that cannot fire costs nothing.
+        self._radio_only_the_table = bool(
+            left_mine and not (up and downed) and not refused
+            and held is not None)
         return ("[error] Not using this implant's own radio: %s. %s the rung "
                 "could have taken has been rolled back, the kernel reports "
                 "nothing of this rung's left on %s, and it is %s%s.%s%s"
@@ -16467,6 +16526,45 @@ class Beacon:
         # did not finish and said nothing about what it would not do.
         # `_radio_also` is the writer the teardown's four returns use;
         # this is the fifth caller of the same sentence.
+        if (replayed and route == "" and not rolled
+                and getattr(self, "_radio_only_the_table", False)):
+            # **And the verdict follows, because the replay took back
+            # the one thing holding it.** `_radio_only_the_table` is
+            # set by the rollback when this rung's own route in table
+            # %s was the *sole* reason it could not say clean -- no
+            # address left, no rule left, no refused command, a table
+            # it could read. The replay overwrote exactly that route
+            # with the operator's, and `route == ""` is this sweep's
+            # own audit agreeing. Promoting on anything less would
+            # answer "clean" over an address or a rule the kernel
+            # refused, which is the one direction this field must never
+            # be wrong in -- measured, a promotion without this guard
+            # wrote `rolled: true` about a box still carrying this
+            # rung's source rule.
+            rolled = True
+        if replayed and holding.get("installed") and route == "":
+            # **The inherited clause goes when the replay made it
+            # false.** `answer` was formatted by the rollback, *before*
+            # the replay ran -- and on a fresh process that rollback
+            # cannot delete the rung's own route, so it says "But table
+            # N still holds `<route>`, the route this rung installed,
+            # so it is **not** clean" about a route this replay has
+            # since overwritten with the operator's. Measured on a real
+            # kernel and with the branch's own fixture: one append-only
+            # line carried that sentence beside `route_left: ''`, which
+            # says the opposite, and `docs/WAY_OUT.md` calls the trail
+            # the thing you read to decide whether the box is clean.
+            #
+            # Only the clause about the table is replaced. Whatever
+            # else the rollback said it left -- an address, a rule, a
+            # reading it could not take -- is still true and still
+            # there, and `rolled` is still its answer.
+            marker = " But table %s still holds" % self._RADIO_TABLE
+            if marker in answer:
+                answer = answer.split(marker, 1)[0] + (
+                    " The route this rung had displaced in table %s has "
+                    "been put back."
+                    % self._RADIO_TABLE)
         self._way_out_sweep_said(marked, rolled, why,
                                  outcome=answer + self._radio_also(refused),
                                  route_left=route)
@@ -16572,6 +16670,24 @@ class Beacon:
                 "this process displaced in table %s (%r)",
                 self._RADIO_TABLE, spec)
             self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            # **`rolled` is left alone, deliberately.** This replay
+            # does take back the route the rollback could not -- a
+            # fresh process has `self._radio_route == ""`, so
+            # `_radio_rollback_report` never deletes the rung's own
+            # route and writes `rolled: false` over it -- but `rolled`
+            # false has other causes in the same report: an address the
+            # kernel would not remove, a source rule it refused, a
+            # reading it could not take. Promoting here would answer
+            # "clean" over any of those, which is the one direction
+            # this trail must never be wrong in. Measured: with an
+            # `ip rule del` refused, promotion wrote `rolled: true`
+            # about a box still carrying this rung's rule.
+            #
+            # What *was* wrong is the **sentence**, which
+            # `_radio_sweep_finish` now re-derives: it quoted a route
+            # this arm had already overwritten, so one line said "it is
+            # **not** clean" beside `route_left: ''`. The field stays
+            # conservative and the prose stops contradicting it.
             return spec, rolled, ""
         return ("", False,
                 "the route this rung displaced in table %s could not be put "

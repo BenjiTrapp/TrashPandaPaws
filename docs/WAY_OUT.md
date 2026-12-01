@@ -758,8 +758,10 @@ operator to switch it on is the first measurement, and it should be a
 deployment that can be power-cycled.
 
 What *was* measured, in an arm64 container with `--cpus 4 --memory 4g`, is in
-the design's *Measurements* section. In short: the scout's parse costs about
-**24 µs** of CPU per packet at a real tap's cardinality, the handoff about
+the design's *Measurements* section. In short: the scout's capture path costs
+about **122 µs** of CPU per packet at a real tap's cardinality — ~94 µs of it
+building a scapy object out of libpcap's bytes, before the parser runs at all,
+and ~28 µs in the parser — the handoff about
 **1 ms** per write-and-read round — an `fsync`, so that number is the bench's
 storage as much as the code, and it moved between 0.7 and 1.3 ms across runs
 — the arithmetic about **4 µs** per decision, and a real `qwen2.5:0.5b`

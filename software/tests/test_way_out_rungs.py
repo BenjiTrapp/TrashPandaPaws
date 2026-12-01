@@ -2502,6 +2502,107 @@ class TestTheRadioVerb(RadioCase):
         self.assertTrue([entry for entry in self.trail(restarted)
                          if entry.get("event") == "sweep"])
 
+    def test_a_sweep_whose_replay_takes_back_its_own_route_says_it_rolled(
+            self):
+        # **The cell no test had: an operator's address on the radio
+        # *and* a recorded displacement, with a successful replay.**
+        #
+        # A fresh process has `_radio_route == ""`, so
+        # `_radio_rollback_report` never deletes the rung's own route,
+        # sees it still held, and writes `rolled: false` with a
+        # sentence quoting it. `_radio_replay_ledger` then overwrites
+        # exactly that route with the operator's -- and returned
+        # `rolled` unchanged. So one append-only line said
+        # `rolled: false` and "it is **not** clean" about a box whose
+        # table, rules and addresses were all the operator's, beside
+        # `route_left: ''` saying the opposite.
+        #
+        # `docs/WAY_OUT.md` says the trail is what you read to decide
+        # whether the box is clean, and treats a spurious
+        # `rolled: false` as the harm the give-up counter exists to
+        # prevent. This is the ordinary path: a SIGKILL or a power cut
+        # on a box whose radio also carries an operator address, which
+        # is what keeps the kernel from dropping the route with the
+        # rung's last address.
+        #
+        # Every other sweep test asserts `assertFalse(rolled)`, and the
+        # one asserting True has no operator address -- so the fixture's
+        # kernel deletes the route with the last address and `rolled`
+        # arrives true for a different reason.
+        self.kernel_table_routes.append("default via 192.168.9.254 "
+                                        "dev wlan0")
+        self.kernel_table_used = True
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # An operator's own address on the radio, so the kernel keeps
+        # the route when this rung's address goes.
+        self.kernel_addresses["192.168.9.7"] = 24
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        swept = [line for line in self.trail(restarted)
+                 if line.get("event") == "sweep"]
+        self.assertTrue(swept, "the sweep wrote no trail line")
+        line = swept[-1]
+        self.assertEqual(
+            self.kernel_table_routes, ["default via 192.168.9.254 dev wlan0"],
+            "the operator's route is not back: %r"
+            % (self.kernel_table_routes,))
+        self.assertEqual(self.kernel_rules, [])
+        self.assertEqual(line.get("route_left"), "",
+                         "the audit found a route of this rung's left")
+        self.assertTrue(
+            line.get("rolled"),
+            "the trail says the box is not clean about a box whose table, "
+            "rules and addresses are all the operator's: %r" % (line,))
+        self.assertNotIn(
+            "not** clean", line.get("outcome", ""),
+            "the sentence still quotes a route the replay removed: %r"
+            % (line.get("outcome"),))
+
+    def test_a_sweep_that_did_not_finish_keeps_its_own_sentence(self):
+        # The other direction of both guards. A sweep whose `ip rule
+        # del` the kernel refuses did **not** finish, so `rolled` must
+        # stay false and the rollback's own sentence -- which names
+        # what is left -- must not be replaced by the replay's
+        # reassurance. Widening either guard to always fire is
+        # invisible without this case.
+        self.kernel_table_routes.append("default via 192.168.9.254 "
+                                        "dev wlan0")
+        self.kernel_table_used = True
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.kernel_addresses["192.168.9.7"] = 24
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        self.radio(restarted, fail_at="ip rule del")
+        restarted._way_out_sweep_radio()
+
+        swept = [line for line in self.trail(restarted)
+                 if line.get("event") == "sweep"]
+        self.assertTrue(swept)
+        line = swept[-1]
+        self.assertFalse(
+            line.get("rolled"),
+            "a sweep that could not delete its own rule says the box is "
+            "clean: %r" % (line,))
+        # The refused `ip rule del` leaves the **address** behind in
+        # this fixture's kernel, and the sentence names it -- which is
+        # what must survive: the replay's reassurance replaces only the
+        # clause about the table.
+        self.assertIn(
+            "192.168.9.42", line.get("outcome", ""),
+            "the sentence no longer names what is left: %r"
+            % (line.get("outcome"),))
+
     def test_a_crashed_process_leaves_the_rung_up_and_the_next_one_sweeps(
             self):
         # `Beacon.stop()` rolls the rung back because the bind that makes

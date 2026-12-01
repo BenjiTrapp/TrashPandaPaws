@@ -1151,12 +1151,80 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
         # and the scout would collect nothing at all, which is worse than
         # a scout that can be lied to on a host whose bridge it cannot
         # read. `Evidence` says which.
+        #
+        # **Only a non-zero exit is a failed reading.** This test used to
+        # feed `(0, "")` and `(0, "rubbish")` here too and assert `None`
+        # for all three -- a test whose own name calls a *successful*
+        # read a failure, and which therefore **pinned the defect**:
+        # `found or None` collapsed "the bridge has learned nobody" into
+        # "the bridge could not be asked", with no log line either,
+        # because the warning sits inside `if code != 0`. See the
+        # sibling below.
         scout = self.scout()
-        for answer in ((1, "Cannot find device"), (0, ""), (0, "rubbish\n")):
+        for answer in ((1, "Cannot find device"),
+                       (2, "RTNETLINK answers: No such device")):
             with self.subTest(answer=answer):
                 with mock.patch.object(scout, "_run",
                                        lambda *a, **k: answer):
-                    self.assertIsNone(scout._host_macs())
+                    with self.assertLogs("raccoon.scout", level="WARNING"):
+                        self.assertIsNone(scout._host_macs())
+
+    def test_a_bridge_that_learned_nobody_is_not_a_bridge_it_could_not_read(self):
+        # **Measured on a real kernel.** A bridge ages a learned entry
+        # out after `ageing_time`, whose default is **300 seconds**, so
+        # a host on a lunch break leaves the table holding only
+        # permanent and group entries -- and `bridge fdb show` exits
+        # **0**. Collapsed into `None`, that silently moved the whole
+        # document to "whoever speaks first", and four frames from a
+        # stranger then bought `dot1x_seen`, the stranger's address as
+        # `proxies[0]` and a borrowable corporate credential: verbatim
+        # the attack this package's own comment says was fixed. The
+        # design's worst case for an outage is a week.
+        scout = self.scout()
+        aged_out = ("33:33:00:00:00:01 dev eth1 master br0 permanent\n"
+                    "01:00:5e:00:00:01 dev eth1 self permanent\n"
+                    "ff:ff:ff:ff:ff:ff dev eth1 self permanent\n")
+        for answer in ((0, ""), (0, aged_out), (0, "rubbish\n")):
+            with self.subTest(answer=answer):
+                with mock.patch.object(scout, "_run",
+                                       lambda *a, **k: answer):
+                    with self.assertLogs("raccoon.scout",
+                                         level="WARNING") as logs:
+                        self.assertEqual(scout._host_macs(), [])
+                    self.assertIn("no learned entry",
+                                  " ".join(logs.output))
+
+    def test_an_empty_reading_does_not_erase_a_good_one(self):
+        # The other half: `refresh_identity` keeps the last *non-empty*
+        # reading, because writing `frozenset()` through would make
+        # `Evidence` refuse every frame -- safe, and it throws away the
+        # only anchor the window has.
+        scout = self.scout()
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (0, self.FDB)):
+            scout.refresh_identity()
+        anchored = scout.evidence.host_macs
+        self.assertTrue(anchored)
+        with mock.patch.object(scout, "_run", lambda *a, **k: (0, "")):
+            with self.assertLogs("raccoon.scout", level="WARNING"):
+                scout.refresh_identity()
+        self.assertEqual(scout.evidence.host_macs, anchored,
+                         "an aged-out table erased the anchor")
+
+    def test_a_window_opening_while_the_host_is_quiet_is_still_anchored(self):
+        # `_fresh_evidence` builds the table a new window collects into,
+        # and a window that opens during a lunch break would otherwise
+        # be anchored to nothing at all.
+        scout = self.scout()
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (0, self.FDB)):
+            scout.refresh_identity()
+        with mock.patch.object(scout, "_run", lambda *a, **k: (0, "")):
+            with self.assertLogs("raccoon.scout", level="WARNING"):
+                fresh = scout._fresh_evidence()
+        self.assertTrue(fresh.host_macs,
+                        "a window opened with no host anchor, so the tap "
+                        "reads whoever speaks first")
 
     def test_the_evidence_is_given_the_reading(self):
         scout = self.scout()

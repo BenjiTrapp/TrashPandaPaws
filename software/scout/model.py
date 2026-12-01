@@ -400,7 +400,30 @@ def _is_loopback(endpoint: str) -> bool:
     text = (endpoint or "").strip().lower()
     for scheme in ("http://", "https://"):
         if text.startswith(scheme):
-            host = text[len(scheme):].split("/", 1)[0].rsplit("@", 1)[-1]
+            # **The authority ends where `urlsplit` ends it**, which
+            # is at `/`, `?` **or** `#`. This read stopped at `/`
+            # alone, so `http://evil.lan:11434?@127.0.0.1` had an
+            # "authority" of `evil.lan:11434?@127.0.0.1`, whose last
+            # `@`-segment is `127.0.0.1` -- and the guard said loopback
+            # while urllib sent the request to `evil.lan`. Measured end
+            # to end with an off-host listener: **the prompt left the
+            # device in cleartext** -- the one thing this module's
+            # docstring says cannot happen -- and the answer that came
+            # back put a `p_success` of 0.99 on **rung 4**, the one
+            # irreversible move. `#` is the same hole.
+            #
+            # And **userinfo is refused rather than stripped**, which is
+            # what `_way_out_on_this_network` has always done for rung
+            # 2's target and says why: no Ollama endpoint carries a
+            # `@`, so its presence is the answer. That removes the
+            # `rsplit("@")` whose only purpose was to accept
+            # `http://evil.com@127.0.0.1/`, which is the shape this
+            # whole family of tricks is built from.
+            host = text[len(scheme):]
+            for stop in ("/", "?", "#"):
+                host = host.split(stop, 1)[0]
+            if "@" in host:
+                return False
             if host.startswith("["):
                 host = host[1:].split("]", 1)[0]
             else:

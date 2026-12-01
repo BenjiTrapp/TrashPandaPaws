@@ -125,6 +125,27 @@ MAX_PENDING = 2048
 # frame can carry 64 KB and the rung sends it verbatim.
 MAX_PORTAL_BODY = 4096
 
+# **And every other published string, because the ceilings above bound
+# the count and not the length.** A review measured what that leaves
+# reachable on purpose: one portal POST with a 60 KB request target gave
+# a `url` of **60,016 characters**; 256 `GET /<50 KB>.pac` frames made
+# `as_document_fields()` serialise to **12.8 MB**; and 400 forged
+# redirect-and-POST pairs put 24.0 MB into `_portal_pending`, which at
+# `MAX_PENDING` projects to **122.9 MB** -- at two frames per entry,
+# from anyone who copies the host's MAC off the wire.
+#
+# The document is the worse half of that: it is `fsync`ed every publish,
+# re-read by the beacon every stuck cycle, and `json.dumps`ed verbatim
+# into the model prompt, which is then POSTed. The comment above exists
+# because 40,000 frames once measured 400 MB resident; a count ceiling
+# alone left the same order of magnitude reachable deliberately, on a
+# 4 GB device that is also bridging and running the sniffer's capture.
+#
+# 2048 because the longest thing here that is not a body is a hostname,
+# and the longest legal one is 253 bytes -- so this is eight times what
+# a true value needs and still four orders below a frame.
+MAX_FIELD = 2048
+
 # Where a captive portal can be. It is on the network the host is being
 # held off, so a redirect to a public address is not a portal -- it is a
 # frame pointing the implant at somebody's canary URL. Checked by prefix
@@ -219,6 +240,11 @@ class Evidence(object):
         # which is not "the whole sequence on one flow", whatever the
         # commit that narrowed it said.
         self._portal_host = collections.OrderedDict()
+        # The hosts this host was redirected to, for the ordinary
+        # sequence where the form is fetched on a new connection. See
+        # `_http_response`. Bounded like every other published-adjacent
+        # container here.
+        self._portal_seen = collections.OrderedDict()
         self._portal_pending = collections.OrderedDict()
 
     # ── the one entry point ──
@@ -365,13 +391,23 @@ class Evidence(object):
         if method == "GET":
             self._note_pac(host, target)
         if (method == "POST" and host
-                and host == self._portal_host.get(_flow(packet))):
+                and (host == self._portal_host.get(_flow(packet))
+                     or host in self._portal_seen)):
             text = body.decode("utf-8", "replace")
-            if len(text) <= MAX_PORTAL_BODY:
+            # **The URL is bounded too.** It is `Host:` plus the request
+            # target, both attacker-chosen and both up to a frame's
+            # worth of bytes, and only the *body* had a cap -- measured,
+            # a 60 KB target gave a 60,016-character `url` in the
+            # document the beacon reads and the model prompt carries.
+            # `_remember` evicts oldest-first, so this does not go
+            # through `_append`'s bound and needs its own.
+            url = "http://%s%s" % (host, target)
+            if len(text) <= MAX_PORTAL_BODY and len(url) <= MAX_FIELD:
                 _remember(self._portal_pending, _reverse_flow(packet), {
-                    "url": "http://%s%s" % (host, target),
+                    "url": url,
                     "body": text,
-                    "content_type": headers.get("content-type", ""),
+                    "content_type": headers.get("content-type", "")[
+                        :MAX_FIELD],
                 })
 
     def _note_pac(self, host, target) -> None:
@@ -396,6 +432,34 @@ class Evidence(object):
             # answer it on, which is this response's reverse.
             if host and _is_local(host):
                 _remember(self._portal_host, _reverse_flow(packet), host)
+                # **And by the host it named, not only by this flow.**
+                # Keyed on the flow alone, the portal arm could only
+                # fire when the redirect, the POST and the 2xx all
+                # shared one 4-tuple -- and the canonical captive
+                # portal does not: the host browses to a public
+                # address, the interception point answers
+                # `302 Location: http://portal.lan/login`, and the
+                # client opens a **new connection**, to a different
+                # address from a fresh ephemeral port, to fetch and
+                # submit the form. Measured: that sequence set nothing,
+                # and so did a same-origin redirect once the connection
+                # was not reused, which a browser guarantees across an
+                # origin change and a close.
+                #
+                # So `portal_answered` -- the bit that moves rung 2's
+                # crossing from 1 hour to **0** and feeds `p_detect` --
+                # could essentially never set, while
+                # `docs/WAY_OUT.md` advertised it without qualification
+                # and the only shape that worked was the one the test
+                # fixture and the bench both played.
+                #
+                # The narrowing that matters is kept: the POST must go
+                # to a host **the host itself was redirected to**, that
+                # host must be on this network (`_is_local` above), and
+                # the body is still capped. Every frame here is already
+                # `_from_the_host`, so this set cannot be filled by
+                # anyone the anchor does not cover.
+                _remember(self._portal_seen, host, True, limit=MAX_ENTRIES)
             return
         if status == 407:
             # The proxy demanded authentication. That is what makes a
@@ -690,6 +754,15 @@ def _append(sequence: list, item) -> None:
     a host used are the ones a rung wants, and a flood arriving later must
     not be able to push them out.
     """
+    if isinstance(item, str) and len(item) > MAX_FIELD:
+        # **Refused, not truncated.** Every one of these is replayed or
+        # dialled by a rung -- a resolver, a proxy, a PAC URL, an SNI
+        # name -- and half of a hostname is not a shorter hostname, it
+        # is a different one. A truncated `10.7.0.5:3128` could name a
+        # host nobody meant. The count ceiling's own argument applies:
+        # what a flood must not do is displace a true reading, and a
+        # 60 KB "hostname" is not a true reading.
+        return
     if item in sequence or len(sequence) >= MAX_ENTRIES:
         return
     sequence.append(item)

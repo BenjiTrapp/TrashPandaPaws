@@ -239,6 +239,95 @@ class TestTheCommandLine(unittest.TestCase):
         self.assertIn("optimistic", text.lower())
 
 
+class TestTheParseIsMeasuredAsTheScoutPaysIt(unittest.TestCase):
+    """Both halves of the capture path, because the scout pays both.
+
+    This reported `Evidence.observe` alone -- accurately, and labelled
+    as such -- and the design read it as the scout's cost per packet
+    ("about 2.4% of one core at 1000 packets/s"). The scout's loop is
+    `sniff(prn=observe)`, and `sniff` builds a scapy object out of
+    libpcap's bytes **before** calling `observe`. Measured over the
+    same 4000 frames: ~94 µs for that construction against ~28 µs for
+    `observe`, so the published share of a core was understated more
+    than fourfold.
+    """
+
+    def test_both_halves_are_reported(self):
+        answer = bench.measure_parse(200)
+        for key in ("cpu_us_per_packet", "cpu_us_per_packet_dissect",
+                    "cpu_us_per_packet_capture_path"):
+            self.assertIn(key, answer, answer)
+            self.assertGreater(answer[key], 0.0, key)
+        self.assertAlmostEqual(
+            answer["cpu_us_per_packet_capture_path"],
+            answer["cpu_us_per_packet"] + answer["cpu_us_per_packet_dissect"],
+            places=1,
+            msg="the total is not the sum of the halves: %r" % (answer,))
+
+    def test_the_dissection_half_is_not_the_smaller_one(self):
+        # The whole reason the reading was wrong: the half that was
+        # reported is the smaller of the two. If that ever stops being
+        # true the design's sentence has to be re-derived, and this is
+        # what would say so.
+        answer = bench.measure_parse(400)
+        self.assertGreater(
+            answer["cpu_us_per_packet_dissect"],
+            answer["cpu_us_per_packet"],
+            "the dissection is no longer the dominant half, so the "
+            "design's reading of these numbers needs re-deriving: %r"
+            % (answer,))
+
+    def test_the_readings_still_prove_the_parser_ran(self):
+        # The split must not cost what the figure is for: the frames
+        # have to be read, not merely counted.
+        answer = bench.measure_parse(400)
+        self.assertEqual(sorted(answer["flags"]),
+                         ["dot1x_seen", "portal_answered"])
+        self.assertGreater(answer["resolvers"], 1)
+        self.assertGreater(answer["tls_destinations"], 1)
+
+
+class TestOneRaiseDoesNotHideTheRatio(unittest.TestCase):
+    """`note` was latched, and the ratio is the measurement.
+
+    It was assigned inside the loop's `except` and never cleared, and
+    the report printed `note or <the ratio>` -- so one transient
+    failure out of twelve printed that failure and dropped the
+    acceptance ratio, which is what this function exists to measure and
+    what the design publishes.
+    """
+
+    def test_a_raise_on_one_ask_keeps_the_ratio(self):
+        from software.scout import model as model_mod
+
+        calls = {"n": 0}
+
+        def flaky(block, state, tap):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("a transient failure")
+            return {"verb": "rediscover", "argument": "", "why": "x",
+                    "p_success": None}
+
+        with mock.patch.object(model_mod, "ask", flaky):
+            out = bench.measure_model("qwen", "http://127.0.0.1:11434", 5,
+                                      asks=3)
+        self.assertEqual(out["accepted"], 2)
+        self.assertIn("accepted 2 of 3", out["note"], out["note"])
+        self.assertIn("ask 2 raised", out["note"], out["note"])
+
+    def test_no_raise_says_only_the_ratio(self):
+        from software.scout import model as model_mod
+
+        with mock.patch.object(
+                model_mod, "ask",
+                lambda *a, **k: {"verb": "rediscover", "argument": "",
+                                 "why": "x", "p_success": None}):
+            out = bench.measure_model("qwen", "http://127.0.0.1:11434", 5,
+                                      asks=3)
+        self.assertEqual(out["note"], "the validator accepted 3 of 3")
+
+
 class TestTheBenchsScratchIsTheSuitesTwin(unittest.TestCase):
     """Two copies of one rule, held to the same answer.
 

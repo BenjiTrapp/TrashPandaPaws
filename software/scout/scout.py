@@ -202,6 +202,14 @@ class Scout(object):
         # age, and must not buy an extra scan every cycle either.
         self._tried_at = 0.0
         self._ssids = []            # type: List[dict]
+        # The last **non-empty** forwarding-table reading. A bridge ages
+        # a learned entry out after `ageing_time` -- measured default
+        # 300 s -- so a host on a lunch break reads as no host at all,
+        # and the anchor that makes this package's evidence the *host's*
+        # would fall back to "whoever speaks first". The same ruling
+        # `_ssids` carries: a reading that learned nothing does not
+        # erase one that learned something.
+        self._host_macs_seen = []   # type: List[str]
         self._scan_interval = float(_SCAN_EVERY)
         self.evidence = self._fresh_evidence()
         # The `opened` stamp of the window this evidence belongs to, or
@@ -610,6 +618,20 @@ class Scout(object):
         found = self._host_macs()
         if found is None:
             return
+        if not found and self._host_macs_seen:
+            # **An empty reading does not erase a good one either.** The
+            # ruling above is about a read that *failed*; this is about
+            # one that succeeded and learned nothing, which the bridge
+            # does for any host quieter than its ageing time. Writing
+            # `frozenset()` through would make `Evidence` refuse every
+            # frame -- safe, and it throws away the only anchor the
+            # window has. The last non-empty reading is kept instead,
+            # which is what `_scan_ssids` does with its own.
+            logger.info(
+                "scout: the bridge has aged out every learned entry, so "
+                "the host side stays the %d address(es) last seen there",
+                len(self._host_macs_seen))
+            return
         self.evidence.host_macs = self.evidence.__class__(
             host_macs=found).host_macs
 
@@ -622,8 +644,14 @@ class Scout(object):
         frame from the host as its own or read its own traffic as the
         host's. `_taken_identity` is the one reader.
         """
-        return Evidence(own_mac=self._own_mac(),
-                        host_macs=self._host_macs())
+        # The last non-empty reading when this one learned nothing, for
+        # the reason `refresh_identity` gives: a window that opens while
+        # the host is quiet would otherwise be anchored to nothing and
+        # fall back to "whoever speaks first".
+        found = self._host_macs()
+        if not found and self._host_macs_seen:
+            found = list(self._host_macs_seen)
+        return Evidence(own_mac=self._own_mac(), host_macs=found)
 
     def _host_macs(self) -> Optional[List[str]]:
         """The MACs the bridge learned on the downstream port, or None.
@@ -694,7 +722,35 @@ class Scout(object):
         taken = self._taken_identity()
         if taken and taken not in found:
             found.append(taken)
-        return found or None
+        if not found:
+            # **A bridge that has learned nobody is not a bridge that
+            # could not be read.** `found or None` collapsed the two,
+            # and because the warning above is gated on `code != 0`
+            # nothing was logged either -- so a host quiet for longer
+            # than the bridge's `ageing_time` (measured default **300
+            # seconds**) silently moved the whole document to "whoever
+            # speaks first", which is the fallback this package's
+            # forged-evidence argument exists to avoid. A lunch break
+            # reaches it; the design's worst case for an outage is a
+            # week.
+            #
+            # Measured on a real kernel: after the host went quiet the
+            # fdb held only permanent and group entries, `bridge fdb
+            # show` exited **0**, and four frames from a stranger
+            # bought `dot1x_seen`, the stranger's address as
+            # `proxies[0]` and a borrowable corporate credential --
+            # verbatim the attack the module's own comment says was
+            # fixed. `_append` keeps the first N, so a later
+            # `refresh_identity` narrowed the anchor for new frames and
+            # left the forged ones pinned for the window.
+            logger.warning(
+                "scout: the bridge's forwarding table has no learned "
+                "entry on %s, so this reading anchors nothing -- a host "
+                "quieter than the bridge's ageing time looks like no "
+                "host at all", self.downstream)
+            return []
+        self._host_macs_seen = list(found)
+        return found
 
     def _taken_identity(self) -> Optional[str]:
         """The host's MAC if the bridge is wearing it, else None.

@@ -75,7 +75,12 @@ LOOPBACK_ENDPOINTS = (
     ("HTTP://LOCALHOST:11434", False),
     ("http://[::1]:11434", True),
     ("https://127.0.0.1:11434", True),
-    ("http://evil.com@127.0.0.1/", True),
+    # **Userinfo is refused, not stripped**, which is what
+    # `_way_out_on_this_network` has always done for rung 2's target. No
+    # Ollama endpoint carries a `@`, and accepting this row is the only
+    # reason the old reader had an `rsplit("@")` -- the primitive the
+    # two rows below are built from.
+    ("http://evil.com@127.0.0.1/", False),
     ("http://127.0.0.1:11434/api/generate", True),
     # 0.0.0.0 is "every interface", which is the one address the design's
     # anti-goal names: a listener there is handed to anyone on the network
@@ -86,6 +91,32 @@ LOOPBACK_ENDPOINTS = (
     # the first.
     ("http://127.0.0.1@evil.com/", False),
     ("http://127.0.0.1:11434@evil.com/", False),
+    # **The authority ends at `/`, `?` *and* `#`.** The reader stopped
+    # at `/` alone, so the "authority" of the first row below was
+    # `evil.lan:11434?@127.0.0.1`, whose last `@`-segment is
+    # `127.0.0.1` -- and both guards said loopback while urllib sent
+    # the request to `evil.lan`. Measured end to end against an
+    # off-host listener: the prompt left the device in cleartext and
+    # the answer that came back put a `p_success` of 0.99 on **rung
+    # 4**, the one irreversible move.
+    #
+    # This table had `?` without `@` (below) and `@` without `?`
+    # (above), and never the combination: a property tested in two
+    # dimensions separately and never together.
+    ("http://evil.lan:11434?@127.0.0.1", False),
+    ("http://evil.lan:11434#@127.0.0.1", False),
+    ("http://172.17.0.3:18080?@127.0.0.1", False),
+    ("http://172.17.0.3:18080#@127.0.0.1", False),
+    ("http://127.0.0.1:11434?@evil.lan", True),
+    ("http://127.0.0.1:11434#x", True),
+    # **Port-less, which is the row that needs `#` to be a boundary.**
+    # With a port, `split(":")[0]` trims the fragment by accident and
+    # the answer is right either way; without one, dropping `#` from
+    # the boundary list leaves `127.0.0.1#x`, which is in no loopback
+    # set. So this row is what makes that third boundary a measured
+    # line rather than decoration.
+    ("http://127.0.0.1#x", True),
+    ("http://[::1]#x", True),
     # Hosts that merely mention loopback.
     ("http://127.0.0.1.evil.lan:11434", False),
     ("http://model.lan/?at=127.0.0.1", False),
