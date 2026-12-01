@@ -2807,7 +2807,8 @@ def _way_out_policy(block) -> dict:
         policy["points_max"])
     for key in _WAY_OUT_FRACTIONS:
         policy[key] = _way_out_fraction(key, block.get(key, policy[key]))
-    policy["model"] = _way_out_model(block.get("model"))
+    policy["model"] = _way_out_model(
+        block.get("model"), policy["document_max_age_seconds"])
     _way_out_keeps_a_ladder(policy)
     return policy
 
@@ -3199,8 +3200,19 @@ def _way_out_fraction(key: str, raw) -> float:
     return value
 
 
-def _way_out_model(raw) -> dict:
-    """The scout's model client. Read here so a typo is refused once."""
+def _way_out_model(raw, document_max_age: int) -> dict:
+    """The scout's model client. Read here so a typo is refused once.
+
+    `document_max_age` is passed in because the model's deadline has to
+    be bounded by it: the scout asks on its **publishing thread**, and
+    it publishes every `document_max_age_seconds / 2`
+    (`scout/__main__.py`'s `scout.run(...)`). A `timeout_seconds` above
+    that silently stops the thing the scout exists for -- the beacon's
+    document goes stale, the freshness window ignores it, and the
+    ladder quietly drops to the five lines of evidence the decider
+    already had, with nothing saying why. The setting had a floor of 1
+    and no ceiling at all.
+    """
     if raw is None:
         return dict(_WAY_OUT_MODEL_DEFAULTS)
     if not isinstance(raw, dict):
@@ -3238,6 +3250,18 @@ def _way_out_model(raw) -> dict:
     model["timeout_seconds"] = _way_out_whole(
         "model.timeout_seconds", raw.get("timeout_seconds",
                                          model["timeout_seconds"]), 1)
+    # **And bounded above by the publishing interval it runs on.** Half
+    # the freshness window, which is what `scout.run` is given.
+    publishes_every = max(1, int(document_max_age // 2))
+    if model["timeout_seconds"] > publishes_every:
+        raise ValueError(
+            "c2.way_out.model.timeout_seconds is %d and the scout publishes "
+            "every %d seconds (half of document_max_age_seconds = %d). The "
+            "model is asked on the publishing thread, so a longer deadline "
+            "stops the scout publishing at all and the beacon's document "
+            "goes stale with nothing saying why: lower it, or raise "
+            "document_max_age_seconds"
+            % (model["timeout_seconds"], publishes_every, document_max_age))
     if model["enabled"] and not model["name"]:
         raise ValueError(
             "c2.way_out.model is enabled and names no model, so the scout "
@@ -13389,9 +13413,19 @@ class Beacon:
                 # eight concurrent appenders interleave not at all under
                 # `O_APPEND`, so a truncation computed from a stale size
                 # would destroy a line that is not ours).
-                if owner.st_size:
+                # **The size now, not the one `fstat` saw.** `owner`
+                # is read for the ownership check above, and under a
+                # concurrent appender `owner.st_size - 1` is a stale
+                # offset: measured, the pread then read a byte from the
+                # middle of a file another process had already
+                # completed, so the guard warned about a torn line that
+                # was not there and inserted a blank one. `O_APPEND`
+                # ignores the offset for *writes*, so seeking is free of
+                # consequence here.
+                size = os.lseek(descriptor, 0, os.SEEK_END)
+                if size:
                     try:
-                        tail = os.pread(descriptor, 1, owner.st_size - 1)
+                        tail = os.pread(descriptor, 1, size - 1)
                     except OSError as exc:
                         # **Said, not swallowed.** This `except` held a
                         # bare `pass` and the descriptor was `O_WRONLY`,
@@ -13400,8 +13434,20 @@ class Beacon:
                         logger.warning(
                             "way out: the trail %s could not be read back "
                             "to check it ends on a whole line (%s), so this "
-                            "entry may continue a torn one", path, exc)
-                        tail = b"\n"
+                            "entry starts on a new line to be safe",
+                            path, exc)
+                        # **`b""` and not `b"\n"`.** Assuming a newline
+                        # means assuming the file is whole, so the entry
+                        # continues a fragment if there is one -- and
+                        # the lines above say the entry that gets
+                        # swallowed is the *new* one, which on the last
+                        # append of a burned deployment is
+                        # `event: rollback`. The other way costs at
+                        # worst one blank line. And the reachable cause
+                        # of a pread failure on an `O_RDWR` descriptor
+                        # is `EIO`: the failing storage that produced
+                        # the torn line in the first place.
+                        tail = b""
                     if tail != b"\n":
                         logger.warning(
                             "way out: the trail %s ends mid-line, so a "
@@ -13423,14 +13469,22 @@ class Beacon:
                             break
                         written += step
                 except OSError as exc:
-                    # **The branch a real `ENOSPC` takes.** `os.write`
-                    # does not return 0 when the disk fills: it writes
-                    # what fits and *raises*, so the loop above never
-                    # saw it and the outer handler said "could not be
-                    # appended to" over 162 bytes that had been.
-                    # Measured on a real tmpfs. A log line that denies a
-                    # write that happened is how the torn line went
-                    # unexplained.
+                    # **The branch a real `ENOSPC` takes.** Measured on
+                    # a real 64 KiB tmpfs: `write()` returns the **short
+                    # count** when it could write some of the buffer and
+                    # raises only when it could write nothing -- so a
+                    # full disk is a short return, which the loop above
+                    # handles by advancing `written`, followed by
+                    # `ENOSPC` on the next call, which lands here. The
+                    # `if not step:` branch above therefore never fires
+                    # for a full disk, and before this `except` existed
+                    # the outer handler said "could not be appended to"
+                    # over the bytes that had been.
+                    #
+                    # Two earlier versions of this comment said
+                    # `os.write` "writes what fits and raises" in one
+                    # call. It does not, and this file's own test fake
+                    # had it right while the prose had it wrong.
                     logger.warning(
                         "way out: the trail %s took %d of %d bytes before "
                         "the write failed (%s), so the last line is "

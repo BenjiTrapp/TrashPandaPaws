@@ -2346,6 +2346,115 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
             "the older climb's route was adopted as the operator's: %r"
             % (nac._route_displaced,))
 
+    def test_every_remembered_gateway_is_deleted_not_just_the_newest(self):
+        # `stop()` deleted only `_route_taken` while `_adopt_displaced`
+        # filters on the whole of `_routes_taken` -- so an older entry
+        # was excluded from the ledger for ever *and* never deleted from
+        # the kernel, with nothing naming it in `_teardown_left`. One
+        # field fixed and its sibling list not: this review's commonest
+        # species.
+        #
+        # Unreachable in production today (one `configure_network` per
+        # object), which is recorded at the loop. The property is held
+        # anyway, because the filter that reads the list is general.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._routes_taken = ["10.77.0.1", "10.77.0.5"]
+        nac._route_taken = "10.77.0.5"
+        nac._address_taken = None
+        nac._lease_taken = False
+        deleted = []
+
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None: (
+                              deleted.append(c)
+                              if c.startswith("ip route del") else None,
+                              True)[1]), \
+                patch.object(nac_mod, "_run",
+                             lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            nac.stop()
+
+        for gateway in ("10.77.0.1", "10.77.0.5"):
+            self.assertIn(
+                "ip route del default via %s dev br0" % gateway, deleted,
+                "the route through %s was never deleted: %r"
+                % (gateway, deleted))
+        self.assertEqual(
+            nac._routes_taken, [],
+            "a gateway whose route was deleted is still remembered: %r"
+            % (nac._routes_taken,))
+
+    def test_an_older_gateway_whose_delete_fails_is_named(self):
+        # The other half: a refusal must reach `_teardown_left`, or the
+        # route is residue nobody can see. The newest one had this; its
+        # siblings did not.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._routes_taken = ["10.77.0.1", "10.77.0.5"]
+        nac._route_taken = "10.77.0.5"
+        nac._address_taken = None
+        nac._lease_taken = False
+
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None:
+                          not (c.startswith("ip route del")
+                               and "10.77.0.1" in c)), \
+                patch.object(nac_mod, "_run",
+                             lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            with self.assertLogs("raccoon.nac", level="ERROR"):
+                nac.stop()
+
+        self.assertTrue(
+            any("10.77.0.1" in left for left in nac._teardown_left),
+            "the older gateway's refused delete is not named in what the "
+            "teardown left: %r" % (nac._teardown_left,))
+        self.assertIn("10.77.0.1", nac._routes_taken,
+                      "a route that is still in the table was forgotten")
+
+    def test_a_refused_newest_gateway_is_complained_about_once(self):
+        # The loop skips `_route_taken` because the block above it has
+        # already tried and recorded it. Without that skip a refused
+        # delete is named **twice** -- and an operator reading
+        # `_teardown_left` would believe two routes were left where
+        # there is one, which is the ledger over-claiming rather than
+        # under-claiming but is still a ledger that is wrong.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        nac._routes_taken = ["10.77.0.5"]
+        nac._route_taken = "10.77.0.5"
+        nac._address_taken = None
+        nac._lease_taken = False
+
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None:
+                          not c.startswith("ip route del")), \
+                patch.object(nac_mod, "_run",
+                             lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "00:11:22:33:44:55"):
+            with self.assertLogs("raccoon.nac", level="ERROR"):
+                nac.stop()
+
+        about = [left for left in nac._teardown_left
+                 if "default route this rung added" in left]
+        self.assertEqual(
+            len(about), 1,
+            "one refused route produced %d entries: %r"
+            % (len(about), nac._teardown_left))
+
     def test_a_gateway_whose_route_really_went_away_is_forgotten(self):
         # The other half of the rule: `_routes_taken` must not grow for
         # ever, or a gateway an operator later uses legitimately would

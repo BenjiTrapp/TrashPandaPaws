@@ -113,7 +113,20 @@ class TestAVerdictNeverComesFromAnExitStatus(InstrumentCase):
         target = self.target(
             "def answer():\n"
             "    return 1\n")
+        # **A byte left in the buffer, and the close only under the
+        # mutant.** The first version of this test closed fd 1
+        # unconditionally and wrote nothing first -- so the buffer was
+        # empty, CPython exited **0**, and the test passed against a
+        # status-reading instrument as happily as against a fixed one.
+        # Measured: `close` alone gives rc 0, `write` then `close` gives
+        # rc 120, and `flush` then `close` gives rc 0 again. It was the
+        # one test in this suite whose failure is the evidence for six
+        # rounds of work, and it could not fail.
+        #
+        # Conditional on the mutated value, so the baseline stays green
+        # and only the mutant's run exits 120.
         self.module("test_it", (
+            "import os\n"
             "import sys\n"
             "import unittest\n"
             "\n"
@@ -125,11 +138,12 @@ class TestAVerdictNeverComesFromAnExitStatus(InstrumentCase):
             "        # True either way, so the mutation changes no\n"
             "        # verdict: the honest answer is SURVIVED.\n"
             "        self.assertIsInstance(answer(), int)\n"
-            "        # And the interpreter cannot flush at shutdown,\n"
-            "        # which is exit 120 whatever the tests said.\n"
-            "        os_level = sys.stdout.fileno()\n"
-            "        import os\n"
-            "        os.close(os_level)\n"))
+            "        if answer() != 1:\n"
+            "            # Buffered and never flushed, then the\n"
+            "            # descriptor goes: CPython exits 120 at\n"
+            "            # shutdown while unittest has said OK.\n"
+            "            sys.stdout.write('x')\n"
+            "            os.close(sys.stdout.fileno())\n"))
         status, said = self.measure(
             target, "pkg.test_it",
             [("the answer changes", "    return 1", "    return 2")])
@@ -224,12 +238,52 @@ class TestARunThatExecutedNothingSaysSo(InstrumentCase):
         self.assertIn("nothing measured", said, said)
         self.assertEqual(status, 1, said)
 
+    def test_a_mutation_the_selection_cannot_import_reaches_no_verdict(self):
+        # **The unbuildable arm, reached on a mutation.** Naming a
+        # module that does not exist exercises it only on the baseline,
+        # where every refusal looks alike -- so reading `unbuildable` as
+        # `failed` survived that test. And a mutation that makes the
+        # *target* raise at import is caught earlier, by the import
+        # probe, which answers `NO VERDICT` for its own reason.
+        #
+        # So: the target still imports cleanly (the probe passes) and
+        # the mutation removes the **name the test module imports at top
+        # level**, which leaves `loadTestsFromNames` unable to build the
+        # selection. Read as `failed`, that prints `caught` for a run in
+        # which no assertion executed.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_top_level", (
+            "import unittest\n"
+            "\n"
+            "from pkg.sut import width\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_top_level",
+            [("the name the test imports is gone", "def width():",
+              "def breadth():")])
+        verdict = self.said_about("the name the test imports is gone", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertIn("could not be built", verdict, said)
+        self.assertEqual(status, 1, said)
+
     def test_a_selection_naming_nothing_is_refused(self):
         target = self.target("def width():\n    return 7\n")
         status, said = self.measure(
             target, "pkg.test_that_does_not_exist",
             [("the width changes", "    return 7", "    return 8")])
         self.assertIn("nothing measured", said, said)
+        # **The reason, not only the refusal.** With `loader.errors`
+        # ignored, `loadTestsFromNames` builds a synthetic `_FailedTest`
+        # that runs and errors, so the baseline is "not green" with one
+        # test and the refusal still appears -- the distinction the
+        # rewrite singles out by name was satisfied by the broken path.
+        self.assertIn("could not be built", said, said)
+        self.assertNotIn("no test ran", said, said)
         self.assertEqual(status, 1, said)
 
     def test_a_mutation_that_is_not_python_reaches_no_verdict(self):
@@ -248,6 +302,11 @@ class TestARunThatExecutedNothingSaysSo(InstrumentCase):
         verdict = self.said_about("a syntax error", said)
         self.assertIn("NO VERDICT", verdict, said)
         self.assertNotIn("caught", verdict, said)
+        # The *compile* check, named: with `_compiles` fed the original
+        # text the broken file is written and the **import probe**
+        # answers `NO VERDICT` instead -- the same word from a different
+        # guard, so the word alone does not pin this one.
+        self.assertIn("not Python", verdict, said)
         self.assertEqual(status, 1, said)
 
     def test_a_mutation_that_changes_nothing_is_refused(self):
@@ -271,6 +330,102 @@ class TestARunThatExecutedNothingSaysSo(InstrumentCase):
         self.assertNotIn("SURVIVED", verdict, said)
         self.assertEqual(status, 1, said)
 
+    def test_a_child_that_dies_without_answering_reaches_no_verdict(self):
+        # **The rewrite's core, and it had no test.** The whole design
+        # is "the child reports its own verdict; a child that dies
+        # before writing it leaves no document, which is `unusable`" --
+        # and `return "unusable", "the run reached no verdict"` could be
+        # changed to `"passed"` without any test noticing. Measured
+        # ways in: `os._exit()` in a test, `sys.exit()` in
+        # `setUpModule`.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import os\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"
+            "        # Straight out, so nothing writes the document.\n"
+            "        os._exit(0)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("reached no verdict", said, said)
+        self.assertNotIn("caught", said.replace("0 caught", ""), said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_setup_that_raises_is_not_a_caught_mutation(self):
+        # `setUpModule` raising reports `{"tests": 0, "errors": 1,
+        # "successful": false}` -- measured -- so without the
+        # zero-tests guard it falls through to `failed` and prints
+        # `caught` over a run in which **no assertion executed**. That
+        # is the exact class this tool exists to refuse, and
+        # `if ran == 0:` could be changed to `if ran < 0:` invisibly.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_setup_boom", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "def setUpModule():\n"
+            "    raise RuntimeError('the fixture is broken')\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_setup_boom",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("no test ran", said, said)
+        self.assertIn("nothing measured", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_test_cannot_forge_the_verdict(self):
+        # The path was in the child's environment and the docstring
+        # called it one "only this process knows". Measured: a test that
+        # read `MUTATION_CHECK_VERDICT`, wrote `{"successful": true}`
+        # and exited made the parent print `SURVIVED` for a mutation it
+        # had caught. It needs an adversarial test, so the field
+        # severity is low -- but the *stated basis* for the design's
+        # soundness was false, which is the species of six rounds one
+        # level down.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_forger", (
+            "import json\n"
+            "import os\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        where = os.environ.get('MUTATION_CHECK_VERDICT')\n"
+            "        if where:\n"
+            "            with open(where, 'w') as handle:\n"
+            "                json.dump({'outcome': 'ran', 'tests': 9,\n"
+            "                           'failures': 0, 'errors': 0,\n"
+            "                           'skipped': 0,\n"
+            "                           'successful': True}, handle)\n"
+            "            os._exit(0)\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_forger",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertNotIn("9 tests", said,
+                         "a test wrote the verdict document and the tool "
+                         "believed it:\n%s" % said)
+        # With the path taken out of the environment the forger's branch
+        # never runs, so its real assertion stands and the mutation is
+        # genuinely caught. That is the right answer, and it is the
+        # opposite of what the forgery produced.
+        verdict = self.said_about("the width changes", said)
+        self.assertIn("caught", verdict, said)
+        self.assertEqual(status, 0, said)
+
     def test_a_pattern_that_matches_twice_is_refused(self):
         target = self.target("def width():\n    return 7\n\n\n"
                              "def height():\n    return 7\n")
@@ -287,6 +442,116 @@ class TestARunThatExecutedNothingSaysSo(InstrumentCase):
             [("ambiguous", "    return 7", "    return 8")])
         self.assertIn("NOT UNIQUE", said, said)
         self.assertEqual(status, 1, said)
+
+
+class TestTheChildBehavesLikeUnittestItself(InstrumentCase):
+    """`_RUNNER` runs the selection; it must not run it differently.
+
+    The verdict path no longer scrapes anything, which closed six
+    rounds of the same defect -- but it replaced `python -m unittest`
+    with `python -c <_RUNNER>`, and the two are not the same program. A
+    review measured two divergences that both land on the dangerous
+    side, turning a passing selection into a `failed` one and therefore
+    into a false `caught`:
+
+      * `sys.path[0]` is the absolute cwd under `-m` and `""` under
+        `-c`, resolved at each import -- so a test that `chdir`s breaks
+        a later lazy import here and not there;
+      * `unittest.main` sets `warnings="default"` and a bare
+        `TextTestRunner` leaves the interpreter's filters -- so a test
+        asserting a recorded `DeprecationWarning` passes there and
+        fails here.
+    """
+
+    def test_a_test_that_chdirs_does_not_break_a_later_import(self):
+        target = self.target("def width():\n    return 7\n")
+        # **A top-level module, not a submodule.** `pkg` is already
+        # imported by the time a test runs and its `__path__` is
+        # absolute, so `pkg.anything` resolves whatever the cwd is --
+        # which is why the first version of this test passed with
+        # `sys.path[0]` left as `-c` sets it. A module found through
+        # `sys.path` itself is the one that shows the difference.
+        (self.root / "sidekick.py").write_text("VALUE = 7\n")
+        self.module("test_chdir", (
+            "import os\n"
+            "import tempfile\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"
+            "        here = os.getcwd()\n"
+            "        try:\n"
+            "            os.chdir(tempfile.gettempdir())\n"
+            "            import sidekick\n"
+            "            self.assertEqual(sidekick.VALUE, 7)\n"
+            "        finally:\n"
+            "            os.chdir(here)\n"))
+        status, said = self.measure(
+            target, "pkg.test_chdir",
+            [("the width changes", "    return 7", "    return 8")])
+        # The mutation is genuinely caught by the first assertion; what
+        # must not happen is the baseline failing on the import.
+        self.assertIn("baseline green", said, said)
+        self.assertEqual(status, 0, said)
+
+    def test_a_recorded_warning_behaves_as_it_does_under_unittest(self):
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_warned", (
+            "import warnings\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"
+            "        # **No `simplefilter` of its own**, which is what\n"
+            "        # makes this depend on the runner: `unittest.main`\n"
+            "        # sets warnings='default', so a DeprecationWarning\n"
+            "        # is recorded; with the interpreter's filters it is\n"
+            "        # ignored and this assertion fails -- and a failing\n"
+            "        # test reads as `caught`. The first version called\n"
+            "        # `simplefilter('always')` and so passed either\n"
+            "        # way.\n"
+            "        with warnings.catch_warnings(record=True) as seen:\n"
+            "            warnings.warn('x', DeprecationWarning)\n"
+            "        self.assertEqual(len(seen), 1)\n"))
+        status, said = self.measure(
+            target, "pkg.test_warned",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("baseline green", said, said)
+        self.assertEqual(status, 0, said)
+
+    def test_the_same_selection_gives_the_same_count_as_unittest(self):
+        # The plainest version of the property: whatever `_RUNNER`
+        # collects, `python -m unittest` collects too.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_three", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_a(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"
+            "\n"
+            "    def test_b(self):\n"
+            "        self.assertTrue(True)\n"
+            "\n"
+            "    def test_c(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            target, "pkg.test_three",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("baseline green (3 tests)", said, said)
+        done = subprocess.run(
+            [sys.executable, "-B", "-m", "unittest", "pkg.test_three"],
+            cwd=str(self.root), capture_output=True, text=True, timeout=120)
+        self.assertIn("Ran 3 tests", done.stderr, done.stderr)
+        self.assertEqual(status, 0, said)
 
 
 class TestTheTargetAndItsRecoveryCopySurvive(InstrumentCase):

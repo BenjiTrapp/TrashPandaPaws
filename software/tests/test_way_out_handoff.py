@@ -1990,13 +1990,42 @@ class TestTheWayOutBlock(WayOutCase):
                  "loopback"),
                 ({"model": {"endpoint": "http://127.0.0.1.evil.lan"}},
                  "loopback"),
-                ({"model": {"timeout_seconds": 0}}, "timeout_seconds")):
+                ({"model": {"timeout_seconds": 0}}, "timeout_seconds"),
+                # **And a deadline longer than the publishing interval
+                # it runs on.** The scout asks on the thread that
+                # publishes, every `document_max_age_seconds / 2`, so a
+                # longer deadline stops the scout publishing at all --
+                # the beacon's document goes stale, the freshness
+                # window ignores it, and the ladder drops silently to
+                # the five lines of evidence the decider already had.
+                # The setting had a floor of 1 and no ceiling.
+                ({"model": {"timeout_seconds": 451}},
+                 "publishes every"),
+                ({"document_max_age_seconds": 60,
+                  "model": {"timeout_seconds": 31}},
+                 "publishes every")):
             with self.subTest(block=block):
                 self.logged.records = []
                 block = dict(block)
                 block.update({"enabled": True,
                               "state_dir": "/opt/raccoon/state"})
                 self.assertIn(needle, self.refused(block))
+
+    def test_a_deadline_inside_the_publishing_interval_is_kept(self):
+        # The other side, so the ceiling cannot be "refuse everything":
+        # exactly half the window is allowed, and the shipped default
+        # is well inside it.
+        policy = self.read({"enabled": True,
+                            "state_dir": "/opt/raccoon/state",
+                            "model": {"timeout_seconds": 450}})
+        self.assertEqual(policy["model"]["timeout_seconds"], 450)
+        shipped = self.read({"enabled": True,
+                             "state_dir": "/opt/raccoon/state"})
+        self.assertLessEqual(
+            shipped["model"]["timeout_seconds"],
+            shipped["document_max_age_seconds"] // 2,
+            "the shipped default is outside the bound this validator "
+            "enforces, so a default build would be refused")
 
     def test_the_model_ships_off(self):
         policy = self.read({"enabled": True,

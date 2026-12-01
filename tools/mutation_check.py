@@ -110,14 +110,29 @@ import tempfile
 #
 # So the child now **reports its own verdict** through
 # `unittest.TextTestRunner(...).run(...)`, as a JSON document written to
-# a path this process chose and only this process knows. There is no
+# a path this process chose and takes out of the child's environment
+# before any test code runs -- see `_RUNNER`. There is no
 # summary to forge, no status to misread, and a child that dies before
 # writing it leaves no document -- which is `unusable`, the honest
 # answer. `_RUNNER` below is that child.
 _RUNNER = r'''
 import json, os, sys, unittest
 
-destination = os.environ["MUTATION_CHECK_VERDICT"]
+# **Taken out of the environment and opened first.** The docstring
+# below used to say the path was one "only this process knows", and it
+# was in the child's environment: a test in the selection could read it,
+# write `{"successful": true}` and `os._exit(0)`, and the parent would
+# report `SURVIVED` for a mutation a test caught. Measured. `pop`
+# removes it before any test code runs, and the handle is opened now so
+# a later `chdir` cannot change where it lands.
+destination = os.environ.pop("MUTATION_CHECK_VERDICT")
+answer = open(destination, "w")
+# **`sys.path[0]` as `python -m` sets it.** Under `-c` it is `""`,
+# resolved at each import, so a test that `chdir`s broke a later lazy
+# import here and not under `-m` -- and a broken import reads as a
+# failing test, which reads as `caught`. Measured: `-m` sets the
+# absolute cwd.
+sys.path[0] = os.getcwd()
 loader = unittest.TestLoader()
 suite = loader.loadTestsFromNames(sys.argv[1:])
 # `loader.errors` is how a selection that could not be *built* is told
@@ -126,17 +141,22 @@ suite = loader.loadTestsFromNames(sys.argv[1:])
 # which is the confusion the old `_FailedTest` string match existed for.
 if loader.errors:
     json.dump({"outcome": "unbuildable",
-               "detail": loader.errors[0][-400:]},
-              open(destination, "w"))
+               "detail": loader.errors[0][-400:]}, answer)
+    answer.close()
     raise SystemExit(0)
-result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr).run(suite)
+# **`warnings="default"`, which is what `unittest.main` sets.** Left as
+# `None` the filters stay at the interpreter's, so a test asserting a
+# recorded `DeprecationWarning` passed under `-m` and failed here --
+# and a failing test reads as `caught`. Measured.
+result = unittest.TextTestRunner(verbosity=0, stream=sys.stderr,
+                                 warnings="default").run(suite)
 json.dump({"outcome": "ran",
            "tests": result.testsRun,
            "failures": len(result.failures),
            "errors": len(result.errors),
            "skipped": len(result.skipped),
-           "successful": bool(result.wasSuccessful())},
-          open(destination, "w"))
+           "successful": bool(result.wasSuccessful())}, answer)
+answer.close()
 '''
 
 
@@ -450,11 +470,21 @@ def _verdict(tests: str, timeout: int):
                 answer = json.load(handle)
         except (OSError, ValueError):
             return "unusable", "the run reached no verdict"
-    if answer.get("outcome") != "ran":
+    if answer.get("outcome") == "unbuildable":
         return "unusable", "the selection could not be built"
+    if answer.get("outcome") != "ran":
+        return "unusable", "the run reached no verdict"
     ran = answer.get("tests") or 0
     if ran == 0:
-        return "unusable", "the selection matched no tests"
+        # **No test ran**, which covers both a selection that matched
+        # nothing and one whose `setUpModule` raised -- measured, the
+        # latter reports `{"tests": 0, "errors": 1, "successful":
+        # false}`, so without this guard it falls through to `failed`
+        # and prints `caught` over a run in which no assertion
+        # executed. The reason says both, because the old text named
+        # only the first and was therefore false for the second.
+        return "unusable", ("no test ran (the selection matched nothing, "
+                            "or its setup failed)")
     if answer.get("skipped", 0) >= ran:
         # A skip is not a verdict either, which is the same argument
         # this file makes about an exit status: a selection whose tests
@@ -473,8 +503,22 @@ def main(argv=None):
         return 2
     target, tests, spec = argv
     mutations = json.loads(pathlib.Path(spec).read_text())
+    # **Reachable from here.** `run`'s `timeout` had no caller, so the
+    # "a hang is not an assertion" rule could not be exercised through
+    # the only entry point -- untestable, not merely untested.
+    # `MUTATION_CHECK_TIMEOUT` is for a reviewer whose selection is
+    # slower than the default on their machine.
+    try:
+        timeout = int(os.environ.get("MUTATION_CHECK_TIMEOUT", "600"))
+    except ValueError:
+        print("MUTATION_CHECK_TIMEOUT is not a whole number of seconds")
+        return 2
+    if timeout < 1:
+        print("MUTATION_CHECK_TIMEOUT must be at least 1 second")
+        return 2
     return run(pathlib.Path(target), tests,
-               [(m["name"], m["find"], m["replace"]) for m in mutations])
+               [(m["name"], m["find"], m["replace"]) for m in mutations],
+               timeout=timeout)
 
 
 if __name__ == "__main__":

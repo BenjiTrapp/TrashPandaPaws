@@ -1431,6 +1431,33 @@ class NACBypass:
                 self._teardown_left.append(
                     "the default route this rung added through %s is still "
                     "in the main table" % self.bridge)
+        # **And every other gateway this object remembers.** `stop()`
+        # deleted only `_route_taken`, the newest, while
+        # `_adopt_displaced` filters on the whole of `_routes_taken` --
+        # so an older entry was excluded from the ledger for ever *and*
+        # never deleted from the kernel, with nothing naming it in
+        # `_teardown_left`. One field got the fix and its sibling list
+        # did not, which is this review's commonest species.
+        #
+        # **Unreachable in production today, and kept anyway.** Checked:
+        # `main.py` builds `NACBypass` at two places and each calls
+        # `start()` once, `_run_sequence` calls `configure_network` once,
+        # so the list holds at most one gateway in the field and this
+        # loop has nothing to do. It is here because the filter that
+        # reads the list is general, and a filter wider than the
+        # teardown that undoes it is exactly how a route becomes
+        # invisible residue. Saying which half is live is better than
+        # letting the two drift.
+        for gateway in list(self._routes_taken):
+            if gateway == self._route_taken:
+                continue        # named above, and its refusal recorded
+            if _run_quiet(f"ip route del default via {gateway} "
+                          f"dev {self.bridge}"):
+                self._routes_taken.remove(gateway)
+            else:
+                self._teardown_left.append(
+                    "the default route this rung added through %s via %s is "
+                    "still in the main table" % (self.bridge, gateway))
         if self._address_taken:
             if _run_quiet(
                     f"ip addr del {self._address_taken} dev {self.bridge}"):

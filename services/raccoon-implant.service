@@ -53,8 +53,10 @@ RestartSec=10
 #       and carries `_RADIO_KERNEL_TIMEOUT = 5`, which `_radio_run`
 #       decides from the command name rather than per call site. Eleven
 #       of those `ip` commands are fixed, two more run per address the
-#       radio still carries, and two more again when the lease moved or
-#       a route was displaced: worst case 13 + 2N of them.
+#       radio still carries, and two more again when the lease landed
+#       somewhere else: worst case 13 + 2N of them. A route displaced
+#       into table 100 adds none -- measured, against an earlier
+#       version of this comment that priced it at two.
 #
 #       **Three earlier versions of this comment were wrong, all of
 #       them low.** "Ten commands", then "nine", against a measured

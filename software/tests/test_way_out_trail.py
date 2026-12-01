@@ -66,8 +66,16 @@ class TrailCase(_decider.DeciderCase):
         path = handoff.trail_path(self.state)
         if not os.path.exists(path):
             return []
+        # **Blank lines are not entries.** The torn-line guard starts an
+        # entry on a fresh line when the previous append did not finish,
+        # which can leave one empty line; parsing it raised
+        # `JSONDecodeError` here, so nine callers got an *error* instead
+        # of a failure and the message named this helper rather than the
+        # property under test. A reader of the real trail skips them for
+        # the same reason.
         return [json.loads(line)
-                for line in Path(path).read_text().splitlines()]
+                for line in Path(path).read_text().splitlines()
+                if line.strip()]
 
 
 class TestTheBeaconKeepsIt(TrailCase):
@@ -363,6 +371,49 @@ class TestATornLineDoesNotSwallowTheNextEntry(TrailCase):
                          "a blank line was inserted into an intact trail")
         self.assertEqual(len(self.trail()), 2)
 
+    def test_the_tail_is_read_at_the_size_it_has_now(self):
+        # `owner` is `fstat`-ed for the ownership check, and the offset
+        # `owner.st_size - 1` is stale by the time the tail is read:
+        # measured on a real kernel, with another appender finishing the
+        # line in between, the pread returned a byte from the **middle**
+        # of a file that was whole -- so the guard warned about a torn
+        # line that was not there and inserted a blank one. `O_APPEND`
+        # ignores the offset for writes, so asking the kernel for the
+        # size now costs nothing.
+        #
+        # Driven by growing the file between the `fstat` and the pread,
+        # which is what the race does.
+        # The file is **torn** when this append starts and another
+        # process finishes the line in between -- which is the shape
+        # that makes a stale offset wrong: at `owner.st_size - 1` the
+        # byte is inside the fragment, so the guard fires over a file
+        # that is whole by the time it looks.
+        path = self.torn()
+        beacon = self.beacon()
+        real_fstat = os.fstat
+        grown = {"done": False}
+
+        def fstat_then_finish_the_line(descriptor):
+            answer = real_fstat(descriptor)
+            if not grown["done"]:
+                grown["done"] = True
+                with open(path, "ab") as handle:
+                    handle.write(b'"}\n{"event": "somebody else"}\n')
+            return answer
+
+        with mock.patch("os.fstat", fstat_then_finish_the_line):
+            with mock.patch.object(_beacon.logger, "warning") as warned:
+                beacon._way_out_append_trail({"event": "mine"})
+
+        self.assertEqual(
+            [str(call) for call in warned.call_args_list
+             if "ends mid-line" in str(call)], [],
+            "the guard read a stale offset and called a whole file torn")
+        raw = Path(path).read_bytes()
+        self.assertNotIn(b"\n\n", raw,
+                         "a blank line was invented: %r" % (raw,))
+        self.assertIn({"event": "mine"}, self.trail())
+
     def test_a_fresh_trail_is_not_accused_of_being_torn(self):
         # The size guard: on a brand-new file there is no last byte to
         # read, and without the guard the read fails and this warns
@@ -402,6 +453,47 @@ class TestATornLineDoesNotSwallowTheNextEntry(TrailCase):
         # And the entry is still written: an unreadable tail is a
         # reason to say so, not a reason to drop the record.
         self.assertIn({"event": "second"}, self.trail())
+        # **And it is on a line of its own**, which is the property this
+        # class is named for and which the test did not check. The
+        # fallback used to assume the tail *was* a newline, so an
+        # unreadable tail meant the entry continued a fragment if there
+        # was one -- choosing exactly the harm the code's own comment
+        # three lines up calls the worse of the two. `b""` costs at
+        # worst a blank line.
+        raw = Path(handoff.trail_path(self.state)).read_bytes()
+        lines = [line for line in raw.split(b"\n") if line.strip()]
+        self.assertIn(b'{"event": "second"}', lines,
+                      "the entry is not a whole line of its own: %r"
+                      % (lines,))
+
+    def test_an_unreadable_tail_over_a_torn_line_still_isolates_it(self):
+        # The two guards together, which is the reachable case: the
+        # storage that tore the last line is the storage whose `pread`
+        # now fails. The entry must still land on its own line.
+        path = self.torn()
+        beacon = self.beacon()
+
+        def refuses(*_args, **_kwargs):
+            raise OSError(5, "Input/output error")
+
+        with mock.patch("os.pread", refuses):
+            with self.assertLogs("raccoon.c2", level="WARNING"):
+                beacon._way_out_append_trail({"event": "rollback"})
+
+        lines = [line for line in Path(path).read_bytes().split(b"\n")
+                 if line.strip()]
+        parsed = []
+        broken = []
+        for line in lines:
+            try:
+                parsed.append(json.loads(line.decode("utf-8")))
+            except ValueError:
+                broken.append(line)
+        self.assertEqual(len(broken), 1,
+                         "the fragment did not stay one line: %r" % (broken,))
+        self.assertIn({"event": "rollback"}, parsed,
+                      "the entry was swallowed by the fragment: %r"
+                      % (lines,))
 
     def test_a_write_that_fails_part_way_says_how_much_it_wrote(self):
         # The log line is the only thing an operator has to explain the
