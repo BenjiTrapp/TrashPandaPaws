@@ -1973,7 +1973,22 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         present = _panel_supervisors()
         if not present:
             return jsonify({"error": _NOTHING_CONFIGURED}), 409
-        owners = [sup for sup in present if name in sup.specs]
+        # Asked through `status()`, which is one of the four methods a
+        # supervisor here is required to have -- `start`, `stop`,
+        # `status`, `stop_all` -- and not through `.specs`, which is one
+        # supervisor's internal dict.
+        #
+        # This read `name in sup.specs`. Both real supervisors do carry
+        # that attribute, so every test passed; `tools/demo_env.py` hands
+        # the panel a stand-in that forwards the four methods and does
+        # not, which is deliberate there -- it has to give the panel
+        # something before `--with-listeners` has built the real one. So
+        # the only control the Listeners panel has answered 500 with
+        # `AttributeError: 'DemoEnv' object has no attribute 'specs'`
+        # under the one environment the figures are shot from, and the
+        # panel's own alert() blocked the page. Seen on 2026-12-01.
+        owned = [{row.get("name") for row in sup.status()} for sup in present]
+        owners = [sup for sup, names in zip(present, owned) if name in names]
         if not owners:
             # 404 rather than 409: the name is the thing that is wrong,
             # and the panel tells "you typed it wrong" from "it is
@@ -1981,8 +1996,8 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             return jsonify({
                 "error": "nothing called %r is configured; have %s"
                          % (name, ", ".join(sorted(
-                             configured for sup in present
-                             for configured in sup.specs)) or "none")}), 404
+                             configured for names in owned
+                             for configured in names)) or "none")}), 404
         if len(owners) > 1:
             return jsonify({
                 "error": "both c2.listeners and c2.gsocket_carrier configure "
@@ -5450,6 +5465,24 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .loot-item:hover{background:var(--bg3);border-color:var(--hair)}
 .loot-ico{font-size:17px;color:var(--text2)}
+/* A row's own action button. The Listeners panel builds its Stop/Start
+   into this row with no class, and nothing reached it: measured in the
+   browser on 2026-12-01 with getComputedStyle over every button on the
+   page, three rendered the browser's default WHITE box and all three
+   were these. Every other unclassed button in the page is reached by its
+   container's rule -- .nxc-menu button, .log-controls button,
+   .pivot-controls button, .srvlog-controls button, .fb-path button,
+   .side-panel-header button and the rest -- so this is the container
+   rule that was missing, not a new vocabulary. */
+.loot-item button{
+  padding:4px 12px;border-radius:5px;cursor:pointer;
+  background:var(--surface2);color:var(--text);border:1px solid var(--hair);
+  font-family:var(--sans);font-size:11px;transition:all 0.15s;
+}
+.loot-item button:hover:not(:disabled){
+  background:rgba(255,26,26,0.14);border-color:var(--red-dim);color:var(--red);
+}
+.loot-item button:disabled{opacity:0.45;cursor:not-allowed}
 .loot-info{flex:1;min-width:0}
 .loot-name{display:block;color:var(--green);font-size:12px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loot-name:hover{text-decoration:underline}

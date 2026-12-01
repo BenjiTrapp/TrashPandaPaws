@@ -266,6 +266,32 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
             self.assertNotRegex(AGENT_CSS, re.escape(inherited) + r"\s*:",
                                 "%s is redefined in agent.css" % inherited)
 
+    def test_a_rows_own_button_is_reached_by_a_rule(self):
+        # The Listeners panel builds its Stop/Start into `.loot-item` with
+        # no class of its own. Nothing reached it, so it rendered the
+        # browser's default white box in a black dialog -- measured on
+        # 2026-12-01 by walking `getComputedStyle` over every button on
+        # the page with the listeners, the tunnel and the beacon config
+        # all open: three were bright, and all three were these.
+        #
+        # Pinned as the container rule it is, the way every other
+        # unclassed button in the page is reached.
+        body = _rule(STYLE, ".loot-item button")
+        self.assertEqual(len(body), 1, ".loot-item button has no rule")
+        flat = re.sub(r"\s+", "", body[0])
+        self.assertRegex(flat, r"background:var\(--surface2\)")
+        self.assertIn("border:1pxsolidvar(--hair)", flat)
+        self.assertTrue(_rule(STYLE, ".loot-item button:disabled"),
+                        "a listener that cannot be controlled renders a "
+                        "button that looks exactly like one that can")
+        # And the panel still puts it in that row, which is what makes the
+        # rule reach it.
+        listeners = re.search(r"\nasync function drawListeners\(.*?\n\}\n",
+                              PAGE, re.S)
+        self.assertIsNotNone(listeners, "drawListeners is gone")
+        self.assertIn('class="loot-item"', listeners.group(0))
+        self.assertIn("<button data-listener=", listeners.group(0))
+
     def test_the_overlay_scrims_blur_the_page_behind_the_dialog(self):
         for selector in (".loot-overlay", ".c2pe-overlay", ".burp-overlay",
                          ".c2pe-lib-overlay", "#token-gate"):

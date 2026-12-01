@@ -3396,6 +3396,119 @@ class TestTheListenerPanel(unittest.TestCase):
                       json.loads(caught.exception.read())["error"])
 
 
+class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):
+    """The route may use the four methods, and nothing else.
+
+    A supervisor handed to `create_app` is required to have `start`,
+    `stop`, `status` and `stop_all`; `Supervisor` and `CarrierSupervisor`
+    both also keep a `specs` dict, and until 2026-12-01 the action route
+    read `name in sup.specs` to decide ownership. Every test passed,
+    because every test passes a real supervisor.
+
+    `tools/demo_env.py` does not. It hands the panel a stand-in that
+    forwards the four methods, deliberately -- the panel has to be given
+    something at startup, before `--with-listeners` has built the real
+    supervisor, or it reports "none configured" for the whole run. So the
+    one control the Listeners panel has answered
+
+        500  AttributeError: 'DemoEnv' object has no attribute 'specs'
+
+    under the only environment the documentation's figures are shot from,
+    and the panel's `alert()` then blocked the page. The stand-in here is
+    that shape: the four methods and no `specs`.
+    """
+
+    class _Forwarding:
+        """Four methods, no attributes. What the interface asks for."""
+
+        def __init__(self, names):
+            self._names = list(names)
+            self.stopped = []
+            self.started = []
+
+        @property
+        def managed(self):
+            return True
+
+        def status(self):
+            return [{"name": n, "transport": "quic", "state": "running",
+                     "pid": 4242, "bind_host": "127.0.0.1",
+                     "bind_port": 5000 + i, "detail": "", "counters": {},
+                     "can_control": True}
+                    for i, n in enumerate(self._names)]
+
+        def start(self, name):
+            self.started.append(name)
+            return {"name": name, "state": "running"}
+
+        def stop(self, name):
+            self.stopped.append(name)
+            return {"name": name, "state": "stopped"}
+
+        def stop_all(self):
+            pass
+
+    def setUp(self):
+        self.raw, _b64 = _key_pair()
+        quiet = logging.getLogger("werkzeug")
+        previous = quiet.level
+        quiet.setLevel(logging.ERROR)
+        self.addCleanup(quiet.setLevel, previous)
+        self.sup = self._Forwarding(["quic-1", "smb-2"])
+        self.env = _TaskingServer(self.raw, _CONTROL_TOKEN,
+                                  supervisor=self.sup)
+        self.addCleanup(self.env.stop)
+        self.env.start()
+
+    def _post(self, path):
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d%s" % (self.env.operator_port, path),
+            method="POST")
+        request.add_header("Authorization", "Bearer operator-token-for-tests")
+        try:
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read())
+
+    def test_a_listener_it_owns_is_stopped(self):
+        status, body = self._post("/api/server/listeners/quic-1/stop")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["state"], "stopped")
+        self.assertEqual(self.sup.stopped, ["quic-1"])
+
+    def test_a_listener_it_owns_is_started(self):
+        status, body = self._post("/api/server/listeners/smb-2/start")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.sup.started, ["smb-2"])
+
+    def test_a_name_it_does_not_own_is_a_404_that_lists_the_names(self):
+        # The same answer a real supervisor gives, and it has to be built
+        # without reading `specs` either.
+        status, body = self._post("/api/server/listeners/nope/stop")
+        self.assertEqual(status, 404, body)
+        self.assertIn("nothing called 'nope' is configured", body["error"])
+        self.assertIn("quic-1", body["error"])
+        self.assertIn("smb-2", body["error"])
+        self.assertEqual(self.sup.stopped, [])
+
+    def test_the_route_reads_no_attribute_off_the_supervisor(self):
+        # By source, so the coupling cannot come back by a different name:
+        # the action route may call the four methods and may not reach
+        # into a supervisor's data.
+        source = (Path(__file__).resolve().parents[1]
+                  / "c2" / "server.py").read_text()
+        route = re.search(
+            r"\n    def api_listener_action\(.*?\n    # ", source, re.S)
+        self.assertIsNotNone(route, "api_listener_action is gone")
+        body = re.sub(r"#[^\n]*", "", route.group(0))
+        found = re.findall(r"\b(?:sup|owner)\.([a-z_]+)", body)
+        self.assertEqual(
+            sorted(set(found)), ["start", "status", "stop"],
+            "the route touches %s on a supervisor; the interface is "
+            "start, stop, status and stop_all" % sorted(set(found)))
+
+
 class TestThePanelMarkup(unittest.TestCase):
     """What the served page says, read out of the page itself."""
 
