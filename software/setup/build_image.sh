@@ -519,10 +519,21 @@ echo "[+] Installing services..."
 cp /opt/raccoon/services/raccoon-implant.service /etc/systemd/system/
 cp /opt/raccoon/services/raccoon-beacon.service /etc/systemd/system/
 cp /opt/raccoon/services/raccoon-watchdog.service /etc/systemd/system/
+# **The way-out scout, on this path too.** `services/install.sh` installs
+# and enables it unconditionally and gives the reason: a drop box whose
+# `c2.way_out` block is switched on later must not end up with a policy
+# and no scout behind it. This path omitted it entirely, so an imaged
+# device ran the ladder with no evidence at all -- rung 2's `credential`
+# and `portal` and rung 3 declining for ever, while rung 4 stayed
+# reachable at hour 7 because `_way_out_out_of_order` gates on rung 3's
+# *prior* and not on whether rung 3 was ever tried. That inverts the
+# page's opening promise that the loudest move is reached last.
+cp /opt/raccoon/services/raccoon-scout.service /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable raccoon-implant.service
 systemctl enable raccoon-beacon.service
 systemctl enable raccoon-watchdog.service
+systemctl enable raccoon-scout.service
 
 # MAC spoof service
 cat > /etc/systemd/system/raccoon-macspoof.service <<'MACEOF'

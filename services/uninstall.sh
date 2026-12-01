@@ -47,6 +47,18 @@ udevadm control --reload-rules 2>/dev/null || true
 rm -f /run/raccoon-beacon.pid
 rm -f /run/raccoon-sliver.pid
 rm -f /run/raccoon-radio.pid
+# **And rung 4's, which this list left behind.** `nac_bypass.py`'s
+# `_NAC_DHCP_PID` and `_NAC_DHCP_LEASE`, named in the same sentence of
+# `docs/WAY_OUT.md` as the radio's and removed by neither line above.
+# The page states the harm itself: `dhclient -r` signals whatever pid
+# its file names, with no check of any kind -- so after a "complete
+# removal" and before a reboot that file names a dead pid, and a
+# re-install without a reboot can have rung 4's release signal whatever
+# owns that number now. tmpfs covers the reboot case; the sibling file
+# being removed is what made this an audit as wide as its list rather
+# than a decision.
+rm -f /run/raccoon-nac.pid
+rm -f /run/raccoon-nac.leases
 rm -f /tmp/.raccoon_beacon.pid
 rm -f /tmp/.raccoon_sliver.pid
 

@@ -1278,6 +1278,51 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "implant provisioned that way answers on that port "
                     "from the whole segment" % where)
 
+    def test_both_provisioning_paths_install_the_scout(self):
+        # **The same argument, for the unit the way out needs.**
+        # `services/install.sh` installs and enables `raccoon-scout`
+        # unconditionally and says why: "an operator who switches the
+        # block on later has a policy with no scout behind it and no
+        # line saying so." `build_image.sh` omitted it entirely, so a
+        # device flashed from the image ran the ladder with **no
+        # evidence at all** -- `_way_out_document()` always `None`, so
+        # rung 2's `credential` and `portal` and rung 3 declined for
+        # ever, while **rung 4 stayed reachable at hour 7**, because
+        # `_way_out_out_of_order` gates on rung 3's prior and not on
+        # whether rung 3 was ever tried. The page's opening promise is
+        # that the implant reaches that move last; on the image path it
+        # was the only loud move it could reach.
+        #
+        # The units `build_image.sh` leaves out deliberately are
+        # asserted as deliberate elsewhere in this file; this one was
+        # declared nowhere.
+        for where, provisioning in (
+                ("services/install.sh",
+                 _read("services", "install.sh")),
+                ("build_image.sh's first-boot script",
+                 BUILD_IMAGE.read_text().split(
+                     "first-boot.sh\" <<'FBEOF'", 1)[1]
+                 .split("\nFBEOF", 1)[0])):
+            with self.subTest(provisioning=where):
+                # **The two lines separately.** Asking only for
+                # `"raccoon-scout.service"` is satisfied by the
+                # `enable` line on its own, so dropping the `cp`
+                # survived -- an assertion too loose to tell the two
+                # halves apart.
+                placed = [line for line in provisioning.splitlines()
+                          if "raccoon-scout.service" in line
+                          and ("cp " in line or "install " in line)]
+                self.assertTrue(
+                    placed,
+                    "%s never copies the way-out scout's unit into place, "
+                    "so an implant provisioned that way has a ladder with "
+                    "no evidence under it and rung 4 as its only reachable "
+                    "loud move" % where)
+                self.assertIn(
+                    "enable raccoon-scout.service", provisioning,
+                    "%s installs the scout's unit and never enables it"
+                    % where)
+
     # ── Known limits ──
 
     def test_known_limits_records_the_four_gsocket_limits(self):

@@ -588,6 +588,60 @@ class TestTheQuestionDoesNotLeaveThisHost(unittest.TestCase):
             "reached the gate")
 
 
+class TestASlowTrickleIsSaidOutLoud(unittest.TestCase):
+    """`timeout_seconds` is a socket deadline, not a bound on the ask.
+
+    The beacon refuses a configuration whose `timeout_seconds` does not
+    fit the scout's publishing cycle -- and what that setting reaches is
+    urllib's **per-operation inactivity** timeout. A model that answers
+    slowly in small pieces never trips it and holds the publishing
+    thread for as long as it likes, which is the exact harm the
+    beacon's ceiling exists to prevent. The ceiling is necessary and
+    not sufficient, so the overrun is measured on the wall clock and
+    said.
+    """
+
+    def test_an_ask_that_outlasts_its_deadline_is_reported(self):
+        answer = json.dumps({"response": json.dumps(
+            {"verb": "rediscover", "why": "slowly"})}).encode(
+                "utf-8")
+
+        def trickles(request, timeout):
+            # Longer than the deadline, without any single wait
+            # exceeding it -- which is what a trickling server does and
+            # what the socket timeout cannot see.
+            time.sleep(timeout * 1.5)
+            return answer
+
+        with mock.patch.object(model_mod, "_open", trickles):
+            with self.assertLogs("raccoon.scout", level="WARNING") as logs:
+                said = model_mod.ask(
+                    dict(A_MODEL, endpoint="http://127.0.0.1:11434/",
+                         timeout_seconds=1),
+                    A_STATE, A_TAP)
+        joined = " ".join(logs.output)
+        self.assertIn("socket inactivity", joined, joined)
+        self.assertIn("document goes stale", joined, joined)
+        # And the answer is still used: a slow reply is a reply.
+        self.assertEqual(said["verb"], "rediscover")
+
+    def test_an_ask_inside_its_deadline_says_nothing(self):
+        answer = json.dumps({"response": json.dumps(
+            {"verb": "rediscover", "why": "promptly"})}).encode(
+                "utf-8")
+        with mock.patch.object(model_mod, "_open",
+                               lambda request, timeout: answer):
+            with mock.patch.object(model_mod.logger, "warning") as warned:
+                said = model_mod.ask(
+                    dict(A_MODEL, endpoint="http://127.0.0.1:11434/",
+                         timeout_seconds=30),
+                    A_STATE, A_TAP)
+        self.assertEqual(warned.call_args_list, [],
+                         "a prompt answer was warned about: %r"
+                         % (warned.call_args_list,))
+        self.assertEqual(said["verb"], "rediscover")
+
+
 class TestAPromptSurvivesAForeignDocument(unittest.TestCase):
     """`_prompt` must not raise, which the module claims in bold.
 

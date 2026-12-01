@@ -1795,9 +1795,24 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                 # that refuses the write, so each row fails alone.
                 mac = ("aa:bb:cc:dd:ee:ff" if refuse == "ip link set dev"
                        else "00:11:22:33:44:55")
+
+                def reads(command, check=True, timeout=None,
+                          _refuse=refuse):
+                    # **Coherent with the refusal.** The route row says
+                    # the kernel refused `ip route del`, so the table
+                    # must still hold the route -- a stand-in that
+                    # answered "the table is empty" to a refused delete
+                    # modelled two contradictory kernels at once, and
+                    # the teardown is right to call that not-residue.
+                    if command.startswith("ip -4 route show") \
+                            and _refuse == "ip route del":
+                        return _completed(
+                            stdout="default via %s dev br0\n"
+                                   % nac._route_taken)
+                    return _completed()
+
                 with patch.object(nac_mod, "_run_quiet", quiet), \
-                        patch.object(nac_mod, "_run",
-                                     lambda *a, **k: _completed()), \
+                        patch.object(nac_mod, "_run", reads), \
                         patch.object(nac_mod, "_keep_addr_read",
                                      lambda _d: None), \
                         patch.object(type(nac), "_bridge_mac",
@@ -1809,6 +1824,18 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                 self.assertIn(says, said,
                               "the teardown does not say what it left: %r"
                               % said)
+                if refuse == "ip route del":
+                    # **And which route.** The live branch's sentence
+                    # named only the device while the loop's named the
+                    # gateway too, so an operator reading
+                    # `_teardown_left` from the path that runs could
+                    # not tell which route was left behind -- and
+                    # `trigger.taken`'s `detail`, the one durable
+                    # record of an irreversible move, inherits that.
+                    self.assertIn(
+                        nac._route_taken, said,
+                        "the sentence does not name the gateway whose "
+                        "route is still in the table: %r" % said)
                 self.assertTrue(
                     getattr(nac, field),
                     "%s was cleared by a command the kernel refused, so a "
@@ -1990,7 +2017,7 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         def displaced(_bridge):
             return list(kernel)
 
-        def run(command, check=False, timeout=None):
+        def run(command, check=True, timeout=None):
             if command.startswith("ip route replace"):
                 replayed.append(command)
             return _completed()
@@ -2183,9 +2210,15 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         ours = ("", "default via 10.0.0.1 dev br0")
         replayed = []
 
-        def run(command, check=False, timeout=None):
+        def run(command, check=True, timeout=None):
             if command.startswith("ip route replace"):
                 replayed.append(command)
+            if command.startswith("ip -4 route show"):
+                # The `del` is refused below, so the table still holds
+                # this rung's default: a fixture that says the delete
+                # failed *and* that the route is gone models two
+                # kernels at once.
+                return _completed(stdout="default via 10.0.0.1 dev br0\n")
             return _completed()
 
         with patch.object(nac_mod, "_run_quiet",
@@ -2376,9 +2409,21 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                 return False
             return True
 
-        def run(command, check=False, timeout=None):
-            if command.startswith("ip route show default"):
-                return _completed(stdout=after_del)
+        def run(command, check=True, timeout=None):
+            # **The unfiltered read, and `check` defaulting to True.**
+            # The first version of this fixture matched
+            # `"ip route show default"` and defaulted `check=False` --
+            # two ways of modelling the opposite of production. The real
+            # reader asks `ip -4 route show default` and
+            # `ip -6 route show default` because a `dev`-filtered read
+            # prints no `dev` token and cannot see a multipath route at
+            # all (measured), and the real `_run` **raises** when
+            # `check` is true, which is what made the "unknown is not
+            # absent" branch dead code.
+            if command in ("ip -4 route show default",
+                           "ip -6 route show default"):
+                return _completed(
+                    stdout=after_del if command.startswith("ip -4") else "")
             return _completed()
 
         with patch.object(nac_mod, "_run_quiet", run_quiet), \
@@ -2412,10 +2457,20 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                 "ip route del default via %s dev br0" % gateway, deleted,
                 "the route through %s was never deleted: %r"
                 % (gateway, deleted))
+        # **Empty table, so nothing is remembered** -- including the
+        # newest, whose branch now asks the same question. The first
+        # version of this assertion expected `["10.77.0.5"]`, because
+        # the live branch still recorded residue from the `del`'s exit
+        # status and so kept a gateway whose route was gone.
         self.assertEqual(
-            nac._routes_taken, ["10.77.0.5"],
+            nac._routes_taken, [],
             "a gateway the table no longer holds is still remembered: %r"
             % (nac._routes_taken,))
+        self.assertEqual(
+            [left for left in nac._teardown_left
+             if "default route" in left], [],
+            "a route the table does not hold was reported as left: %r"
+            % (nac._teardown_left,))
 
     def test_a_superseded_route_is_not_reported_as_residue(self):
         # **The harm the first version of this loop caused.**
@@ -2462,14 +2517,26 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         nac._address_taken = None
         nac._lease_taken = False
 
+        def refuses_the_read(command, check=True, timeout=None):
+            # **It honours `check`, which is what the real `_run`
+            # does**: raise when `check` is true, answer non-zero when
+            # it is false. So this stand-in proves both halves at once
+            # -- the reader must pass `check=False` (or the raise
+            # escapes `stop()` and skips every remaining step) *and*
+            # must treat the non-zero answer as "unknown", not
+            # "absent". A stand-in that always raised could not show
+            # the second, and one that always answered `rc=2` could not
+            # show the first.
+            if command.startswith("ip -4 route show"):
+                if check:
+                    raise subprocess.CalledProcessError(1, command)
+                return _completed(rc=1)
+            return _completed()
+
         with patch.object(nac_mod, "_run_quiet",
                           lambda c, timeout=None:
                           not c.startswith("ip route del")), \
-                patch.object(nac_mod, "_run",
-                             lambda c, check=False, timeout=None:
-                             _completed(rc=2)
-                             if c.startswith("ip route show default")
-                             else _completed()), \
+                patch.object(nac_mod, "_run", refuses_the_read), \
                 patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
                 patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
                 patch.object(type(nac), "_bridge_mac",
@@ -2490,18 +2557,72 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
         nac = self.refusing()
         for table, expected in (
                 ("default via 10.77.0.1 dev br0\n", True),
+                # A multipath default with the bridge leg **first**...
                 ("default\n\tnexthop via 10.77.0.1 dev br0 weight 1\n"
                  "\tnexthop via 10.9.9.1 dev dummy0 weight 1\n", True),
+                # ...and **second**, which is the ordering the first
+                # version of the matcher read as absent: it sliced the
+                # spec at the first ` dev ` and so only ever saw leg
+                # one. Measured on a real kernel, where a dev-filtered
+                # read cannot see a multipath route at all and the
+                # unfiltered one prints both legs.
+                ("default\n\tnexthop via 10.9.9.1 dev dummy0 weight 1\n"
+                 "\tnexthop via 10.77.0.1 dev br0 weight 1\n", True),
                 ("default via 10.77.0.1 dev br01\n", False),
                 ("default via 10.77.0.9 dev br0\n", False),
+                # **A prefix of the gateway is not the gateway.**
+                # `"via 10.77.0.1" in "via 10.77.0.10"` is true, so an
+                # operator's own default through a neighbouring address
+                # made this rung's route read as still present and the
+                # teardown recorded residue that was not there.
+                ("default via 10.77.0.10 dev br0\n", False),
+                ("default via 10.77.0.100 dev br0\n", False),
+                # Attributes after `dev` must not matter.
+                ("default via 10.77.0.1 dev br0 metric 100 linkdown\n",
+                 True),
+                ("default via 10.77.0.1 dev br0 proto static src "
+                 "10.77.0.9\n", True),
                 ("", False)):
             with self.subTest(table=table.strip() or "(empty)"):
                 from software import nac_bypass as nac_mod
-                with patch.object(nac_mod, "_run",
-                                  lambda *a, **k: _completed(stdout=table)):
+                with patch.object(
+                        nac_mod, "_run",
+                        lambda c, check=True, timeout=None: _completed(
+                            stdout=table if c.startswith("ip -4") else "")):
                     self.assertEqual(
                         nac._routes_a_default_through("10.77.0.1"), expected,
                         "%r read as %s" % (table, not expected))
+
+    def test_the_readback_asks_the_kernel_unfiltered(self):
+        # The command itself, because a `dev`-filtered read prints no
+        # `dev` token -- measured, `ip route show default dev br0`
+        # prints `default via 10.77.0.10` -- so the device test failed
+        # on every line it can produce and the function could only ever
+        # answer `False`. And `check=False`, because `_run` defaults to
+        # raising and a missing bridge then propagated out of `stop()`
+        # past every remaining step.
+        from software import nac_bypass as nac_mod
+
+        nac = self.refusing()
+        asked = []
+
+        def record(command, check=True, timeout=None):
+            asked.append((command, check))
+            return _completed(stdout="default via 10.77.0.1 dev br0\n"
+                              if command.startswith("ip -4") else "")
+
+        with patch.object(nac_mod, "_run", record):
+            self.assertTrue(nac._routes_a_default_through("10.77.0.1"))
+
+        self.assertEqual([command for command, _check in asked],
+                         ["ip -4 route show default",
+                          "ip -6 route show default"],
+                         "the readback is device-filtered again: %r"
+                         % (asked,))
+        for command, check in asked:
+            self.assertFalse(check,
+                             "%r was run with check=True, which raises and "
+                             "skips the rest of the teardown" % command)
 
     def test_a_refused_newest_gateway_is_complained_about_once(self):
         # The loop skips `_route_taken` because the block above it has
@@ -2522,7 +2643,9 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                           lambda c, timeout=None:
                           not c.startswith("ip route del")), \
                 patch.object(nac_mod, "_run",
-                             lambda *a, **k: _completed()), \
+                             lambda c, check=True, timeout=None: _completed(
+                                 stdout="default via 10.77.0.5 dev br0\n"
+                                 if c.startswith("ip -4 route show") else "")), \
                 patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
                 patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
                 patch.object(type(nac), "_bridge_mac",

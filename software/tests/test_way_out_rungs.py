@@ -668,7 +668,24 @@ class TestThePortalVerb(RungCase):
                        {"url": "ftp://portal.lan/login", "body": secret},
                        {"url": "", "body": secret},
                        {"body": secret},
-                       secret):
+                       secret,
+                       # **A secret in a *key*.** The first version of
+                       # this sweep always put it in a value, and the
+                       # field names are printed -- so a borrow document
+                       # whose key is body-shaped walked straight out.
+                       {"user=alice&password=Sup3rS3cret!": 1,
+                        "url": "http://10.0.0.1/x"},
+                       # **And in the URL's userinfo**, which is the
+                       # case this branch is *reached for*:
+                       # `_replayable_portal` refuses a URL that has
+                       # any, so the one record whose URL carries a
+                       # credential is exactly the one whose URL got
+                       # printed.
+                       {"url": "http://alice:Sup3rS3cret!@portal.corp/login",
+                        "body": "a=1"},
+                       {"url": "http://alice:Sup3rS3cret!@portal.corp"
+                               "/login?token=abc123",
+                        "body": "a=1"}):
             with self.subTest(portal=portal):
                 beacon = self.beacon(borrow={"portal": portal})
                 said = beacon._exec_egress("portal")
@@ -678,6 +695,36 @@ class TestThePortalVerb(RungCase):
                                  "reaches the panel and the trail: %s" % said)
                 self.assertNotIn("password", said.lower(), said)
                 self.assertNotIn("alice", said, said)
+                # **And bounded.** The answer is a task result that
+                # reaches the panel and, on the decider's path, the
+                # append-only trail. Measured before the bound: a dict
+                # of 10 000 keys produced 80 kB and one 50 000-character
+                # key produced 50 kB.
+                self.assertLess(len(said), 1000,
+                                "the refusal is %d characters long"
+                                % len(said))
+
+    def test_the_refusal_is_bounded_in_count_and_in_length(self):
+        # The field names come from a document a third party's traffic
+        # shaped, so a key can be as long as a body and there can be
+        # thousands of them.
+        wide = {"url": "http://p.lan/l"}
+        wide.update({"field-%05d" % index: 1 for index in range(10000)})
+        long_key = {"x" * 50000: 1, "url": "http://p.lan/l"}
+        for portal in (wide, long_key):
+            with self.subTest(keys=len(portal)):
+                beacon = self.beacon(borrow={"portal": portal})
+                said = beacon._exec_egress("portal")
+                self.assertIn("[error]", said)
+                self.assertLess(len(said), 1000,
+                                "the refusal is %d characters long"
+                                % len(said))
+                self.assertIn("does not know", said,
+                              "the unexpected fields are not counted: %s"
+                              % said[:200])
+                self.assertNotIn("xxxx", said,
+                                 "an untrusted key was printed: %s"
+                                 % said[:200])
 
     def test_the_refusal_still_says_enough_to_act_on(self):
         # The other side, so the fix is not "say nothing": an operator

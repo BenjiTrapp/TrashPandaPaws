@@ -765,27 +765,65 @@ class NACBypass:
         residue from that status claimed a route nobody had, which is
         the ledger lying in the direction that never converges.
 
-        Read through `_route_entries`, like `_displaced_routes`, so a
-        multipath default is one spec rather than a head line and some
-        orphaned legs. `_route_through` compares the device as a device
-        and not as text, because `dev br0` and `dev br01` are two
-        devices.
+        **Unfiltered, like `_displaced_routes`, and for the two reasons
+        that function's docstring already gives.** The first version of
+        this read `ip route show default dev <bridge>` and then asked
+        `_route_through` for the device -- and a `dev`-filtered read
+        **does not print the `dev` token**, because the device is the
+        filter, so the device test failed on every line the command can
+        produce and the function could only ever answer `False`.
+        Measured: `ip route show default dev br0` prints
+        `default via 10.77.0.10`, while `ip -4 route show default`
+        prints `default via 10.77.0.10 dev br0`. The same read also
+        cannot see a multipath route at all -- measured, it printed
+        nothing for a default whose legs are on `dummy0` and `br0`.
+        Both facts are stated as measured in `_displaced_routes` ten
+        screens above, which is why that function reads
+        `ip route show table all` unfiltered.
+
+        `check=False`, because `_run` defaults to `check=True` and
+        raises: a missing bridge made this propagate out of `stop()`
+        past every remaining step -- the host's address, the sysctls,
+        the MAC restore, the bounce and the replay -- and the operator
+        got "failed" with an **empty** `_teardown_left`. Measured:
+        `ip route show default dev nosuchdev` exits 1. With the raise
+        gone the "unknown is not absent" branch below is reachable,
+        which it was not before.
+
+        Read through `_route_entries`, so a multipath default is one
+        spec rather than a head line and some orphaned legs, and
+        matched on the **whole** spec: slicing at the first ` dev `
+        made a multipath default whose bridge leg is not first read as
+        absent. `_route_through` compares the device as a device and
+        not as text, because `dev br0` and `dev br01` are two devices.
         """
-        done = _run(f"ip route show default dev {self.bridge}")
-        if done is None or done.returncode != 0:
-            # **Unknown is not absent.** A reading that failed must not
-            # be reported as "the route is gone": the whole point of
-            # this ledger is that it never claims more than it knows.
-            logger.warning(
-                "nac_bypass: the main table could not be read back, so "
-                "whether the default via %s is still there cannot be said; "
-                "it is recorded as left", gateway)
-            return True
-        wanted = "via %s" % gateway
-        for spec in _route_entries(done.stdout or ""):
-            if wanted in spec.split(" dev ")[0] + " " and \
-                    _route_through(spec, (self.bridge,)):
+        found = []
+        for family in ("-4", "-6"):
+            done = _run("ip %s route show default" % family, check=False)
+            if done is None or done.returncode != 0:
+                # **Unknown is not absent.** A reading that failed must
+                # not be reported as "the route is gone": the whole
+                # point of this ledger is that it never claims more
+                # than it knows.
+                logger.warning(
+                    "nac_bypass: the main table could not be read back "
+                    "(%s), so whether the default via %s is still there "
+                    "cannot be said; it is recorded as left",
+                    family, gateway)
                 return True
+            found.extend(_route_entries(done.stdout or ""))
+        for spec in found:
+            # **A token comparison.** `"via %s" % gateway` as a
+            # substring is a *prefix* match: `via 10.77.0.1` is in
+            # `via 10.77.0.10`, so an operator's own default through a
+            # neighbouring address made this rung's route read as still
+            # present, and the teardown recorded residue that was not
+            # there and never converged. Measured.
+            words = spec.split()
+            for index, token in enumerate(words[:-1]):
+                if token == "via" and words[index + 1] == gateway \
+                        and _route_through(spec, (self.bridge,)):
+                    return True
         return False
 
     def _adopt_displaced(self, where):
@@ -1455,17 +1493,33 @@ class NACBypass:
                     "the DHCP lease taken as the host is not released, and "
                     "this rung's client may still be renewing it")
         if self._route_taken:
-            if _run_quiet(
-                f"ip route del default via {self._route_taken} "
-                f"dev {self.bridge}"
-            ):
+            # **The same question the loop below asks, for the branch
+            # that actually runs in the field.** This recorded residue
+            # from `_run_quiet`'s exit status, which is the thing the
+            # readback exists to replace -- and the readback was wired
+            # only into the loop twenty lines down, which this file
+            # declares unreachable in production. So the live path kept
+            # the defect the fix was for. Measured on a real bridge:
+            # after anything replaces this rung's default, its `del`
+            # answers "RTNETLINK answers: No such process" and the
+            # teardown recorded "the default route this rung added
+            # through br0 is still in the main table" about a route
+            # that was gone, kept `_route_taken`, and so answered
+            # `failed` on every later stop.
+            _run_quiet(f"ip route del default via {self._route_taken} "
+                       f"dev {self.bridge}")
+            if self._routes_a_default_through(self._route_taken):
+                # **And the sentence names the gateway**, as the loop's
+                # does. An operator reading `_teardown_left` from the
+                # path that runs could not tell which route was left.
+                self._teardown_left.append(
+                    "the default route this rung added through %s via %s is "
+                    "still in the main table"
+                    % (self.bridge, self._route_taken))
+            else:
                 if self._route_taken in self._routes_taken:
                     self._routes_taken.remove(self._route_taken)
                 self._route_taken = None
-            else:
-                self._teardown_left.append(
-                    "the default route this rung added through %s is still "
-                    "in the main table" % self.bridge)
         # **And every other gateway this object remembers.** `stop()`
         # deleted only `_route_taken`, the newest, while
         # `_adopt_displaced` filters on the whole of `_routes_taken` --

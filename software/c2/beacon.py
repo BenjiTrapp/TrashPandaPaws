@@ -2676,6 +2676,15 @@ _WAY_OUT_DEFAULTS = {
 # scout's cycle spends this many seconds capturing before it asks.
 _WAY_OUT_CAPTURE_SLICE = 15
 
+# The smallest deadline an **enabled** model can be given and still be
+# expected to answer. Measured, not chosen: a real `qwen2.5:0.5b` in an
+# arm64 container with this design's own CPU and memory limits answered
+# in **0.49 s to 3.34 s** over twelve asks, which the design's
+# `## Measurements` records. Ten seconds is three times that worst case
+# -- headroom for a larger model or a busier device, and still far
+# enough below the shipped 120 to leave the ordinary case untouched.
+_WAY_OUT_MODEL_FLOOR = 10
+
 _WAY_OUT_MODEL_DEFAULTS = {
     "enabled": False,
     # Loopback, and the reader refuses anything else by name. The model
@@ -3278,7 +3287,58 @@ def _way_out_model(raw, document_max_age: int) -> dict:
     # exact half the period equals `document_max_age_seconds` and the
     # first jitter makes every document stale. One capture slice of
     # margin is the smallest honest bound.
+    # **And what kind of bound it is.** `timeout_seconds` reaches
+    # urllib as a *socket inactivity* deadline, not a bound on the whole
+    # question: a model that trickles bytes never trips it. So this
+    # ceiling is necessary and not sufficient, and `scout/model.py`
+    # measures the wall clock and says so when a cycle is overrun. A
+    # refusal on the strength of a bound that does not exist would be
+    # this file claiming more than it knows.
     ceiling = max(1, int(document_max_age // 2) - _WAY_OUT_CAPTURE_SLICE)
+    if not model["enabled"]:
+        # **A deadline for a question nobody asks cannot be a reason to
+        # refuse anything.** The shipped `configs/raccoon.yaml` writes
+        # `timeout_seconds: 120` *explicitly*, inside a `model:` mapping
+        # that ships `enabled: false` -- and so does the copy-paste
+        # block on the operator page. So every real deployment was on
+        # the refuse path below, not the clamp path the fix was measured
+        # against, and `read_way_out_policy` turns that refusal into
+        # `_way_out_disabled()`: measured, any
+        # `document_max_age_seconds` under 270 switched off all four
+        # rungs, the handoff, the trail and the rung-4 poller, over one
+        # log line on a device nobody can reach.
+        #
+        # The previous round's Major was "the operator never wrote the
+        # number they were blamed for". They do write it -- because the
+        # repository wrote it for them -- and the setting still has no
+        # effect while the stage is off. Clamped for tidiness, refused
+        # for nothing.
+        if model["timeout_seconds"] > ceiling:
+            model["timeout_seconds"] = ceiling
+        return model
+    if ceiling < _WAY_OUT_MODEL_FLOOR:
+        # **An enabled model needs a deadline it can answer inside.**
+        # Measured on a real `qwen2.5:0.5b` in an arm64 container with
+        # the design's own limits: **0.49 s to 3.34 s** per question
+        # over twelve asks (the design's `## Measurements`). A ceiling
+        # below `_WAY_OUT_MODEL_FLOOR` is a configuration that reports
+        # itself working and times out on every cycle -- at
+        # `document_max_age_seconds: 30` the clamp produced a **one
+        # second** deadline and said so at `INFO`, which is a feature
+        # switched off by arithmetic with no operator told.
+        #
+        # Refused by name, because both numbers are the operator's and
+        # either one fixes it.
+        raise ValueError(
+            "c2.way_out.model is enabled and document_max_age_seconds is "
+            "%d, which leaves the question %d second(s) -- the scout "
+            "publishes every %d and the capture slice takes %d of that. A "
+            "real small model answered in 0.49-3.34 s when this was "
+            "measured, so anything under %d is a model that times out on "
+            "every cycle: raise document_max_age_seconds, or switch the "
+            "model off"
+            % (document_max_age, ceiling, int(document_max_age // 2),
+               _WAY_OUT_CAPTURE_SLICE, _WAY_OUT_MODEL_FLOOR))
     if asked_for is None:
         # **The default is clamped, not refused.** A `ValueError` here
         # becomes `_way_out_disabled()` in `read_way_out_policy`, so
@@ -11249,17 +11309,58 @@ class Beacon:
             # sentence with no document in it. This is the third.
             shape = "nothing"
             if isinstance(borrow.get("portal"), dict):
-                shape = "a record with %s" % (
-                    ", ".join(sorted(str(key) for key
-                                     in borrow["portal"])) or "no fields")
+                # **The field names this verb knows, and a count of the
+                # rest.** Not the keys themselves: a key comes from a
+                # document a third party's traffic shaped, so it *is*
+                # attacker-controlled text -- measured, a borrow record
+                # whose key was `user=alice&password=…` printed that
+                # credential in full, and truncating the key to 40
+                # characters does not help because the secret is
+                # shorter than that. There is no length at which
+                # printing untrusted text is safe; the fix is not to
+                # print it.
+                #
+                # Also bounded in count by construction: measured, a
+                # dict of 10 000 keys produced an 80 kB answer and one
+                # 50 000-character key a 50 kB one, onto the
+                # append-only trail as `outcome`, on a drop box.
+                known = [name for name in ("url", "body", "content_type")
+                         if name in borrow["portal"]]
+                other = len(borrow["portal"]) - len(known)
+                parts = list(known)
+                if other:
+                    parts.append("%d field(s) this verb does not know"
+                                 % other)
+                shape = "a record with %s" % (", ".join(parts)
+                                              or "no fields")
                 where = borrow["portal"].get("url")
                 if isinstance(where, str) and where:
-                    # Scheme, host and path. **Not the query**, which a
-                    # portal's own redirect can carry a session token
-                    # in, and not the userinfo, for the reason
-                    # `_way_out_on_this_network` refuses a URL that has
-                    # any.
-                    trimmed = where.split("?", 1)[0].split("#", 1)[0]
+                    # **Rebuilt from the parts, not trimmed.** Stripping
+                    # `?` and `#` left the **userinfo** in, and this
+                    # branch is reached *because* of it:
+                    # `_replayable_portal` refuses a URL with any, so
+                    # the one record whose URL carries
+                    # `user:password@` is exactly the one whose URL got
+                    # printed. Measured -- the answer read
+                    # `for http://alice:S3cr3t-Pa55@portal.corp/login`.
+                    # A verb's answer is the task result: it reaches the
+                    # team server's database and panel, and on the
+                    # decider's path `_egress_act` writes it onto the
+                    # trail, which nothing ever removes and where
+                    # `docs/WAY_OUT.md` promises no password.
+                    #
+                    # So: scheme, host, port and path, each from
+                    # `urlsplit`, which is what `_replayable_portal`
+                    # already parses with.
+                    try:
+                        parts = urllib.parse.urlsplit(where)
+                        host = parts.hostname or ""
+                        if parts.port:
+                            host = "%s:%d" % (host, parts.port)
+                        trimmed = "%s://%s%s" % (parts.scheme or "?", host,
+                                                 parts.path)
+                    except (ValueError, UnicodeError):
+                        trimmed = "a url this verb could not parse"
                     shape += " for %s" % trimmed[:200]
             elif borrow.get("portal") is not None:
                 shape = "a %s" % type(borrow["portal"]).__name__

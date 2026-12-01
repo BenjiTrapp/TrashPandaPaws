@@ -60,6 +60,7 @@ device nobody can reach.
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from typing import Optional
@@ -174,8 +175,10 @@ def ask(model: dict, state: dict, tap: dict) -> Optional[dict]:
     request = urllib.request.Request(
         endpoint.rstrip("/") + "/api/generate", data=body, method="POST",
         headers={"Content-Type": "application/json"})
+    deadline = model.get("timeout_seconds", 120)
+    began = time.monotonic()
     try:
-        raw = _open(request, model.get("timeout_seconds", 120))
+        raw = _open(request, deadline)
     except Exception as exc:
         # Every failure is the same failure here: nothing to publish, and
         # the beacon decides on its policy. One line, because this is once
@@ -184,6 +187,24 @@ def ask(model: dict, state: dict, tap: dict) -> Optional[dict]:
                        "policy decides this cycle", exc)
         return None
 
+    # **The wall clock, because `timeout_seconds` is not a bound on the
+    # ask.** It is urllib's socket timeout: a per-operation inactivity
+    # deadline. A model that trickles one byte every `deadline/2`
+    # seconds never trips it and holds this thread -- the scout's
+    # *publishing* thread -- for as long as it likes, and the beacon's
+    # document goes stale, which is the exact harm the beacon's ceiling
+    # on this setting exists to prevent. The beacon refuses a
+    # configuration on the strength of a bound that does not exist, so
+    # the least this can do is say when the cycle was overrun rather
+    # than let it pass in silence.
+    spent = time.monotonic() - began
+    if spent > deadline:
+        logger.warning(
+            "way out: the local model took %.1fs against a %ss deadline -- "
+            "that setting is urllib's socket inactivity timeout, not a "
+            "bound on the whole question, so a model that answers slowly "
+            "in small pieces delays this scout's publishing by as much as "
+            "it likes and the beacon's document goes stale", spent, deadline)
     try:
         envelope = json.loads(raw.decode("utf-8"))
         answer = json.loads(envelope["response"])

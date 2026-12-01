@@ -34,9 +34,11 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -391,15 +393,18 @@ class TestARunThatExecutedNothingSaysSo(InstrumentCase):
         self.assertIn("nothing measured", said, said)
         self.assertEqual(status, 1, said)
 
-    def test_a_test_cannot_forge_the_verdict(self):
-        # The path was in the child's environment and the docstring
-        # called it one "only this process knows". Measured: a test that
-        # read `MUTATION_CHECK_VERDICT`, wrote `{"successful": true}`
-        # and exited made the parent print `SURVIVED` for a mutation it
-        # had caught. It needs an adversarial test, so the field
-        # severity is low -- but the *stated basis* for the design's
-        # soundness was false, which is the species of six rounds one
-        # level down.
+    def test_the_verdict_path_is_not_in_the_childs_environment(self):
+        # **Named for what it holds, which is less than it used to
+        # claim.** It was `test_a_test_cannot_forge_the_verdict`, and
+        # the tool's own comment says the opposite in bold: "This is
+        # not a boundary. Under `-c` these globals are `__main__`'s, so
+        # a hostile test in the selection can still reach
+        # `destination`." On Linux `/proc/self/environ` also still
+        # carries the initial block after `os.environ.pop`. What this
+        # pins is the one door that *is* shut -- `os.environ` -- which
+        # is what stops a test reaching the document by accident.
+        # A test whose name asserts a property its subject disclaims is
+        # the species of eight rounds, one level down.
         target = self.target("def width():\n    return 7\n")
         self.module("test_forger", (
             "import json\n"
@@ -736,6 +741,197 @@ class TestTheRulesTheDocstringStates(InstrumentCase):
         self.assertNotIn("not importable", said, said)
         self.assertIn("MUTATION_CHECK_TIMEOUT", said, said)
         self.assertEqual(status, 1, said)
+
+    def test_a_target_outside_the_working_directory_is_refused(self):
+        # **The `None` arm, which no test reached.** `_importable`
+        # builds a dotted module name with `relative_to(cwd)`, and for a
+        # target outside the working directory that raises `ValueError`
+        # -- the arm whose own prose says "skipping the check is how
+        # round 43's false `caught` came back for every target this
+        # cannot name as a module, which is every target when the tool
+        # is run from anywhere but the repository root." Every other
+        # test keeps the target under `cwd`, so `return True` there
+        # survived.
+        outside = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(outside), True)
+        target = outside / "sut.py"
+        target.write_text("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_it(self):\n"
+            "        self.assertTrue(True)\n"))
+        done = subprocess.run(
+            [sys.executable, "-B", str(self.root / "mutation_check.py"),
+             str(target), "pkg.test_it",
+             str(self.spec([("the width changes", "    return 7",
+                             "    return 8")]).relative_to(self.root))],
+            cwd=str(self.root), capture_output=True, text=True, timeout=300,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        said = done.stdout + done.stderr
+        self.assertIn("COULD NOT BE CALIBRATED", said, said)
+        self.assertIn("not importable as a module from", said, said)
+        self.assertNotIn("SURVIVED", said, said)
+        self.assertEqual(done.returncode, 1, said)
+        self.assertEqual(target.read_text(),
+                         "def width():\n    return 7\n")
+
+    def test_a_target_whose_import_is_not_idempotent_is_refused(self):
+        # "Asked **twice**, because one sample is not a calibration: a
+        # target whose import is not idempotent -- it writes a file,
+        # binds a socket, starts a thread -- answers True then False."
+        # Nothing drove it, so skipping the second ask survived.
+        target = self.target(
+            "import os\n"
+            "\n"
+            "_MARK = os.path.join(os.path.dirname(__file__), 'imported')\n"
+            "if os.path.exists(_MARK):\n"
+            "    raise RuntimeError('a second import is not the first')\n"
+            "open(_MARK, 'a').close()\n"
+            "\n"
+            "\n"
+            "def width():\n"
+            "    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_it(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")])
+        self.assertIn("NOT REPEATABLE", said, said)
+        self.assertNotIn("SURVIVED", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_second_ask_that_times_out_names_the_deadline(self):
+        # The third caller of `_importable`. `"slow"` was folded into
+        # `is not True` at the repeatability probe while the other two
+        # sites each had their own sentence -- so a target whose import
+        # sits near the deadline was reported as **not idempotent**,
+        # sending a reviewer after a socket bind in a module that was
+        # merely slow.
+        target = self.target(
+            "import os\n"
+            "import time\n"
+            "\n"
+            "_MARK = os.path.join(os.path.dirname(__file__), 'asked')\n"
+            "if os.path.exists(_MARK):\n"
+            "    time.sleep(8)\n"
+            "open(_MARK, 'a').close()\n"
+            "\n"
+            "\n"
+            "def width():\n"
+            "    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_it(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the width changes", "    return 7", "    return 8")],
+            timeout=3, limit=180)
+        self.assertIn("SECOND ASK", said, said)
+        self.assertIn("MUTATION_CHECK_TIMEOUT", said, said)
+        self.assertNotIn("NOT REPEATABLE", said, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_mutation_whose_import_hangs_names_the_deadline(self):
+        # The per-mutation `"slow"` sentence. The existing hang test
+        # puts the sleep inside a function body, so the *import* is fast
+        # and the hang lands in `_verdict` instead.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_it(self):\n"
+            "        self.assertTrue(True)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("the import sleeps", "def width():",
+              "import time\ntime.sleep(8)\n\n\ndef width():")],
+            timeout=3, limit=180)
+        verdict = self.said_about("the import sleeps", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertIn("did not finish in 3s", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertEqual(status, 1, said)
+
+    def test_a_target_with_a_null_byte_reaches_no_verdict(self):
+        # `_compiles`' `except ValueError` arm, whose comment says the
+        # uncaught exception "used to propagate out of `run()` and lose
+        # the whole run". `compile()` raises `ValueError`, not
+        # `SyntaxError`, for a source string containing a null byte.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_it", (
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        self.assertEqual(width(), 7)\n"))
+        status, said = self.measure(
+            target, "pkg.test_it",
+            [("a null byte", "    return 7", "    return 7\x00")])
+        verdict = self.said_about("a null byte", said)
+        self.assertIn("NO VERDICT", verdict, said)
+        self.assertNotIn("caught", verdict, said)
+        self.assertEqual(status, 1, said)
+        self.assertEqual(target.read_text(),
+                         "def width():\n    return 7\n",
+                         "a null-byte mutation left the target changed")
+
+    def test_a_signal_restores_the_target_and_removes_the_sidecar(self):
+        # "The original … is written back on the way out -- **including
+        # on SIGTERM and SIGINT**, which is how a harness gets killed in
+        # practice." No test sent a signal, so dropping the handlers
+        # survived -- and the cost of that is a reviewer's tree.
+        target = self.target("def width():\n    return 7\n")
+        self.module("test_slow", (
+            "import time\n"
+            "import unittest\n"
+            "\n"
+            "\n"
+            "class TestIt(unittest.TestCase):\n"
+            "    def test_the_width(self):\n"
+            "        from pkg.sut import width\n"
+            "        time.sleep(20)\n"
+            "        self.assertEqual(width(), 7)\n"))
+        child = subprocess.Popen(
+            [sys.executable, "-B", str(self.root / "mutation_check.py"),
+             "pkg/sut.py", "pkg.test_slow",
+             str(self.spec([("the width changes", "    return 7",
+                             "    return 8")]).relative_to(self.root))],
+            cwd=str(self.root), stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True,
+            env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        self.addCleanup(child.kill)
+        # Long enough to be inside the baseline run, which sleeps 20 s.
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.sidecars():
+            time.sleep(0.05)
+        self.assertTrue(self.sidecars(),
+                        "the run never reached the point where a signal "
+                        "could interrupt it")
+        child.send_signal(signal.SIGTERM)
+        said = child.communicate(timeout=60)[0]
+        self.assertIn("restored after signal", said, said)
+        self.assertEqual(target.read_text(),
+                         "def width():\n    return 7\n",
+                         "a signal left the target mutated")
+        self.assertEqual(self.sidecars(), [],
+                         "a signal left the sidecar behind: %r"
+                         % self.sidecars())
 
     def test_the_closing_baseline_check_is_made(self):
         # The docstring's first bullet: "the baseline is checked again

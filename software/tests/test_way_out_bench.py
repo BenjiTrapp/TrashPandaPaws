@@ -239,5 +239,54 @@ class TestTheCommandLine(unittest.TestCase):
         self.assertIn("optimistic", text.lower())
 
 
+class TestTheBenchsScratchIsTheSuitesTwin(unittest.TestCase):
+    """Two copies of one rule, held to the same answer.
+
+    `software/tests/way_out_scratch.py` and the bench's `_scratch` exist
+    for the same measured finding: a state directory under `/tmp` makes
+    `read_way_out_policy` refuse the block by name, so a harness that
+    used a bare `mkdtemp` measured the feature **disabled** and reported
+    the ungated numbers as results. It happened twice -- once to this
+    suite (77 CI failures and the rest passing for the wrong reason) and
+    once to the bench.
+
+    They are copies because `tools/` is not importable from a test, and
+    they already differ in their override, their prefix and the
+    exception they raise. The scratch helper's docstring called them
+    "the same function", which was false; this is the property that
+    actually has to hold of both, so the two cannot drift apart on the
+    thing they were written for.
+    """
+
+    def test_both_scratch_directories_are_accepted_by_the_reader(self):
+        from software.c2.beacon import read_way_out_policy
+        from software.tests import way_out_scratch
+
+        made = []
+
+        class Probe(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        probe = Probe()
+        made.append(("the suite's", way_out_scratch.scratch(
+            probe, "raccoon-twin-")))
+        made.append(("the bench's", bench._scratch()))
+        self.addCleanup(probe.doCleanups)
+        for whose, where in made:
+            with self.subTest(whose=whose):
+                self.assertFalse(
+                    where.startswith("/tmp/"),
+                    "%s scratch is under /tmp, which the reader refuses "
+                    "by name: %r" % (whose, where))
+                policy = read_way_out_policy({"enabled": True,
+                                              "state_dir": where})
+                self.assertTrue(
+                    policy["enabled"],
+                    "%s scratch (%r) is refused, so a harness using it "
+                    "measures a disabled feature" % (whose, where))
+                self.assertEqual(policy["state_dir"], where)
+
+
 if __name__ == "__main__":
     unittest.main()

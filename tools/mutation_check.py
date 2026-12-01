@@ -382,13 +382,31 @@ def run(target: pathlib.Path, tests: str, mutations, timeout=600):
         # binds a socket, starts a thread -- answers True then False,
         # and every mutation after it reads `NO VERDICT`, which is what
         # this function's own docstring said could never happen.
-        if target.suffix == ".py" and _importable(target,
-                                                  timeout) is not True:
-            print("  THE IMPORT PROBE IS NOT REPEATABLE -- importing this "
-                  "file twice does not answer the same way, so the probe "
-                  "cannot tell a broken mutation from a side effect",
-                  flush=True)
-            return 1
+        if target.suffix == ".py":
+            again = _importable(target, timeout)
+            if again == "slow":
+                # **The third caller.** `"slow"` was folded into
+                # `is not True` here while the other two call sites each
+                # got their own sentence -- so a target whose import
+                # sits near the deadline answered True then `"slow"` and
+                # this told the reviewer the import was *not
+                # idempotent*, sending them to look for a socket bind or
+                # a thread in a module that was merely slow. That is the
+                # defect the third answer was added to remove, left in
+                # one of its three sites: the species this review names
+                # most often, in the fix for it.
+                print("  THE IMPORT PROBE DID NOT FINISH IN %ds ON THE "
+                      "SECOND ASK -- importing this target is slower than "
+                      "the deadline, so the probe cannot tell a broken "
+                      "mutation from a slow one. Raise "
+                      "MUTATION_CHECK_TIMEOUT." % timeout, flush=True)
+                return 1
+            if again is not True:
+                print("  THE IMPORT PROBE IS NOT REPEATABLE -- importing "
+                      "this file twice does not answer the same way, so "
+                      "the probe cannot tell a broken mutation from a side "
+                      "effect", flush=True)
+                return 1
         print("  baseline green (%s%s)"
               % (why, "" if target.suffix == ".py"
                  else ", not a Python file: import not probed"), flush=True)
