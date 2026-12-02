@@ -662,6 +662,168 @@ listener_origin = {}
 listener_boot_failures = {}
 
 
+# ── The operator's own tunnel server ──
+#
+# One per deployment, categorically: one implant-facing port, one port
+# table, one key store. So unlike the listeners these two halves cannot
+# both be live, and the deployment's own file wins -- the console says
+# which one is running rather than quietly losing to the other.
+TUNNEL_STORE_FILE = "tunnel-server.json"
+
+# "yaml" | "console" | "", filled in by `tunnel_block_from`. The console
+# shows it: which half is live decides what a restart keeps without this
+# file, and where an operator goes to change it.
+tunnel_origin = {"origin": ""}
+
+# Why it did not come up at boot, if it did not. A start that never
+# produced a child leaves the supervisor reporting "configured, not
+# started", which is true and says nothing.
+tunnel_boot_failure = {}
+
+# What the console may not write, and why. The shell port range is a root
+# shell on the implant host: `configs/raccoon.yaml` carries the warning,
+# the absence of the range IS the switch, and `docs/TUNNEL.md` promises
+# that a missing range is reported as the reason rather than fixed behind
+# the operator's back. So the console reports it and the store may not
+# carry it -- a hand edit that put one there would open that port because
+# a file in the data directory said so.
+TUNNEL_SHELL_KEYS = ("shell_port_first", "shell_port_last",
+                     "shell_transcript_dir")
+
+
+def load_stored_tunnel(data_dir) -> dict:
+    """The tunnel server block the console wrote, or `{}`.
+
+    Never raises, for the reason `load_stored_listeners` does not: a file
+    this server wrote, a file an older version wrote and a file somebody
+    edited by hand all reach this function, and the worst outcome
+    available is a team server that will not start because a convenience
+    file is malformed.
+    """
+    path = Path(data_dir) / TUNNEL_STORE_FILE
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        logger.warning("%s could not be read (%s); the tunnel server "
+                       "created in the console is not in this server's "
+                       "inventory", TUNNEL_STORE_FILE, exc)
+        return {}
+    try:
+        block = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("%s is not readable as JSON (%s); the tunnel server "
+                       "created in the console is not in this server's "
+                       "inventory", TUNNEL_STORE_FILE, exc)
+        return {}
+    if not isinstance(block, dict):
+        logger.warning("%s holds %s, not a block of settings; the tunnel "
+                       "server created in the console is not in this "
+                       "server's inventory", TUNNEL_STORE_FILE,
+                       type(block).__name__)
+        return {}
+    return block
+
+
+def save_stored_tunnel(data_dir, block: dict) -> None:
+    """Write the console's tunnel server, atomically, owner-readable only.
+
+    The shape `_save_sequence_floors` and `save_stored_listeners` use: a
+    temporary file in the same directory at 0600, then `os.replace`.
+    """
+    path = Path(data_dir) / TUNNEL_STORE_FILE
+    tmp = str(path) + ".new"
+    handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(handle, json.dumps(dict(block), indent=2).encode())
+    finally:
+        os.close(handle)
+    os.replace(tmp, str(path))
+
+
+def tunnel_block_from(config, stored):
+    """The validated tunnel server block this deployment should run, or None.
+
+    One validator for both halves -- `tunnel_server_config`, the same
+    call the next start runs -- so what the console accepts the next
+    start accepts, and a refusal is the validator's own sentence with the
+    field named.
+
+    The two halves are not treated alike on failure, and the asymmetry is
+    the point. A broken block in `configs/raccoon.yaml` raises: the
+    deployment asked for a tunnel server and did not get one, and the
+    symptom of one that was silently not configured is an endpoint that
+    never appears -- which four unrelated faults also produce. A broken
+    block in the store is a warning and a drop: it is a convenience file
+    and nobody should be locked out of their own team server by one.
+    """
+    from software.c2.tunnel.supervisor import tunnel_server_config
+
+    from_yaml = tunnel_server_config(config)
+    if from_yaml is not None:
+        tunnel_origin["origin"] = "yaml"
+        return from_yaml
+
+    if not stored:
+        tunnel_origin["origin"] = ""
+        return None
+
+    present = [key for key in TUNNEL_SHELL_KEYS if stored.get(key)]
+    if present:
+        logger.warning(
+            "%s carries %s, which the console cannot write and will not "
+            "run: a shell port range is a root shell on the implant host, "
+            "and it is switched on by writing it into the "
+            "c2.tunnel_server block of raccoon.yaml and nowhere else. The "
+            "stored tunnel server is not in this server's inventory",
+            TUNNEL_STORE_FILE, ", ".join(present))
+        tunnel_origin["origin"] = ""
+        return None
+
+    try:
+        block = tunnel_server_config({"c2": {"tunnel_server": stored}})
+    except ValueError as exc:
+        logger.warning("the tunnel server in %s was refused and is not in "
+                       "this server's inventory: %s",
+                       TUNNEL_STORE_FILE, exc)
+        tunnel_origin["origin"] = ""
+        return None
+    tunnel_origin["origin"] = "console" if block is not None else ""
+    return block
+
+
+def start_stored_tunnel(supervisor, stored):
+    """Start the console's tunnel server if it was serving. The refusal, or None.
+
+    Nothing in this project started a tunnel server by itself before
+    2026-12-02, so this is the whole of the new behaviour: a block the
+    console wrote `enabled: true` into was serving when the server
+    stopped, and comes back serving.
+
+    The refusal is returned rather than raised. A port taken at boot is
+    the likeliest failure of this pass, and one unbindable tunnel server
+    must not keep an operator out of their own team server -- so the
+    caller logs what comes back and serves anyway.
+    """
+    from software.c2.listeners.errors import SupervisorError
+
+    if not isinstance(stored, dict) or not stored.get("enabled"):
+        return None
+    if supervisor is None:
+        return None
+    try:
+        supervisor.start()
+    except SupervisorError as exc:
+        refusal = ("the tunnel server was serving when this server last "
+                   "ran and did not come up: %s" % exc)
+        tunnel_boot_failure["detail"] = refusal
+        _log_event("STARTUP", refusal)
+        return refusal
+    tunnel_boot_failure.pop("detail", None)
+    return None
+
+
 def load_stored_listeners(data_dir: Path) -> list:
     """The console's listener entries, or `[]`.
 
@@ -14812,8 +14974,8 @@ def _build_supervisor(args, parser, data_dir=None):
                       server_header=server_banner())
 
 
-def _build_tunnel_supervisor(args, parser):
-    """A TunnelSupervisor for `c2.tunnel_server` in `--config`, or None.
+def _build_tunnel_supervisor(args, parser, data_dir=None):
+    """A TunnelSupervisor for the YAML block or the console's, or None.
 
     Imported here rather than at the top of the file for the reason
     `_build_supervisor` is: a deployment that configures no tunnel server
@@ -14827,23 +14989,25 @@ def _build_tunnel_supervisor(args, parser):
     egress and a proxy that refuses CONNECT; an operator chasing it has
     no way to tell those apart.
     """
-    if not args.config:
+    stored = load_stored_tunnel(data_dir) if data_dir is not None else {}
+    if not args.config and not stored:
         return None
 
     import yaml
 
-    from software.c2.tunnel.supervisor import (TunnelSupervisor,
-                                               tunnel_server_config)
+    from software.c2.tunnel.supervisor import TunnelSupervisor
 
+    config = {}
+    if args.config:
+        try:
+            with open(args.config) as handle:
+                config = yaml.safe_load(handle) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            parser.error("could not read %s: %s" % (args.config, exc))
     try:
-        with open(args.config) as handle:
-            config = yaml.safe_load(handle) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        parser.error("could not read %s: %s" % (args.config, exc))
-    try:
-        block = tunnel_server_config(config)
+        block = tunnel_block_from(config, stored)
     except ValueError as exc:
-        parser.error("%s: %s" % (args.config, exc))
+        parser.error("%s: %s" % (args.config or TUNNEL_STORE_FILE, exc))
     if block is None:
         return None
     return TunnelSupervisor(block, Path(args.data_dir),
@@ -15026,7 +15190,7 @@ def main():
         "start_time": time.time(),
     }
     supervisor = _build_supervisor(args, parser, data_dir)
-    tunnel_supervisor = _build_tunnel_supervisor(args, parser)
+    tunnel_supervisor = _build_tunnel_supervisor(args, parser, data_dir)
     carrier_supervisor = _build_carrier_supervisor(args, parser)
     app = create_app(crypto, operator_token, data_dir, server_config=srv_config,
                      operator_port=args.operator_port if split else None,
@@ -15034,6 +15198,23 @@ def main():
                      supervisor=supervisor,
                      tunnel_supervisor=tunnel_supervisor,
                      carrier_supervisor=carrier_supervisor)
+
+    # What this app is managing, for the teardown below: a create route
+    # can build a supervisor `main` never saw, and a tunnel child left
+    # behind holds the implant-facing port and every build's PSK in
+    # memory. The listeners learned this on 2026-12-02; the tunnel is the
+    # one place it was not applied.
+    app.raccoon_tunnel_supervisor = tunnel_supervisor
+
+    # The tunnel server the console had serving, for the same reason the
+    # listeners' pass exists. Only the console's: a YAML block with
+    # `enabled: true` still binds nothing at boot, which is what it has
+    # always done.
+    if tunnel_supervisor is not None:
+        refusal = start_stored_tunnel(tunnel_supervisor,
+                                      load_stored_tunnel(data_dir))
+        if refusal:
+            logger.warning("%s", refusal)
 
     # The listeners the console had serving when this server last ran.
     # Only the console's: a YAML listener with `enabled: true` still binds
@@ -15127,8 +15308,12 @@ def main():
         # implant-facing port and every build's PSK in memory. Left
         # behind it would keep that port against the next start, and the
         # operator would have no panel to stop it from.
-        if tunnel_supervisor is not None:
-            tunnel_supervisor.stop_all()
+        # Read off the app, not from the local: a create on a server
+        # started with neither half builds one `main` never held.
+        running_tunnel = getattr(app, "raccoon_tunnel_supervisor",
+                                 tunnel_supervisor)
+        if running_tunnel is not None:
+            running_tunnel.stop_all()
         # The carriers are children too, and a `gs-netcat` left behind
         # holds its implant's address on the relay network: the next
         # start under that secret would be paired against the orphan, so
