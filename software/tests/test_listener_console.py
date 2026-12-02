@@ -290,12 +290,23 @@ class TestNothingIsLeftHoldingAPort(unittest.TestCase):
         tail = source[source.index("servers[0].serve_forever()"):]
         teardown = tail[:tail.index("\ndef ")]
 
+        # A count, and then the three names. Not `"%s.stop_all()" % which`
+        # per supervisor, which is what this asserted first and what
+        # `carrier_supervisor.stop_all()` satisfies for `supervisor` by
+        # substring -- so the fence went on passing while the tunnel arm
+        # was rewritten to read the app through a differently named local
+        # and could have stopped calling anything at all.
+        self.assertEqual(teardown.count(".stop_all()"), 3,
+                         "the teardown makes %d stop_all calls; this "
+                         "server spawns three kinds of child -- the "
+                         "listeners, the tunnel server and the gsocket "
+                         "carriers" % teardown.count(".stop_all()"))
         for which in ("tunnel_supervisor", "carrier_supervisor",
                       "supervisor"):
             with self.subTest(supervisor=which):
-                self.assertIn("%s.stop_all()" % which, teardown,
-                              "%s is left running when the team server "
-                              "stops" % which)
+                self.assertIn(which, teardown,
+                              "%s is not even mentioned where the team "
+                              "server stops" % which)
 
     def test_it_reads_the_supervisor_the_routes_may_have_built(self):
         # `api_listener_create` builds one on demand when a server was

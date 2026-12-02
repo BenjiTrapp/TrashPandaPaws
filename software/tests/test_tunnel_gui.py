@@ -149,6 +149,13 @@ class _FakeTunnelSupervisor:
         self.state = "stopped"
         return self.status()
 
+    def stop_all(self):
+        # What `main()`'s teardown and the remove route call. Recorded
+        # rather than ignored: a test that asserts the teardown reached
+        # the supervisor needs to see it here.
+        self.calls.append("stop_all")
+        self.state = "stopped"
+
 
 def _endpoint(identity="a1b2c3d4e5f6", **over):
     """One `TunnelServer.endpoints()` row as the child reports it.
@@ -1298,7 +1305,14 @@ class TestTheTunnelRoutes(_RouteCase):
             with self.subTest(path=path):
                 reply = client.post(path, headers=self.auth())
                 self.assertEqual(reply.status_code, 409)
-                self.assertIn("no tunnel server", reply.get_json()["error"])
+                # Naming the absent object is half of it; the other half
+                # is the control that makes one, which this panel grew
+                # on 2026-12-02. Before that the refusal said "add a
+                # block to raccoon.yaml and restart the team server" and
+                # there was nothing on the screen that could.
+                said = reply.get_json()["error"]
+                self.assertIn("No tunnel server", said)
+                self.assertIn("New tunnel server", said)
 
     def test_an_unlinked_endpoint_is_shown_as_unlinked_not_hidden(self):
         # A Pi started from systemd has no fleet member above it, and that
@@ -1420,6 +1434,13 @@ class TestTheSocketPolicy(unittest.TestCase):
         self.assertEqual(cover[0], 200)
 
         for method, path in (("GET", "/api/server/tunnel"),
+                             # Create and remove, which came with the
+                             # console: one of them can spawn a child
+                             # that binds the implant-facing port, so a
+                             # beacon reaching it would be a beacon
+                             # configuring the server it talks to.
+                             ("POST", "/api/server/tunnel"),
+                             ("DELETE", "/api/server/tunnel"),
                              ("POST", "/api/server/tunnel/start"),
                              ("POST", "/api/server/tunnel/stop"),
                              ("POST", "/api/server/tunnel/endpoint/x/stop")):

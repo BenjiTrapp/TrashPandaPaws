@@ -352,5 +352,348 @@ class TestNothingIsLeftHoldingTheImplantFacingPort(unittest.TestCase):
                       "nothing publishes the tunnel supervisor on the app")
 
 
+class _RouteCase(unittest.TestCase):
+    """A test client over a fresh data directory, and the globals reset.
+
+    `tunnel_origin` and `yaml_tunnel_block` are module level, the way
+    `listener_origin` and `yaml_listener_entries` are: one deployment has
+    one tunnel server, and which half configured it is a property of the
+    deployment rather than of a request. Reset around every test so that
+    the order these run in cannot decide what they see.
+    """
+
+    TOKEN = "operator-token-for-tests"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.data_dir = Path(self._tmp.name)
+        for store in (server_mod.agents, server_mod.task_queues,
+                      server_mod.history, server_mod.results):
+            self.addCleanup(store.clear)
+            store.clear()
+        self.addCleanup(server_mod.tunnel_boot_failure.clear)
+        self.addCleanup(server_mod.yaml_tunnel_block.clear)
+        server_mod.tunnel_boot_failure.clear()
+        server_mod.yaml_tunnel_block.clear()
+        server_mod.tunnel_origin["origin"] = ""
+
+    def client(self, supervisor=None):
+        from software.c2.server import ServerCrypto, create_app
+
+        self.app = create_app(ServerCrypto(b"k" * 32), self.TOKEN,
+                              self.data_dir, tunnel_supervisor=supervisor)
+        self.addCleanup(self._stop_whatever_was_built)
+        return self.app.test_client()
+
+    def _stop_whatever_was_built(self):
+        made = getattr(self.app, "raccoon_tunnel_supervisor", None)
+        if made is not None:
+            made.stop_all()
+
+    def auth(self):
+        return {"Authorization": "Bearer %s" % self.TOKEN}
+
+    def yaml_configures_one(self, block=None):
+        """What a deployment with a `c2.tunnel_server` block looks like.
+
+        Through `tunnel_block_from`, which is the call `main()` makes:
+        the route reads what that left behind rather than being told
+        separately, so a test cannot set up a world the boot cannot.
+        """
+        block = block or _block(bind_port=18010)
+        return server_mod.tunnel_block_from(_config(block), {})
+
+    def stored_block(self):
+        return server_mod.load_stored_tunnel(self.data_dir)
+
+
+class TestCreatingOne(_RouteCase):
+    """`POST /api/server/tunnel`: a tunnel server without an editor.
+
+    The panel's four instructions to edit `raccoon.yaml` and restart are
+    what this replaces. The validator is the same one the next start
+    runs, so what this accepts the next start accepts, and every refusal
+    an operator reads is that validator's own sentence.
+    """
+
+    def test_a_created_server_appears_and_is_stored(self):
+        client = self.client()
+        block = _block()
+
+        made = client.post("/api/server/tunnel", json=block,
+                           headers=self.auth())
+
+        self.assertEqual(made.status_code, 201, made.get_data(as_text=True))
+        self.assertEqual(self.stored_block()["bind_port"], block["bind_port"])
+        # Created and not started: nothing binds until Start, the way a
+        # created listener binds nothing.
+        self.assertFalse(self.stored_block().get("enabled"))
+        seen = client.get("/api/server/tunnel", headers=self.auth()).get_json()
+        self.assertEqual(seen["server"]["state"], "stopped")
+        self.assertEqual(seen["server"]["bind_port"], block["bind_port"])
+        self.assertEqual(seen["origin"], "console")
+
+    def test_the_second_create_is_refused_because_there_is_one(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+
+        again = client.post("/api/server/tunnel", json=_block(),
+                            headers=self.auth())
+
+        self.assertEqual(again.status_code, 409)
+        self.assertIn("one tunnel server", again.get_json()["error"])
+
+    def test_create_and_start_starts_it(self):
+        client = self.client()
+
+        made = client.post("/api/server/tunnel",
+                           json=dict(_block(), start=True),
+                           headers=self.auth())
+
+        self.assertEqual(made.status_code, 201, made.get_data(as_text=True))
+        self.assertNotIn("start_refused", made.get_json())
+        self.assertEqual(made.get_json()["server"]["state"], "running")
+        # And it is remembered as serving, which is what brings it back.
+        self.assertTrue(self.stored_block()["enabled"])
+
+    def test_create_and_start_on_a_taken_port_keeps_the_block(self):
+        # Focus 1. Created, not started, and both facts come back: an
+        # operator who has to free a port should not also have to
+        # describe the server again.
+        held = socket.socket()
+        self.addCleanup(held.close)
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+        client = self.client()
+        block = dict(_block(bind_port=held.getsockname()[1]), start=True)
+
+        made = client.post("/api/server/tunnel", json=block,
+                           headers=self.auth())
+
+        self.assertEqual(made.status_code, 201, made.get_data(as_text=True))
+        self.assertIn("start_refused", made.get_json())
+        self.assertEqual(self.stored_block()["bind_port"], block["bind_port"])
+        self.assertFalse(self.stored_block().get("enabled"),
+                         "a server that never started must not be "
+                         "remembered as serving")
+
+    def test_the_validators_sentence_comes_back_unchanged(self):
+        from software.c2.tunnel.supervisor import tunnel_server_config
+
+        bad = _block(bind_port=99999)
+        try:
+            tunnel_server_config(_config(bad))
+        except ValueError as exc:
+            expected = str(exc)
+        else:                                 # pragma: no cover - guard
+            self.fail("the validator accepted port 99999")
+
+        refused = self.client().post("/api/server/tunnel", json=bad,
+                                     headers=self.auth())
+
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(refused.get_json()["error"], expected)
+
+    def test_a_reversed_socks_range_is_refused(self):
+        refused = self.client().post(
+            "/api/server/tunnel",
+            json=_block(socks_port_first=19099, socks_port_last=19050),
+            headers=self.auth())
+
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("socks_port_first", refused.get_json()["error"])
+        self.assertEqual(self.stored_block(), {})
+
+    def test_a_shell_range_in_the_request_is_refused_by_name(self):
+        for key, value in (("shell_port_first", 19100),
+                           ("shell_port_last", 19149),
+                           ("shell_transcript_dir", "/tmp/t")):
+            with self.subTest(key=key):
+                refused = self.client().post(
+                    "/api/server/tunnel", json=_block(**{key: value}),
+                    headers=self.auth())
+
+                self.assertEqual(refused.status_code, 400)
+                said = refused.get_json()["error"]
+                self.assertIn(key, said)
+                self.assertIn("root shell", said)
+                self.assertIn("raccoon.yaml", said)
+                self.assertEqual(self.stored_block(), {})
+
+    def test_creating_one_while_the_yaml_configures_one_is_refused(self):
+        self.yaml_configures_one()
+        client = self.client()
+
+        refused = client.post("/api/server/tunnel", json=_block(),
+                              headers=self.auth())
+
+        self.assertEqual(refused.status_code, 409)
+        said = refused.get_json()["error"]
+        self.assertIn("raccoon.yaml", said)
+        self.assertEqual(self.stored_block(), {},
+                         "a refused create wrote the store anyway")
+
+    def test_a_body_that_is_not_an_object_is_refused(self):
+        refused = self.client().post("/api/server/tunnel", json=[1, 2],
+                                     headers=self.auth())
+
+        self.assertEqual(refused.status_code, 400)
+
+    def test_an_unauthenticated_create_creates_nothing(self):
+        refused = self.client().post("/api/server/tunnel", json=_block())
+
+        self.assertEqual(refused.status_code, 401)
+        self.assertEqual(self.stored_block(), {})
+
+
+class TestRemovingOne(_RouteCase):
+    """`DELETE /api/server/tunnel`: only what the console created."""
+
+    def test_delete_after_stop_takes_it_from_the_file(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+
+        gone = client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(gone.status_code, 200, gone.get_data(as_text=True))
+        self.assertEqual(self.stored_block(), {})
+        seen = client.get("/api/server/tunnel", headers=self.auth()).get_json()
+        self.assertEqual(seen["server"]["state"], "unconfigured")
+        self.assertEqual(seen["origin"], "")
+
+    def test_delete_while_running_is_refused(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=dict(_block(), start=True),
+                    headers=self.auth())
+
+        refused = client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("running", refused.get_json()["error"])
+        self.assertNotEqual(self.stored_block(), {})
+
+    def test_a_yaml_block_cannot_be_deleted_from_the_console(self):
+        # It would come straight back on the next start, and a control
+        # that appeared to remove it would have lied about what it did.
+        block = self.yaml_configures_one()
+        from software.c2.tunnel.supervisor import TunnelSupervisor
+
+        supervisor = TunnelSupervisor(block, self.data_dir)
+        self.addCleanup(supervisor.stop_all)
+        client = self.client(supervisor)
+
+        refused = client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(refused.status_code, 409)
+        said = refused.get_json()["error"]
+        self.assertIn("raccoon.yaml", said)
+
+    def test_deleting_what_was_never_created_is_404(self):
+        refused = self.client().delete("/api/server/tunnel",
+                                       headers=self.auth())
+
+        self.assertEqual(refused.status_code, 404)
+
+
+class TestWhatTheAnswerCarries(_RouteCase):
+    """The three fields the console's server strip is drawn from."""
+
+    def _fake(self, **kw):
+        from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
+
+        return _FakeTunnelSupervisor(**kw)
+
+    def test_the_answer_carries_origin_and_the_boot_failure(self):
+        server_mod.tunnel_boot_failure["detail"] = "port 8446 was taken"
+        self.yaml_configures_one()
+
+        body = self.client(self._fake()).get(
+            "/api/server/tunnel", headers=self.auth()).get_json()
+
+        self.assertEqual(body["origin"], "yaml")
+        self.assertEqual(body["boot_failure"], "port 8446 was taken")
+        self.assertFalse(body["stored"])
+
+    def test_stored_says_whether_remove_can_work(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+
+        body = client.get("/api/server/tunnel",
+                          headers=self.auth()).get_json()
+
+        self.assertTrue(body["stored"])
+
+    def test_two_reads_in_a_second_ask_the_child_once(self):
+        # `TunnelSupervisor.status()` asks the child's control socket with
+        # a timeout while holding its lock, and this panel is about to be
+        # polled every two seconds by every open tab.
+        fake = self._fake()
+        client = self.client(fake)
+
+        client.get("/api/server/tunnel", headers=self.auth())
+        client.get("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(fake.calls.count("status"), 1)
+
+    def test_a_start_is_seen_at_once_despite_the_cache(self):
+        # A cache that outlived a state change this operator caused would
+        # make the console report the opposite of what just happened.
+        fake = self._fake(state="stopped")
+        client = self.client(fake)
+        client.get("/api/server/tunnel", headers=self.auth())
+
+        client.post("/api/server/tunnel/start", headers=self.auth())
+        body = client.get("/api/server/tunnel",
+                          headers=self.auth()).get_json()
+
+        self.assertEqual(body["server"]["state"], "running")
+
+    def test_the_empty_state_points_at_the_console_not_the_yaml(self):
+        body = self.client().get("/api/server/tunnel",
+                                 headers=self.auth()).get_json()
+
+        said = body["detail"]
+        self.assertIn("New tunnel server", said)
+        self.assertLess(said.index("New tunnel server"),
+                        said.index("raccoon.yaml"),
+                        "the empty state still points at the file before "
+                        "the control that can do something")
+        self.assertNotIn("restart the team server", said,
+                         "the sentence that sent an operator to an editor "
+                         "is still here")
+        self.assertIn("raccoon.yaml", said,
+                      "the deployment's own half is still named")
+        self.assertIn("root shell", said,
+                      "nothing says why the shell range is not here")
+
+    def test_no_route_carries_the_psk_or_the_control_token(self):
+        """The two secrets that are not the operator's to see.
+
+        The SOCKS and shell passwords *are* in the answer and belong
+        there -- they are what the operator pastes into a proxy client,
+        and the card exists to show them. The PSK and the control token
+        are a different kind of thing: one authenticates implants to the
+        tunnel, the other authenticates this server to its own child,
+        and neither is ever typed by a person. The existing fence holds
+        this for the two old routes; these are the new ones.
+        """
+        from software.tests.test_tunnel_gui import _endpoint
+
+        fake = self._fake(endpoints=[_endpoint()])
+        fake.control_token = "control-token-not-for-the-panel"
+        client = self.client(fake)
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+
+        for method, path in (("get", "/api/server/tunnel"),
+                             ("post", "/api/server/tunnel"),
+                             ("delete", "/api/server/tunnel")):
+            with self.subTest(path="%s %s" % (method.upper(), path)):
+                body = getattr(client, method)(
+                    path, headers=self.auth()).get_data(as_text=True)
+                self.assertNotIn(fake.control_token, body)
+                self.assertNotIn("psk", body.lower())
+
+
 if __name__ == "__main__":
     unittest.main()
