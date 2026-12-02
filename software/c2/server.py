@@ -7731,6 +7731,7 @@ header .info{font-size:11px;color:var(--text2)}
       </div>
       <div class="tc-strip" id="tc-server"></div>
       <div class="lc-tools">
+        <button type="button" class="lc-primary" onclick="showTunnelNew()"><svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg> New tunnel server</button>
         <button type="button" onclick="tunnelAction('start')">Start</button>
         <button type="button" onclick="tunnelAction('stop')">Stop</button>
         <button type="button" onclick="tunnelRemove()">Remove</button>
@@ -12089,6 +12090,117 @@ async function tunnelRemove(){
     toast("error", "Remove", esc(String(e.message || e)), 8000);
   }
   await refreshTunnel();
+}
+
+// ── New tunnel server ──
+//
+// One field outside the fold, because one is what a tunnel server cannot
+// be guessed without: the port its endpoints dial. Everything else has a
+// defensible default -- the loopback SOCKS range, the keepalive, the bind
+// host -- and is inside it.
+//
+// What is not here is the shell port range. A shell port is a root shell
+// on the implant host; its absence is the switch, and this form says so
+// and names the two settings and the file they go in. An input that
+// cannot work is worse than none, and this one would open that port.
+
+async function showTunnelNew(){
+  const overlay = document.createElement("div");
+  overlay.className = "loot-overlay";
+  overlay.onclick = e => { if(e.target === overlay) overlay.remove(); };
+  const panel = document.createElement("div");
+  panel.className = "loot-panel lc-new tc-new";
+  panel.style.minWidth = "420px";
+  panel.style.maxWidth = "540px";
+  panel.innerHTML = '<h2>' + ico("plug") + ' New tunnel server</h2>'
+    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">' + ico("close") + '</button>'
+    + '<p style="font-size:11px;color:var(--text2);margin:0 0 10px">'
+    + 'Checked by the same validator the next start uses, so what this '
+    + 'accepts the next start accepts. Kept in this server\'s data '
+    + 'directory, not in raccoon.yaml, and it comes back serving after a '
+    + 'restart. There is one tunnel server per deployment.</p>'
+    + '<label>Bind port <input id="tc-new-port" type="number" min="1" max="65535" value="8446"></label>'
+    + '<details>'
+    + '<summary>More</summary>'
+    + '<label>Bind host <input id="tc-new-host" value="0.0.0.0"></label>'
+    + '<div class="lc-two">'
+    + '<label>SOCKS first <input id="tc-new-socks-first" type="number" min="1" max="65535" value="19050"></label>'
+    + '<label>SOCKS last <input id="tc-new-socks-last" type="number" min="1" max="65535" value="19099"></label>'
+    + '</div>'
+    + '<p class="lc-note">One SOCKS port per endpoint, on this server\'s '
+    + 'loopback. The range bounds how many endpoints can be served at '
+    + 'once.</p>'
+    + '<label>Keepalive seconds <input id="tc-new-keepalive" type="number" min="1" value="30"></label>'
+    + '</details>'
+    // Always visible, inside the fold or out of it: the one setting this
+    // form deliberately does not offer, and where it goes instead.
+    + '<p class="lc-note">No shell port is opened. A shell port is a '
+    + '<strong>root shell on the implant host</strong>, so it is switched '
+    + 'on by writing <code>shell_port_first</code> and '
+    + '<code>shell_port_last</code> into the <code>c2.tunnel_server</code> '
+    + 'block of <code>raccoon.yaml</code> and restarting the team server. '
+    + 'This form will not write it.</p>'
+    + '<div id="tc-new-refusal"></div>'
+    + '<div class="lc-actions">'
+    + '<button type="button" class="lc-primary" onclick="tunnelCreate(true)">Create and start</button>'
+    + '<button type="button" onclick="tunnelCreate(false)">Create</button>'
+    + '</div>';
+  overlay.appendChild(panel);
+  document.body.appendChild(overlay);
+  const port = document.getElementById("tc-new-port");
+  if(port) port.focus();
+}
+
+async function tunnelCreate(startIt){
+  const panel = document.querySelector(".tc-new");
+  if(!panel) return;
+  const refusal = document.getElementById("tc-new-refusal");
+  const buttons = panel.querySelectorAll(".lc-actions button");
+  const value = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  refusal.innerHTML = "";
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    const r = await fetch("/api/server/tunnel", {
+      method: "POST",
+      headers: Object.assign({"Content-Type": "application/json"}, H()),
+      body: JSON.stringify({
+        bind_host: value("tc-new-host") || "0.0.0.0",
+        bind_port: Number(value("tc-new-port")),
+        socks_port_first: Number(value("tc-new-socks-first")),
+        socks_port_last: Number(value("tc-new-socks-last")),
+        keepalive_seconds: Number(value("tc-new-keepalive")),
+        start: !!startIt,
+      }),
+    });
+    const body = await r.json();
+    if(!r.ok){
+      // The validator's own sentence, unchanged. A second opinion
+      // written here would be a second validator, and two drift.
+      refusal.innerHTML = '<p class="lc-refusal">'
+        + esc(body.error || "refused") + '</p>';
+      return;
+    }
+    if(body.start_refused){
+      // Created, not started, and both facts said: an operator who has
+      // to free a port should not also have to describe the server
+      // again, and the block is already saved.
+      toast("warning", "Created, not started", esc(body.start_refused),
+            10000);
+    } else {
+      toast("success", "Tunnel server created",
+            esc(value("tc-new-host") + ":" + value("tc-new-port")), 5000);
+    }
+    panel.closest(".loot-overlay").remove();
+    await refreshTunnel();
+  } catch(e) {
+    refusal.innerHTML = '<p class="lc-refusal">'
+      + esc(String(e.message || e)) + '</p>';
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
 }
 
 // ── The header's pills, and the one poll that feeds them ──

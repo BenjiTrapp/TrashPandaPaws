@@ -1624,18 +1624,30 @@ class TestTheTunnelPanel(unittest.TestCase):
         for field in ("endpoint_crypto", "server_crypto"):
             self.assertIn("esc(String(row.%s" % field, self.body,
                           "row.%s reaches the page unescaped" % field)
-        self.assertNotIn('onclick="tunnel', self.body,
-                         "a handler body is built as a string")
-        self.assertIn("addEventListener", self.body)
-        # The console's toolbar does use `onclick`, in the page's own
-        # static markup, and every argument there is a literal written
-        # here: nothing from a row reaches an attribute.
+        self.assertIn("addEventListener", self.body,
+                       "no row handler is attached in JavaScript")
+        # `onclick` is allowed where its argument is a literal written
+        # here -- the toolbar's `tunnelAction('start')`, the form's
+        # `tunnelCreate(true)` -- and nowhere else. What the hardening
+        # pass of November 2026 removed from this file is the other kind:
+        # a handler body assembled around a value from outside this
+        # process, which an identity, a hostname and a refusal all are.
+        # So the ban is on interpolation inside the attribute rather than
+        # on the attribute.
         view = self.page[self.page.index('<div id="tunnel-view"'):]
         view = view[:view.index('<div class="lc-table-wrap">')]
-        for found in re.finditer(r'onclick="([^"]*)"', view):
-            with self.subTest(handler=found.group(1)):
-                self.assertNotIn("+", found.group(1))
-                self.assertNotIn("${", found.group(1))
+        for where, text in (("the toolbar", view),
+                            ("the console's own script", self.body)):
+            for found in re.finditer(r"""onclick=\\?["']([^"']*)""", text):
+                handler = found.group(1)
+                if "tunnel" not in handler.lower():
+                    continue
+                with self.subTest(where=where, handler=handler):
+                    for interpolation in ("' +", "+ '", "${", "row."):
+                        self.assertNotIn(
+                            interpolation, handler,
+                            "a handler body is built around a value from "
+                            "outside this process")
 
     def test_the_panel_names_the_socks_credential_for_proxychains(self):
         # The port authenticates per RFC 1929, so the operator needs the

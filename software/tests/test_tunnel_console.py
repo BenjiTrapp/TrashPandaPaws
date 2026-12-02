@@ -1049,5 +1049,123 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertIn("on", chosen)
 
 
+class TestTheNewTunnelServerForm(unittest.TestCase):
+    """What the form asks for, and the one thing it will not ask for.
+
+    The shell port range is a root shell on the implant host. Its
+    absence is the switch, `configs/raccoon.yaml` carries the warning,
+    and `docs/TUNNEL.md` promises in so many words that a missing range
+    is reported as the reason rather than fixed behind the operator's
+    back. So this form has no field for it and says where it goes -- an
+    input that cannot work is worse than none, and this one would open
+    that port if it did.
+    """
+
+    def test_the_form_asks_for_a_port_and_nothing_else_outside_the_fold(self):
+        form = _function("showTunnelNew")
+        outside = form[:form.index("<details>")]
+
+        self.assertIn('id="tc-new-port"', outside,
+                      "the bind port is not the field asked first")
+        inputs = re.findall(r'<(?:input|select) id="(tc-new-[a-z-]+)"',
+                            outside)
+        self.assertEqual(inputs, ["tc-new-port"],
+                         "the quick path asks for more than the one thing "
+                         "a tunnel server cannot be guessed without: %s"
+                         % inputs)
+
+    def test_the_socks_range_is_proposed_and_editable(self):
+        form = _function("showTunnelNew")
+
+        for field in ("tc-new-socks-first", "tc-new-socks-last"):
+            with self.subTest(field=field):
+                self.assertIn('id="%s"' % field, form)
+                self.assertNotIn('id="%s" readonly' % field, form)
+        self.assertIn("19050", form, "no SOCKS range is proposed")
+        self.assertIn("19099", form)
+
+    def test_the_form_says_the_shell_range_is_a_file_act(self):
+        form = _function("showTunnelNew")
+
+        self.assertIn("root shell", form,
+                      "the form does not say what the shell range is")
+        self.assertIn("raccoon.yaml", form,
+                      "the form does not say where the shell range goes")
+        for key in ("shell_port_first", "shell_port_last"):
+            with self.subTest(key=key):
+                self.assertIn(key, form,
+                              "the form does not name the setting an "
+                              "operator has to search raccoon.yaml for")
+
+    def test_the_form_offers_no_shell_range_field(self):
+        form = _function("showTunnelNew")
+        fields = re.findall(r'<(?:input|select) id="([a-z0-9-]+)"', form)
+
+        for field in fields:
+            with self.subTest(field=field):
+                self.assertNotIn("shell", field,
+                                 "the form offers a shell field; the shell "
+                                 "port range is the one setting on this "
+                                 "screen that is not the console's to "
+                                 "write")
+        sent = _function("tunnelCreate")
+        for key in ("shell_port_first", "shell_port_last",
+                    "shell_transcript_dir"):
+            with self.subTest(key=key):
+                self.assertNotIn(key, sent,
+                                 "the create request carries %s" % key)
+
+    def test_create_and_create_and_start_are_two_buttons(self):
+        form = _function("showTunnelNew")
+
+        self.assertIn("tunnelCreate(true)", form)
+        self.assertIn("tunnelCreate(false)", form)
+        self.assertLess(form.index("tunnelCreate(true)"),
+                        form.index("tunnelCreate(false)"),
+                        "Create and start is not the primary action")
+
+    def test_a_refusal_is_shown_verbatim_in_the_form(self):
+        body = _function("tunnelCreate")
+
+        self.assertIn('id="tc-new-refusal"', _function("showTunnelNew"))
+        self.assertIn("lc-refusal", body)
+        self.assertIn("esc(body.error", body,
+                      "the refusal is not the validator's own sentence")
+        self.assertNotIn("Invalid", body,
+                         "a second opinion is written here; two validators "
+                         "drift")
+
+    def test_a_start_that_failed_is_said_and_the_form_still_closes(self):
+        # Created, not started. An operator who has to free a port should
+        # not also have to describe the server again, and the toast is
+        # where the route's `start_refused` reaches them.
+        body = _function("tunnelCreate")
+
+        self.assertIn("start_refused", body)
+        at = body.index("start_refused")
+        self.assertIn("toast(", body[at:at + 300])
+
+    def test_the_button_that_opens_it_is_in_the_consoles_own_bar(self):
+        page = _page()
+        view = page[page.index('<div id="tunnel-view"'):]
+        view = view[:view.index('<div class="lc-table-wrap">')]
+
+        self.assertIn("showTunnelNew()", view)
+        self.assertIn("New tunnel server", view)
+        self.assertIn("lc-primary", view,
+                      "the one control that makes something is not the "
+                      "primary one")
+
+    def test_the_button_is_refused_when_there_already_is_one(self):
+        # One tunnel server per deployment, so New is not a second one.
+        tools = _function("tunnelRenderTools")
+
+        self.assertIn('indexOf("New")', tools)
+        at = tools.index('indexOf("New")')
+        self.assertIn("exists", tools[at:at + 160],
+                      "New is offered while a tunnel server already "
+                      "exists, and the route would refuse it")
+
+
 if __name__ == "__main__":
     unittest.main()
