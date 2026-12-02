@@ -226,6 +226,50 @@ class TestTheDnsTokenRuleHasOneHome(unittest.TestCase):
             server_mod.refuse_dns_without_token(self._specs("https"), None))
 
 
+class TestTheDemoEnvironmentIsNotADifferentServer(unittest.TestCase):
+    """The environment every first look and every figure comes from.
+
+    `tools/demo_env.py` builds its own `Supervisor` rather than going
+    through `_build_supervisor`, and it was built without a
+    `server_header`. So every HTTPS listener in the demo environment
+    answered with no `Server` header while the team server beside it
+    answered `Werkzeug/3.1.8 Python/3.9.6` -- the one difference this
+    transport exists not to have, in the one place somebody is most
+    likely to look for it. Measured live on 2026-12-02 with `curl -X
+    TRACE` against both sockets, after the review.
+    """
+
+    def test_it_hands_its_listeners_the_servers_own_banner(self):
+        source = (Path(__file__).resolve().parents[2]
+                  / "tools" / "demo_env.py").read_text()
+        built = source[source.index("self.supervisor = Supervisor("):]
+        built = built[:built.index("\n\n")]
+
+        self.assertIn("server_header=", built,
+                      "the demo environment's listeners answer under a "
+                      "different banner from the server they front")
+
+    def test_every_place_that_builds_one_passes_it(self):
+        # Three call sites now: the startup path, the create route's
+        # on-demand one, and the demo environment. A fourth that forgot
+        # would be invisible until somebody ran curl against it.
+        import re
+
+        for where in (Path(__file__).resolve().parents[1] / "c2" / "server.py",
+                      Path(__file__).resolve().parents[2] / "tools"
+                      / "demo_env.py"):
+            source = where.read_text()
+            # A word boundary, or `CarrierSupervisor(` matches inside its
+            # own name: the first version of this reported the carrier
+            # supervisor, which takes no banner and should not.
+            for found in re.finditer(r"(?<![A-Za-z])Supervisor\(", source):
+                call = source[found.start():found.start() + 400]
+                with self.subTest(file=where.name, at=found.start()):
+                    self.assertIn("server_header", call,
+                                  "a Supervisor is built without the "
+                                  "banner its https children answer under")
+
+
 class TestNothingIsLeftHoldingAPort(unittest.TestCase):
     """The listeners are children too, and now they start by themselves.
 

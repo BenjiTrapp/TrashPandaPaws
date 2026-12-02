@@ -32,7 +32,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from werkzeug.serving import make_server
 
 from software.c2.beacon import Beacon
-from software.c2.server import ServerCrypto, agents, create_app
+from software.c2.server import (ServerCrypto, agents, create_app,
+                                server_banner)
 from software.c2.listeners.registry import ListenerSpec
 from software.c2.listeners.supervisor import Supervisor
 from tools import listener_lab as lab
@@ -199,7 +200,17 @@ class DemoEnv:
                 # started below ask their resolver on this port for as long
                 # as the environment runs.
                 lab.set_resolver_port(port)
-        self.supervisor = Supervisor(specs, listener_token=self.listener_token)
+        # The banner its https children answer under, which has to be the
+        # one the team server beside them answers under: this environment
+        # builds its own Supervisor rather than going through
+        # `_build_supervisor`, and without this every HTTPS listener here
+        # sent no `Server` header while the server sent
+        # `Werkzeug/3.1.8 Python/3.9.6`. Measured with `curl -X TRACE`
+        # against both sockets on 2026-12-02 -- in the one environment
+        # every first look and every documentation figure comes from.
+        self.supervisor = Supervisor(
+            specs, listener_token=self.listener_token,
+            server_header=server_banner())
         for spec in specs:
             self.listeners[spec.transport] = self.supervisor.start(spec.name)
         return self.listeners
