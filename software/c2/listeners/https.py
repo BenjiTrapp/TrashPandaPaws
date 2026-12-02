@@ -118,7 +118,17 @@ class HttpsListener:
     # operator can read: `max_body_bytes` times `max_connections`. A
     # deployment that needs more says so in its settings.
     max_body_bytes = 16 * 1024 * 1024
-    max_connections = 32
+    # Concurrent *relays*, which is what this actually bounds: it is
+    # acquired in the request handler, after the connection exists and
+    # before the body is read, so it caps what this process can be made
+    # to hold rather than how many sockets it accepts. It was called
+    # `max_connections` until a reviewer measured 200 open connections
+    # against it on 2026-12-02 and found 202 threads and a 201st request
+    # served. The thread count is deliberately left alone: werkzeug's
+    # server does not bound it either, and a listener that refused under
+    # load where the team server does not would be distinguishable from
+    # it -- which is the one thing this transport may not be.
+    max_in_flight = 32
 
     def __init__(self, bind_host: str, bind_port: int, *, relay_url: str,
                  cert_file: str = "", key_file: str = "",
@@ -148,7 +158,7 @@ class HttpsListener:
         self._exchanges = 0
         self._covers = 0
         self._lock = threading.Lock()
-        self._in_flight = threading.BoundedSemaphore(self.max_connections)
+        self._in_flight = threading.BoundedSemaphore(self.max_in_flight)
 
         # A pre-bound socket, for socket activation: systemd or dockerd
         # holds port 443 and hands the descriptor over, so this process
@@ -290,6 +300,20 @@ class _ThreadedHttpServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     listener = None                    # type: Optional[HttpsListener]
 
+    def handle_error(self, request, client_address):
+        """A failed exchange, said in one line and not as a traceback.
+
+        `log_message` below is overridden because the supervisor keeps
+        this process's stderr and reads its tail when the child dies, so
+        a request log would push every real reason off the end of it.
+        `socketserver.BaseServer.handle_error` bypasses that and prints a
+        whole traceback to stderr: measured at roughly 3000 lines from 200
+        clients resetting mid-request, which is the same harm by another
+        route. Found by a reviewer on 2026-12-02.
+        """
+        logger.debug("exchange with %r failed", client_address,
+                     exc_info=True)
+
 
 class _BeaconHandler(http.server.BaseHTTPRequestHandler):
     """One request. Every path through it ends in a 200.
@@ -331,6 +355,23 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
         self.server.listener._count_request()
         self._cover()
 
+    def __getattr__(self, name):
+        """Any method nobody defined is answered like a GET.
+
+        `handle_one_request` looks the verb up as `do_<VERB>` and calls
+        `send_error(501)` when there is none -- `501 Unsupported method
+        ('TRACE')`, 498 bytes of HTML and the standard library's own
+        banner, where the team server answers the cover answer to
+        everything it does not recognise. `curl -X TRACE` was therefore a
+        one-request fingerprint naming the implementation and the Python
+        version. Found by a reviewer on 2026-12-02; the first version of
+        this file listed the verbs it had thought of, which is the wrong
+        shape for "everything else looks the same".
+        """
+        if name.startswith("do_"):
+            return self.do_GET
+        raise AttributeError(name)
+
     def do_HEAD(self):            # noqa: N802
         # Headers and no body. `protocol_version` is 1.1, so connections
         # are kept alive and a body sent after a HEAD would be read as the
@@ -369,6 +410,26 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
         except OSError:
             return None
 
+    def version_string(self) -> str:
+        """The banner, for the paths this file does not write itself.
+
+        `send_error` is still reachable for a request line the standard
+        library refuses before a verb exists -- an over-long one answers
+        414 -- and it builds its own headers. Without this that answer
+        carried `BaseHTTP/0.6 Python/3.x` while every other answer carried
+        werkzeug's.
+        """
+        return self.server.listener.server_header or ""
+
+    def send_header(self, keyword, value):
+        # An unconfigured banner means no `Server` header at all, not an
+        # empty one: a default would name the implementation, and
+        # `send_error` has no way to leave the header out.
+        if keyword == "Server" and not value:
+            return
+        return http.server.BaseHTTPRequestHandler.send_header(
+            self, keyword, value)
+
     def _cover(self) -> None:
         self.server.listener._count_cover()
         self._write(_COVER_BODY)
@@ -384,14 +445,24 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
         HEAD must answer: the length is still declared, because that is
         the point of a HEAD.
         """
+        # One answer per connection, and the connection closes -- which is
+        # what werkzeug's server does and says, so it is what being
+        # mistaken for it means. Two tells came from not doing it: the
+        # `Connection: close` header the server sends and this did not,
+        # and a second request on the same socket that the server refuses
+        # and this served. It also ends a whole class of desync: three
+        # paths here answer without reading the request body, and on a
+        # kept-alive connection those bytes were read as the next request
+        # line -- the answer to the following request was the body,
+        # quoted back as `501 Unsupported method`.
+        self.close_connection = True
         try:
             self.send_response_only(200)
-            banner = self.server.listener.server_header
-            if banner:
-                self.send_header("Server", banner)
+            self.send_header("Server", self.version_string())
             self.send_header("Date", self.date_time_string())
             self.send_header("Content-Type", _COVER_TYPE)
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
             self.end_headers()
             if body_out:
                 self.wfile.write(body)

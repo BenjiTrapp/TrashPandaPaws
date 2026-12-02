@@ -823,9 +823,17 @@ def _mint_listener_certificate(data_dir):
                        critical=False)
                    .sign(key, hashes.SHA256()))
 
+    # A name per mint, and not one fixed pair. The console mints before
+    # it posts the create, so a create refused for a duplicate name or a
+    # port collision had already replaced the pair every other HTTPS
+    # listener points at -- and the beacon supports certificate pinning,
+    # so a beacon built against a pinned self-signed certificate would
+    # stop checking in, silently, because of an unrelated refusal. The
+    # caller is answered the two paths and does not care what they are.
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
     directory = Path(data_dir)
-    paths = {"cert_file": str(directory / "listener-cert.pem"),
-             "key_file": str(directory / "listener-key.pem")}
+    paths = {"cert_file": str(directory / ("listener-%s.pem" % stamp)),
+             "key_file": str(directory / ("listener-%s.key" % stamp))}
     for which, blob in (("cert_file",
                          certificate.public_bytes(serialization.Encoding.PEM)),
                         ("key_file", key.private_bytes(
@@ -2199,10 +2207,22 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     # carrier has its own block and its own supervisor, the way the
     # tunnel server does, and this route merges their rows.
 
+    # The empty state of a console that can act, and not the end of the
+    # story it used to be. Until 2026-12-02 this sentence was the panel's
+    # whole answer -- edit a file and restart -- which is exactly what
+    # this console exists to replace; an operator opening it on a server
+    # with nothing configured was being sent to do the old thing.
+    #
+    # The file is still named, because a deployment's own listeners
+    # belong there and survive without the console's store. It is the
+    # other half now rather than the only way.
     _NOTHING_CONFIGURED = (
-        "no listeners are configured, and no gsocket carriers either. Add a "
-        "c2.listeners or a c2.gsocket_carrier block to raccoon.yaml and "
-        "restart the team server; everything in both ships disabled.")
+        "No listeners yet, and no gsocket carriers either. Press "
+        "New listener to make one here -- it is kept in this server's "
+        "data directory and comes back serving after a restart. A "
+        "listener the deployment owns goes in the c2.listeners block of "
+        "raccoon.yaml instead; a c2.gsocket_carrier block configures a "
+        "carrier. Everything in both ships disabled.")
 
     def _panel_supervisors():
         """Whichever of the two this deployment has, listeners first."""
@@ -2220,6 +2240,13 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     # behaviour is a separate question from how often a panel asks.
     _LISTENER_CACHE_SECONDS = 1.0
     _listener_listing = {"at": 0.0, "rows": None}
+
+    # What this app is managing, for `main()`'s teardown. The create route
+    # can build a supervisor that `main` never saw, and a listener left
+    # running holds its port against the next start while answering
+    # beacons under the previous control token -- with the console
+    # reporting `stopped`.
+    app.raccoon_supervisor = supervisor
 
     def _listener_rows():
         now = time.time()
@@ -2298,8 +2325,10 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             "relay_url": "",
             "uptime": None,
             "identity": "",
-            "settings": {"tls": "on" if _server_config.get("ssl")
-                         else "off",
+            # The same two words a real https listener's row shows, so
+            # one state does not have two names in one table.
+            "settings": {"tls": "tls" if _server_config.get("ssl")
+                         else "plain",
                          "cert_file": _server_config.get("cert", "")},
         }
 
@@ -2356,6 +2385,39 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
 
     def _store_entries():
         return load_stored_listeners(data_dir)
+
+    def _remember_whether_it_should_come_back(name, serving):
+        """Record in the store that this listener was (not) serving.
+
+        The boot pass starts what the store says was serving, so the
+        store has to be told. It was written only by a create that
+        carried `start: true`, which left two holes: a listener started
+        from the console's own Start button did not come back after a
+        restart, and one an operator stopped came back anyway -- a port
+        they had deliberately closed, re-opened. Found by a reviewer on
+        2026-12-02.
+
+        Only the console's own listeners: a configured one must not
+        quietly gain a copy in the store, or taking it out of
+        `configs/raccoon.yaml` would stop working.
+        """
+        entries = _store_entries()
+        changed = False
+        for entry in entries:
+            if entry.get("name") == name and bool(entry.get("enabled")) != serving:
+                entry["enabled"] = serving
+                changed = True
+        if not changed:
+            return
+        try:
+            save_stored_listeners(data_dir, entries)
+        except OSError as exc:
+            # The listener did start or stop; only the memory of it
+            # failed. Said once, where an operator can see it, rather
+            # than turning a working control into a 500.
+            logger.warning("listener %r changed state but %s could not be "
+                           "written (%s), so a restart will not know",
+                           name, LISTENER_STORE_FILE, exc)
 
     def _yaml_listeners():
         """The config block this server started with, in config shape."""
@@ -2450,6 +2512,10 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
 
             supervisor = Supervisor([], listener_token=listener_token,
                                     server_header=server_banner())
+            # Published on the app, because `main()`'s teardown has to
+            # stop the supervisor this server is *using* and not the one
+            # it was handed at startup -- which here was None.
+            app.raccoon_supervisor = supervisor
         try:
             row = supervisor.add(made)
         except (SupervisorError, CarrierError) as exc:
@@ -2600,7 +2666,9 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         owner = owners[0]
         try:
             doer = owner.start if action == "start" else owner.stop
-            return jsonify(doer(name))
+            row = doer(name)
+            _remember_whether_it_should_come_back(name, action == "start")
+            return jsonify(row)
         except (SupervisorError, CarrierError) as exc:
             # 409: the name is already known to be one this deployment
             # configures, so every refusal left is about the state or
@@ -15046,6 +15114,15 @@ def main():
         # reading order; they share no state.
         if carrier_supervisor is not None:
             carrier_supervisor.stop_all()
+        # And the listeners, which this round taught to start by
+        # themselves. Read off the app rather than from the local, because
+        # a create on a server started with neither half builds one that
+        # `main` never saw. An orphan here holds the port the next start
+        # needs and keeps answering beacons under the old control token,
+        # while the console shows `stopped` with a bind error.
+        running = getattr(app, "raccoon_supervisor", supervisor)
+        if running is not None:
+            running.stop_all()
 
 
 def _is_loopback(host: str) -> bool:

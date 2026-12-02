@@ -80,6 +80,17 @@ way to find the deployment. A test holds the two answers against each
 other rather than against a literal, so the claim stays true when the
 server's cover changes.
 
+**How far that goes, and where it stops.** The HTTP answer is the same:
+status, headers, body, banner, the connection closing after one
+response, and an unknown verb or a malformed request line answered the
+way the team server answers them. What is *not* claimed is the TLS
+handshake. A listener builds its context with `ssl` from the standard
+library and the team server builds its with werkzeug's, so the cipher
+order, ALPN and session-ticket behaviour may differ — enough for a
+JA3S-style fingerprint to tell them apart. If that matters for an
+engagement, put something in front of the listener that terminates TLS
+and leave the listener on plain HTTP, which is the shipped shape anyway.
+
 It finds the payload the way the server does — the fourteen known field
 names in order, then any string value longer than 32 characters — with
 the one difference that it cannot try to decrypt a candidate and move on:
@@ -108,7 +119,7 @@ Two settings worth knowing:
 
 | Setting | Default | What it is |
 |---|---|---|
-| `max_body_bytes` | `16777216` (16 MiB) | The ceiling on one request. A result can carry a downloaded file, base64 inside the encrypted payload, so a small cap breaks real work; the team server's own limit is 128 MiB. This one is lower on purpose, so that the worst case the process can be made to hold — this times 32 concurrent connections — is a number an operator can read. |
+| `max_body_bytes` | `16777216` (16 MiB) | The ceiling on one request. A result can carry a downloaded file, base64 inside the encrypted payload, so a small cap breaks real work; the team server's own limit is 128 MiB. This one is lower on purpose, so that the worst case the process can be made to hold — this times the 32 concurrent **relays** it allows — is a number an operator can read. The socket and thread count is not capped: werkzeug's server does not cap it either, and a listener that refused under load where the team server does not would be distinguishable from it. |
 | `server_header` | the team server's own banner | What it answers under. Left unset in the configuration, the team server fills it in when it starts the listener, which is what keeps the two indistinguishable. Set it only to impersonate something specific, such as the nginx in front of it. |
 
 A body with no `Content-Length` is answered with the cover reply and
@@ -563,6 +574,18 @@ c2:
 | `bind_port` | Likewise. Must be 1–65535; `0` is refused, because a beacon is configured with a fixed port. |
 | `relay_url` | The team server's **beacon** socket. DNS takes the socket root; the others take the full `/api/v1/beacon` path. |
 | `settings` | What that transport takes beyond the above: `pipe_name` for SMB, `zone` and `ttl` for DNS, `cert_file`, `key_file`, `server_header` and `max_body_bytes` for HTTPS. |
+
+**One limit of `relay_url` worth knowing before you set it.** A listener
+carries what it receives with `urllib`, under the default context, so it
+**verifies the certificate chain** of whatever it relays to. On a team
+server started with `--ssl` and no `--cert` -- the self-signed fallback --
+every relay therefore fails, and the only symptom is a beacon that never
+checks in. The same is true of an `https://` relay URL pointing at any
+certificate the listener's host does not trust. Either give the beacon
+socket a certificate that host trusts, or point `relay_url` at something
+that terminates TLS properly in front of it. This is why every shipped
+`relay_url` here is `http://127.0.0.1:8443`: `--ssl` is off by default,
+and the hop is loopback or a container network.
 
 Everything is checked when the file is read, and a **disabled** listener
 is checked exactly as strictly as an enabled one — a typo that waits for

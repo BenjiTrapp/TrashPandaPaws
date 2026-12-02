@@ -2344,6 +2344,144 @@ class TestTheHttpsListener(unittest.TestCase):
                 self.assertEqual(headers.get("Content-Length"),
                                  str(len(self.cover_body)))
 
+    def _probe_both(self, send):
+        """One probe against the listener and against the team server.
+
+        `send` gets a connection and returns whatever matters. The claim
+        this class exists for is that the two answers are the same, and
+        the only honest way to make it is to ask both.
+        """
+        answers = []
+        for host, port in (self.listener.address,
+                           ("127.0.0.1", self.env.agent_port)):
+            conn = http.client.HTTPConnection(host, port, timeout=10)
+            try:
+                answers.append(send(conn))
+            finally:
+                conn.close()
+        return answers
+
+    @staticmethod
+    def _shape(response):
+        """A response as something two of them can be compared by.
+
+        `Date` is dropped -- it differs by the second -- and so is the
+        `Server` value, which is compared on its own because the listener
+        is *given* the server's banner and a test that compared them here
+        would be asserting that a string equals itself.
+        """
+        headers = {name.title(): value
+                   for name, value in response.getheaders()}
+        headers.pop("Date", None)
+        headers.pop("Server", None)
+        return (response.status, sorted(headers.items()), response.read())
+
+    def test_a_method_nobody_defined_gets_the_cover_answer(self):
+        # `curl -X TRACE` is a one-request fingerprint: the standard
+        # library answers an unknown verb with `501 Unsupported method`,
+        # 498 bytes of HTML and `Server: BaseHTTP/0.6 Python/3.9.6`,
+        # where the team server answers the cover answer to everything.
+        # Found by a reviewer on 2026-12-02; it is the round's own
+        # anti-goal, and the first version of this listener had it because
+        # only `GET` was checked.
+        for verb in ("TRACE", "PROPFIND", "PATCH", "SEARCH", "FROBNICATE"):
+            with self.subTest(verb=verb):
+                def send(conn, verb=verb):
+                    conn.request(verb, "/")
+                    return self._shape(conn.getresponse())
+
+                mine, theirs = self._probe_both(send)
+                self.assertEqual(mine, theirs,
+                                 "%s is answered differently from the team "
+                                 "server" % verb)
+
+    def test_the_banner_is_the_servers_on_every_path_out(self):
+        # Including the paths the standard library answers for itself: a
+        # 414 from an over-long request line used to carry
+        # `Server: BaseHTTP/0.6`.
+        def over_long(conn):
+            conn.putrequest("GET", "/" + "a" * 70000, skip_host=True,
+                            skip_accept_encoding=True)
+            conn.endheaders()
+            response = conn.getresponse()
+            response.read()
+            return response.getheader("Server")
+
+        try:
+            mine, theirs = self._probe_both(over_long)
+        except Exception as exc:                 # pragma: no cover
+            self.skipTest("the probe could not be sent: %s" % exc)
+        self.assertEqual(mine, theirs,
+                         "an over-long request line names the "
+                         "implementation")
+
+    def test_the_connection_is_closed_the_way_the_server_closes_it(self):
+        # werkzeug's server closes after every response and says so with
+        # `Connection: close`. `protocol_version = "HTTP/1.1"` without
+        # that header keeps the socket open, which is two tells from one
+        # request: a header the server sends and this did not, and a
+        # second request on the same socket that the server refuses and
+        # this served.
+        def two_requests(conn):
+            conn.request("GET", "/nothing", headers={"Connection": "keep-alive"})
+            first = conn.getresponse()
+            shape = self._shape(first)
+            try:
+                conn.request("GET", "/nothing")
+                conn.getresponse().read()
+                served = True
+            except Exception:
+                served = False
+            return shape, served
+
+        mine, theirs = self._probe_both(two_requests)
+        self.assertEqual(mine[0], theirs[0],
+                         "the header set differs from the team server's")
+        self.assertEqual(mine[1], theirs[1],
+                         "a second request on the same socket is treated "
+                         "differently")
+
+    def test_an_unread_body_cannot_become_the_next_request(self):
+        # Three paths answer without reading the body: over the cap, no
+        # Content-Length, and over the in-flight ceiling. On a kept-alive
+        # connection those bytes are then read as a request line, and the
+        # answer to the next request was `501 Unsupported method
+        # ('xxxxx...')` -- the body, quoted back.
+        small = HttpsListener("127.0.0.1", 0, relay_url=self.relay_url,
+                              max_body_bytes="1024",
+                              server_header=self.banner)
+        small.start()
+        self.addCleanup(small.shutdown)
+        host, port = small.address
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.request("POST", "/", body=b"x" * 4096,
+                         headers={"Content-Type": "application/json"})
+            first = conn.getresponse()
+            self.assertEqual(first.read(), self.cover_body)
+            # Whatever happens next, it is not the body coming back as a
+            # status line.
+            try:
+                conn.request("GET", "/")
+                second = conn.getresponse()
+                self.assertEqual(second.status, 200)
+                self.assertEqual(second.read(), self.cover_body)
+            except (http.client.HTTPException, OSError):
+                pass        # the connection was closed, which is correct
+        finally:
+            conn.close()
+
+    def test_a_reset_connection_does_not_fill_the_stderr_log(self):
+        # `log_message` is overridden because the supervisor keeps this
+        # process's stderr and reads its tail when the child dies.
+        # `socketserver.handle_error` bypasses it and prints a whole
+        # traceback, so a client resetting mid-request pushes every real
+        # reason off the end of that tail.
+        source = _read_source("software", "c2", "listeners", "https.py")
+        self.assertIn("def handle_error", source,
+                      "a reset connection writes a traceback to the "
+                      "stderr the supervisor reads for death reasons")
+
     def test_a_head_gets_the_headers_and_no_body(self):
         # `protocol_version` is 1.1, so the connection is kept alive and a
         # body written after a HEAD would be read as the beginning of the
@@ -4002,8 +4140,14 @@ class TestTheListenerPanel(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(action, timeout=10)
         self.assertEqual(caught.exception.code, 409)
-        self.assertIn("no listeners are configured",
-                      json.loads(caught.exception.read())["error"])
+        # The empty state's wording changed on 2026-12-02 -- it points at
+        # the console's New listener rather than at the file and a
+        # restart -- so this holds what it has always been about: the
+        # refusal says there is nothing to act on, rather than calling a
+        # method on None and answering 500.
+        refusal = json.loads(caught.exception.read())["error"]
+        self.assertIn("No listeners yet", refusal)
+        self.assertIn("New listener", refusal)
 
 
 class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):

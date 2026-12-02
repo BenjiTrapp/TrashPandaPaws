@@ -805,10 +805,48 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
             "binds nothing at boot")
 
     def test_the_guide_states_the_relay_verification_limit(self):
-        self.assertRegex(self.guide, r"verif",
-                         "the guide does not mention that a listener "
-                         "verifies the chain when it relays")
-        self.assertIn("self-signed", self.guide)
+        """The fence that was green on prose older than the branch.
+
+        Its first version asserted `r"verif"` and `"self-signed"` against
+        the whole guide. Both already matched at the base commit --
+        `verified before every exec`, `verify_ssl`, and the new sentence
+        about minting a pair -- so the fence would have passed with the
+        documentation requirement deleted, and the requirement was in
+        fact unmet: the limit lived only in the create form's JavaScript,
+        where somebody writing YAML by hand never sees it. Found by a
+        reviewer on 2026-12-02.
+
+        Anchored to the paragraph now, by a phrase only that paragraph
+        can satisfy.
+        """
+        # The emphasis markers are allowed for: the sentence reads
+        # "**verifies the certificate chain** of whatever it relays to".
+        self.assertRegex(
+            self.guide,
+            r"verifies the certificate chain\*{0,2}\s+of whatever it\s+relays",
+            "the guide does not say that a listener verifies the chain "
+            "when it relays")
+        # The paragraph: from the claim to the blank line after it. The
+        # first version cut at 200 characters in, which landed mid-
+        # sentence and left the test asserting about half a paragraph.
+        paragraph = self.guide[self.guide.index("One limit of `relay_url`"):]
+        paragraph = paragraph[:paragraph.index("\n\n")]
+        # Whitespace collapsed: this file wraps at 72 columns, so every
+        # phrase worth asserting about is split by a newline somewhere.
+        paragraph = re.sub(r"\s+", " ", paragraph)
+        for claim in ("--ssl", "self-signed", "never checks in"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, paragraph,
+                              "the paragraph does not say %r, so a reader "
+                              "cannot tell when this bites them" % claim)
+
+    def test_the_guide_is_honest_about_what_the_body_cap_bounds(self):
+        # It bounds concurrent relays, not sockets or threads. The guide
+        # said "32 concurrent connections", which is a guarantee the code
+        # does not make: measured at 200 open connections, 202 threads and
+        # a 201st request served.
+        self.assertIn("concurrent **relays**", self.guide)
+        self.assertNotIn("times 32 concurrent connections", self.guide)
 
     def test_the_guide_describes_the_four_health_states(self):
         for word in ("green", "yellow", "orange", "grey"):
