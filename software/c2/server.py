@@ -7630,6 +7630,7 @@ header .info{font-size:11px;color:var(--text2)}
     <div class="spacer"></div>
     <span class="status-dot"></span>
     <span class="info" id="server-info">Listening</span>
+    <span id="tunnel-pill" class="lc-pills"></span>
     <span id="listener-pills" class="lc-pills"></span>
     <span id="listener-due" class="lc-pills"></span>
     <button class="topbar-ico-btn" onclick="showBeaconGen()" title="Beacon Generator"><svg class="ico" aria-hidden="true"><use href="#i-rocket"></use></svg></button>
@@ -12073,6 +12074,39 @@ async function tunnelEndpointAction(action){
   await refreshTunnel();
 }
 
+function tunnelDrawPill(srv, rows, data){
+  // One pill for one object. The listener pills answer "is anything
+  // listening"; this answers the other half, because every endpoint
+  // reaches this server through the tunnel server's port and goes down
+  // with that process.
+  const box = document.getElementById("tunnel-pill");
+  if(!box) return;
+  // Nothing configured is no light. A deployment with no tunnel server
+  // has nothing to be up or down, and a grey dot for it would be a
+  // thing to check at 3am that can never change.
+  if(!srv || !srv.state || srv.state === "unconfigured"){
+    box.innerHTML = "";
+    return;
+  }
+  const health = listenerHealth(srv);
+  const count = (rows || []).length;
+  const bits = ["tunnel server on " + (srv.bind_host || "?") + ":"
+                + (srv.bind_port || "?")];
+  if(srv.detail) bits.push(srv.detail);
+  if(data && data.boot_failure) bits.push(data.boot_failure);
+  bits.push(count + " endpoint" + (count === 1 ? "" : "s"));
+  box.innerHTML = '<span class="lc-pill" title="' + esc(bits.join(" — ")) + '"'
+    + ' id="tunnel-pill-button">'
+    + '<span class="lc-dot ' + health.tone + '"></span>'
+    + ico("plug") + ' :' + esc(String(srv.bind_port || "?"))
+    + ' &middot; ' + esc(String(count)) + ' endpoint'
+    + (count === 1 ? '' : 's') + '</span>';
+  const button = document.getElementById("tunnel-pill-button");
+  if(button){
+    button.addEventListener("click", () => { showTunnelConsole(); });
+  }
+}
+
 async function tunnelRemove(){
   const data = tunnelDataCache || {};
   if(!data.stored) return;
@@ -12314,15 +12348,25 @@ function listenerDrawCountdown(){
 }
 
 function startListenerPoll(){
-  // One timer for the header and the console both. Two would ask every
-  // child's control socket twice as often, and `status()` makes that call
-  // under the supervisor's lock.
+  // One timer for the header and both consoles. A second one would ask
+  // every child's control socket twice as often, and `status()` makes
+  // that call under its supervisor's lock -- on both sides, because the
+  // tunnel supervisor and the listener supervisor were built on the same
+  // `listeners/child.py`.
   if(listenerPollTimer){ clearInterval(listenerPollTimer); listenerPollTimer = null; }
   if(document.hidden) return;
-  const every = listenerConsoleOpen() ? 2000 : 5000;
-  listenerPollTimer = setInterval(refreshListeners, every);
+  const open = listenerConsoleOpen() || tunnelConsoleOpen();
+  const every = open ? 2000 : 5000;
+  listenerPollTimer = setInterval(() => {
+    refreshListeners();
+    refreshTunnel();
+  }, every);
   const label = document.getElementById("lc-auto");
   if(label) label.textContent = "refreshing every " + (every / 1000) + "s";
+  const tunnelLabel = document.getElementById("tc-auto");
+  if(tunnelLabel){
+    tunnelLabel.textContent = "refreshing every " + (every / 1000) + "s";
+  }
   if(!listenerCountdownTimer){
     // The countdown ticks in the page between polls: a second's accuracy
     // from a request every two seconds would be a request per second.
@@ -12340,6 +12384,10 @@ document.addEventListener("visibilitychange", () => {
   } else {
     startListenerPoll();
     refreshListeners();
+    // Both, because both were left as the tab was hidden. A console
+    // coming back to a state from before the tab lost focus is the stale
+    // panel this round removed from the tunnel.
+    refreshTunnel();
   }
 });
 
@@ -15549,10 +15597,16 @@ async function refreshRescues(){
 // there that overruns the bound fails a test in a file nobody would think
 // to open from this one, so raise the bound there in the same commit, or
 // put the work in a function and call it from here.
+//
+// `refreshTunnel()` is in there beside `refreshListeners()` for the same
+// reason that one is: both draw a header pill, and whether the tunnel
+// server is up is a thing to see on arrival rather than at the first
+// tick of the poll two seconds later.
 if(storedToken()){
   setInterval(refreshAgents, 3000);
   setInterval(refreshRescues, 3000);
   refreshListeners();
+  refreshTunnel();
   startListenerPoll();
   setInterval(checkTaskResults, 2500);
   refreshAgents();

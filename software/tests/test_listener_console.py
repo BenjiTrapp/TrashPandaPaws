@@ -1807,11 +1807,19 @@ class TestOnePollServesBoth(unittest.TestCase):
         self.assertIn("clearInterval", body,
                       "a second open would leave a timer behind")
         # Which rate goes with which state, and not two bare numbers: the
-        # first version passed with them swapped.
+        # first version passed with them swapped. "Open" became either
+        # console on 2026-12-02, when the tunnel became the second one
+        # riding this timer -- both of them poll a supervisor whose
+        # `status()` takes a lock, so the one timer serves three readers
+        # now and the rate is still decided by whether anything is open.
+        flat = re.sub(r"\s+", " ", body)
         self.assertRegex(
-            re.sub(r"\s+", " ", body),
-            r"listenerConsoleOpen\(\) \? 2000 : 5000",
-            "the open console does not poll faster than the header alone")
+            flat,
+            r"listenerConsoleOpen\(\) \|\| tunnelConsoleOpen\(\)",
+            "the rate is decided by one console while two ride this timer")
+        self.assertRegex(
+            flat, r"open \? 2000 : 5000",
+            "an open console does not poll faster than the header alone")
 
     def test_the_poll_stops_while_the_tab_is_hidden(self):
         script = _script()

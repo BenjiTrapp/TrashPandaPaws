@@ -1167,5 +1167,91 @@ class TestTheNewTunnelServerForm(unittest.TestCase):
                       "exists, and the route would refuse it")
 
 
+class TestTheHeaderPillAndTheOnePoll(unittest.TestCase):
+    """Whether the tunnel is up, without opening anything.
+
+    The listener pills answer "is anything listening" at a glance. The
+    tunnel is the other half of that question -- an endpoint reaches this
+    server through the tunnel server's port, and when that process is
+    down every tunnel is down with it.
+    """
+
+    def test_one_pill_says_the_tunnel_state_and_the_endpoint_count(self):
+        pill = _function("tunnelDrawPill")
+
+        self.assertIn("tunnel-pill", _page(),
+                      "the header has no slot for the tunnel pill")
+        self.assertIn("lc-pill", pill, "the pill is not the header's own")
+        self.assertIn("lc-dot", pill, "the pill carries no health light")
+        self.assertIn("bind_port", pill,
+                      "the pill does not say which port is up")
+        self.assertIn("endpoint", pill,
+                      "the pill does not say how many endpoints there are")
+
+    def test_the_pill_uses_the_tables_own_health(self):
+        # Decision 4 again, in the second place that maps those states.
+        pill = _function("tunnelDrawPill")
+
+        self.assertIn("listenerHealth(", pill)
+        for word in ('"died"', '"unmanaged"'):
+            with self.subTest(word=word):
+                self.assertNotIn(word, pill)
+
+    def test_the_pill_carries_the_reason_in_a_title(self):
+        pill = _function("tunnelDrawPill")
+
+        self.assertIn("title=", pill)
+        self.assertIn("detail", pill,
+                      "the hover says the state again instead of the "
+                      "reason for it")
+
+    def test_clicking_the_pill_opens_the_console(self):
+        pill = _function("tunnelDrawPill")
+
+        self.assertIn("showTunnelConsole", pill)
+
+    def test_there_is_no_pill_when_nothing_is_configured(self):
+        pill = _function("tunnelDrawPill")
+        at = pill.index('innerHTML = ""')
+
+        self.assertLess(at, pill.index("lc-pill"),
+                        "the empty case is handled after the pill is "
+                        "built, so a deployment with no tunnel server "
+                        "gets a light for one")
+        self.assertIn("unconfigured", pill[:at])
+
+    def test_the_two_consoles_share_one_timer(self):
+        poll = _function("startListenerPoll")
+
+        self.assertIn("refreshListeners", poll)
+        self.assertIn("refreshTunnel", poll)
+        self.assertEqual(_script().count("setInterval(refreshTunnel"), 0,
+                         "the tunnel has a timer of its own, so every "
+                         "child's control socket is asked twice as often "
+                         "-- and status() makes that call under the "
+                         "supervisor's lock")
+
+    def test_the_poll_rate_follows_whichever_console_is_open(self):
+        poll = _function("startListenerPoll")
+
+        self.assertIn("listenerConsoleOpen()", poll)
+        self.assertIn("tunnelConsoleOpen()", poll)
+
+    def test_the_poll_stops_while_the_tab_is_hidden(self):
+        poll = _function("startListenerPoll")
+
+        self.assertIn("document.hidden", poll)
+        self.assertIn("refreshTunnel", _script()[
+            _script().index('addEventListener("visibilitychange"'):][:400],
+            "coming back to the tab refreshes the listeners and leaves "
+            "the tunnel showing what it showed when the tab was hidden")
+
+    def test_the_tunnel_pill_sits_left_of_the_listener_pills(self):
+        page = _page()
+
+        self.assertLess(page.index('id="tunnel-pill"'),
+                        page.index('id="listener-pills"'))
+
+
 if __name__ == "__main__":
     unittest.main()
