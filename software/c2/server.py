@@ -3161,7 +3161,14 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         # with no endpoints for a second.
         _tunnel_listing["state"] = None
         rows = [_tunnel_row(row) for row in state.pop("endpoints", None) or []]
-        if action == "stop":
+        if action == "stop" and not dropped:
+            # The commonest case once stopping became a console action
+            # rather than something found by going looking: a server with
+            # nothing dialled in. "That dropped every endpoint at once: 0
+            # were connected" reads as a panel that cannot count.
+            detail = ("the tunnel server is stopped. No endpoint was "
+                      "connected to it.")
+        elif action == "stop":
             detail = (
                 "the tunnel server is stopped. That dropped every endpoint "
                 "at once: %d %s connected. Each one needs `tunnel start` "

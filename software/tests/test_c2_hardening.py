@@ -2570,15 +2570,33 @@ class TestCaptureCleanup(unittest.TestCase):
                     re.sub(r"\\\n\s*", " ", script).splitlines()
                     if "nohup python3" in l]
         patterns = re.findall(r'pkill -f "([^"]+)"', script)
-        self.assertEqual(len(patterns), 3, patterns)
+        self.assertEqual(len(patterns), 4, patterns)
         for pattern in patterns:
-            # Anchored after the port, so 18099 cannot match 180990.
-            self.assertTrue(pattern.endswith("_PORT "), pattern)
-            self.assertFalse(pattern.startswith("python3 "),
-                             "%r cannot match a macOS framework Python" % pattern)
-            self.assertTrue(any(re.search(pattern.replace("$", r"\$"), l)
-                                for l in launches),
-                            "%r matches no launch" % pattern)
+            with self.subTest(pattern=pattern):
+                self.assertFalse(
+                    pattern.startswith("python3 "),
+                    "%r cannot match a macOS framework Python" % pattern)
+            if "software.c2.tunnel" in pattern:
+                # A grandchild, not a launch: `demo_env` spawns the tunnel
+                # server and stops it on SIGTERM, so this pattern is for
+                # the run that was killed with -9. Its port is the one
+                # thing in the stack that is not a variable -- the SOCKS
+                # range is the fixed 19050-19099 -- so an orphan holding
+                # 19050 pushes the next capture's endpoint to 19051, and
+                # the figure then disagrees with every number in
+                # docs/TUNNEL.md.
+                self.assertIn(pattern.split()[0],
+                              (_REPO / "software" / "c2" / "tunnel"
+                               / "supervisor.py").read_text(),
+                              "%r matches no command this project spawns"
+                              % pattern)
+                continue
+            with self.subTest(pattern=pattern):
+                # Anchored after the port, so 18099 cannot match 180990.
+                self.assertTrue(pattern.endswith("_PORT "), pattern)
+                self.assertTrue(any(re.search(pattern.replace("$", r"\$"), l)
+                                    for l in launches),
+                                "%r matches no launch" % pattern)
 
 
 @contextlib.contextmanager

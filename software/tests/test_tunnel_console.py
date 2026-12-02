@@ -615,6 +615,39 @@ class TestWhatTheAnswerCarries(_RouteCase):
         self.assertEqual(body["boot_failure"], "port 8446 was taken")
         self.assertFalse(body["stored"])
 
+    def test_stopping_with_nothing_connected_says_that_instead(self):
+        """"0 were connected" is not a sentence about dropping every one.
+
+        The wording was written when stopping was rare -- the panel could
+        only report, so a stop came from somebody who had gone looking
+        for the button. It is a routine console action now, and the
+        commonest case by far is a server with no endpoint yet: "that
+        dropped every endpoint at once: 0 were connected" reads as a
+        panel that cannot count.
+        """
+        client = self.client(self._fake(state="running"))
+
+        body = client.post("/api/server/tunnel/stop",
+                           headers=self.auth()).get_json()
+
+        self.assertEqual(body["dropped"], 0)
+        said = body["detail"]
+        self.assertIn("no endpoint", said.lower())
+        self.assertNotIn("every endpoint", said)
+        self.assertNotIn("0", said)
+
+    def test_stopping_with_endpoints_still_counts_them(self):
+        from software.tests.test_tunnel_gui import _endpoint
+
+        client = self.client(self._fake(endpoints=[_endpoint("a"),
+                                                   _endpoint("b")]))
+
+        body = client.post("/api/server/tunnel/stop",
+                           headers=self.auth()).get_json()
+
+        self.assertEqual(body["dropped"], 2)
+        self.assertIn("2 were connected", body["detail"])
+
     def test_stored_says_whether_remove_can_work(self):
         client = self.client()
         client.post("/api/server/tunnel", json=_block(), headers=self.auth())

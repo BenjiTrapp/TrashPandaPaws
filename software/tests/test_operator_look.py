@@ -1242,17 +1242,19 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
     def test_the_tour_still_shoots_the_figures_the_documentation_names(self):
         shot = [step["name"] for step in self.boards["c2_tour.json"]
                 if step.get("shoot", True) and step.get("name")]
-        # 24 since 2026-12-02: the listener console and its create form.
-        # The number is written down rather than derived because the
-        # README's badge counts the figures in `docs/screenshots` and
-        # `test_docs` holds those two against each other -- so a frame
-        # added here and not shot, or shot and not committed, has to fail
-        # somewhere, and this is the somewhere.
-        self.assertEqual(len(shot), 24,
+        # 26 since 2026-12-02: the listener console and its create form,
+        # then the tunnel console and its create form. The number is
+        # written down rather than derived because the README's badge
+        # counts the figures in `docs/screenshots` and `test_docs` holds
+        # those two against each other -- so a frame added here and not
+        # shot, or shot and not committed, has to fail somewhere, and
+        # this is the somewhere.
+        self.assertEqual(len(shot), 26,
                          "%d named frames, and the documentation's figure "
                          "count is built from this list" % len(shot))
         self.assertEqual(len(set(shot)), len(shot), "a frame name repeats")
-        for expected in ("25_listener_console", "26_listener_new"):
+        for expected in ("25_listener_console", "26_listener_new",
+                         "27_tunnel_console", "28_tunnel_new"):
             with self.subTest(frame=expected):
                 self.assertIn(expected, shot)
         # The frame that shows what this round is about: no other step in
