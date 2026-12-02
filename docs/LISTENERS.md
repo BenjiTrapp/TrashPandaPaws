@@ -1,14 +1,22 @@
 # Listeners
 
-The beacon speaks five transports. The team server answers one of them —
-HTTPS, on its beacon socket. Three more are answered by *listeners*: small
-separate processes that terminate one protocol each and carry the payload to
-that same beacon socket over HTTP. The fifth, `gsocket`, is answered by a
-**carrier**: a `gs-netcat` process beside the beacon socket that meets the
-implant's own on a third-party relay network, and that is the one transport
-with no address to configure at all. It has [its own section
-below](#the-fifth-transport-gsocket-over-the-gsrn), and you should read what
-it costs before you switch it on.
+The beacon speaks five transports. Four of them are answered by
+*listeners*: small separate processes that terminate one protocol each and
+carry the payload to the team server's beacon socket over HTTP. The fifth,
+`gsocket`, is answered by a **carrier**: a `gs-netcat` process beside the
+beacon socket that meets the implant's own on a third-party relay network,
+and that is the one transport with no address to configure at all. It has
+[its own section below](#the-fifth-transport-gsocket-over-the-gsrn), and
+you should read what it costs before you switch it on.
+
+HTTPS is answered **two ways**, and that is worth being clear about. The
+team server terminates it itself on the socket `--port` names, which is
+what almost every beacon talks to and needs no listener at all. An
+`https` listener is for when the port a beacon reaches should not be the
+port the team server binds: on a forwarding host, on 443, holding no key,
+answering the team server's own cover reply to everything that is not a
+check-in. Both can run at once, and a beacon cannot tell which it is
+talking to.
 
 This document is what an operator needs to run them. For why they are
 separate processes rather than threads in the team server, see
@@ -44,13 +52,69 @@ you do not mind losing.
 
 ---
 
-## The three transports
+## The four transports
 
 | Transport | Direction | Registration | Results | Default port |
 |---|---|---|---|---|
+| `https` | bidirectional | yes | yes | 443 |
 | `smb` | bidirectional | yes | yes | 445 |
 | `quic` | bidirectional | yes | yes | your choice |
 | `dns` | **downstream only** | no | **no** | 53 |
+
+### https
+
+The same protocol the team server answers, from a different socket. A
+beacon needs no special configuration for it: its `callback_url` points
+at the listener instead of at the server, and everything else about the
+HTTPS leg is unchanged.
+
+**Its job is to be mistaken for the team server.** The server answers
+anything that is not a recognisable check-in with a cover reply —
+`{"status":"ok","version":"2.1.0"}` and a 200, whatever the path,
+whatever the method, whatever token is presented (see
+[`docs/REDIRECTOR.md`](REDIRECTOR.md)). This listener answers the same
+bytes, under the same banner, on HTTP/1.1, because a 404, a different
+body, a different length or `Server: BaseHTTP/0.6 Python/3.12` would each
+be a way to tell a listener from the server it fronts, and therefore a
+way to find the deployment. A test holds the two answers against each
+other rather than against a literal, so the claim stays true when the
+server's cover changes.
+
+It finds the payload the way the server does — the fourteen known field
+names in order, then any string value longer than 32 characters — with
+the one difference that it cannot try to decrypt a candidate and move on:
+there is no key here. So the first plausible string wins. A body built to
+put a long non-payload string in front of the real one costs that
+exchange and nothing more: the server answers cover, the beacon's own
+interval decides when to try again.
+
+**TLS comes from two files or not at all.**
+
+- No `cert_file`/`key_file`: plain HTTP, for a listener behind something
+  that terminates TLS in front of it. This is the shipped shape, and the
+  one [`docs/REDIRECTOR.md`](REDIRECTOR.md) describes.
+- Both: the listener terminates TLS itself, with `ssl` from the standard
+  library. Half a pair is refused when the configuration is read, with
+  the missing name in the message.
+
+It never mints a certificate. Nothing in this package can — the standard
+library has no certificate generation and a listener may not grow a
+dependency. The team server does it (it already does for `--ssl`), writes
+the pair under its data directory readable by its owner only, and hands
+the listener **two paths**. A listener is never given a secret's
+contents.
+
+Two settings worth knowing:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `max_body_bytes` | `16777216` (16 MiB) | The ceiling on one request. A result can carry a downloaded file, base64 inside the encrypted payload, so a small cap breaks real work; the team server's own limit is 128 MiB. This one is lower on purpose, so that the worst case the process can be made to hold — this times 32 concurrent connections — is a number an operator can read. |
+| `server_header` | the team server's own banner | What it answers under. Left unset in the configuration, the team server fills it in when it starts the listener, which is what keeps the two indistinguishable. Set it only to impersonate something specific, such as the nginx in front of it. |
+
+A body with no `Content-Length` is answered with the cover reply and
+nothing is read: the beacon's client always sends one, and a chunked body
+would have this process reading an unbounded stream from an
+unauthenticated sender.
 
 ### smb
 

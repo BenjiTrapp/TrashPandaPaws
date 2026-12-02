@@ -472,6 +472,36 @@ c2:
       relay_url: "http://127.0.0.1:8443"
       settings:
         zone: "c2.example.com"
+    # The fourth transport, and the only one that speaks the same protocol
+    # the team server does. It exists so that the port beacons reach is not
+    # the port the team server binds: a listener here can sit on 443 on a
+    # forwarding host, hold no key, and answer the server's own cover reply
+    # to everything that is not a check-in.
+    #
+    # With no cert_file/key_file pair it serves plain HTTP and expects
+    # whatever is in front of it to terminate TLS -- the shape
+    # docs/REDIRECTOR.md describes. With a pair it terminates TLS itself;
+    # both paths must be readable by the user the listener runs as, and
+    # only the paths are ever passed, never the key's contents.
+    - name: https-443
+      transport: https
+      enabled: false
+      bind_host: "0.0.0.0"
+      bind_port: 443
+      relay_url: "http://127.0.0.1:8443/api/v1/beacon"
+      # settings:
+      #   cert_file: "/etc/raccoon/listener.pem"
+      #   key_file: "/etc/raccoon/listener.key"
+      #   # The ceiling on one request. The default is 16 MiB, which is
+      #   # what a result carrying a downloaded file needs; the team
+      #   # server's own limit is 128 MiB.
+      #   max_body_bytes: "16777216"
+      #   # What this answers under. Left out, the team server fills it
+      #   # with its own banner when it starts the listener -- which is
+      #   # the point: a listener that advertised something else would be
+      #   # distinguishable from the server it fronts. Set it only to
+      #   # impersonate something specific, such as the nginx in front.
+      #   server_header: "nginx"
 
   # ── gsocket carriers: THIS HOST AS A GSOCKET SERVER ──
   #

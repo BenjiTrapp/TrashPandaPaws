@@ -77,6 +77,27 @@ def _smb_beacon_config(key, address, interval, zone):
     }
 
 
+def _https_beacon_config(key, address, interval, zone):
+    host, port = address
+    return {
+        "beacon_interval_seconds": interval,
+        "jitter_percent": 0,
+        "encryption_key": _key_b64(key),
+        "proxy": {"mode": "none"},
+        # The one transport whose listener speaks the same protocol the
+        # team server does, so the only thing that makes this reach the
+        # listener rather than the server is the callback URL. Plain HTTP
+        # and `verify_ssl` off: a lab listener has no certificate unless a
+        # test gives it one, and the beacon's own default is off anyway.
+        "https": {"enabled": True,
+                  "callback_url": "http://%s:%d/api/v1/beacon" % (host, port),
+                  "verify_ssl": False},
+        "dns": {"enabled": False, "domain": "", "resolver": "127.0.0.1"},
+        "quic": {"enabled": False},
+        "smb": {"enabled": False},
+    }
+
+
 # transport -> the beacon configuration that reaches a listener of it.
 #
 # Only this half lives here. Which transports exist, and how to construct
@@ -88,6 +109,7 @@ _BEACON_CONFIGS = {
     "quic": _quic_beacon_config,
     "dns": _dns_beacon_config,
     "smb": _smb_beacon_config,
+    "https": _https_beacon_config,
 }
 
 # Transports with no upstream path. A beacon reached over one of these can
@@ -101,6 +123,7 @@ _RELAY_SHAPE = {
     "dns": "http://127.0.0.1:%d",
     "quic": "http://127.0.0.1:%d/api/v1/beacon",
     "smb": "http://127.0.0.1:%d/api/v1/beacon",
+    "https": "http://127.0.0.1:%d/api/v1/beacon",
 }
 
 

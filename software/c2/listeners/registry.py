@@ -26,6 +26,7 @@ import dataclasses
 from typing import Any, Dict, List, Optional
 
 from .dns import DnsListener
+from .https import HttpsListener
 from .quic import QuicListener
 from .smb import SmbListener
 
@@ -38,6 +39,13 @@ _TRANSPORTS = {
     "smb": (SmbListener, (), ("pipe_name",)),
     "quic": (QuicListener, (), ()),
     "dns": (DnsListener, ("zone",), ("zone", "ttl")),
+    # Nothing required: a plain-HTTP listener behind a redirector that
+    # terminates TLS itself is a legitimate deployment, and the commonest
+    # one. The pairing rule for the certificate and the shape of the body
+    # cap are in `_check_https_settings` -- neither can be said in this
+    # table, which can only ask for a non-empty string.
+    "https": (HttpsListener, (),
+              ("cert_file", "key_file", "server_header", "max_body_bytes")),
 }
 
 _PORT_MIN = 1
@@ -241,6 +249,48 @@ def _check_settings(name: str, transport: str, settings: dict) -> None:
         raise ValueError(
             "listener %r passes settings a %s listener does not take: %s"
             % (name, transport, ", ".join(unknown)))
+    if transport == "https":
+        _check_https_settings(name, settings)
+
+
+def _check_https_settings(name: str, settings: dict) -> None:
+    """The two https rules the transport table cannot express.
+
+    Keyed on the transport, the way `ListenerSpec.build` already keys the
+    listener token on "dns". Both of these would otherwise surface as a
+    child that exits a moment after it was started -- the failure this
+    module exists to turn into a sentence with the offending value in it.
+    """
+    cert, key = settings.get("cert_file"), settings.get("key_file")
+    if bool(cert) != bool(key):
+        missing = "key_file" if cert else "cert_file"
+        have = "a certificate" if cert else "a key"
+        raise ValueError(
+            "listener %r configures one half of a certificate pair and "
+            "needs settings.%s as well: an SSL context cannot be built "
+            "from %s alone, and the listener would exit at startup"
+            % (name, missing, have))
+
+    cap = settings.get("max_body_bytes")
+    if cap is None:
+        return
+    # An empty value is refused rather than treated as "not configured".
+    # `settings: {max_body_bytes: ""}` is somebody who meant to set a
+    # ceiling, and taking the default silently is the behaviour this
+    # module exists to refuse -- the same reasoning as the unknown-setting
+    # check above. The constructor is more forgiving, because a
+    # hand-started process passing an empty flag has said nothing.
+    # Validated as a string, because that is the form it arrives in: the
+    # supervisor passes every setting as `--setting key=value` and nothing
+    # converts it on the way. `isdigit` and not `int()` alone, so "12.5",
+    # " 8", "1e6" and "+8" are all refused rather than silently rounded,
+    # accepted or crashing elsewhere.
+    text = str(cap)
+    if not text.isdigit() or int(text) < 1:
+        raise ValueError(
+            "listener %r has settings.max_body_bytes %r; it must be a "
+            "positive whole number of bytes, and it is the ceiling on one "
+            "request" % (name, cap))
 
 
 def _collides(spec: ListenerSpec, existing: List[ListenerSpec],

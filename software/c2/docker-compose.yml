@@ -195,6 +195,32 @@ services:
       --bind-host 0.0.0.0 --bind-port 8445
       --relay-url http://host.docker.internal:8443/api/v1/beacon
 
+  raccoon-listener-https:
+    profiles: ["listeners"]
+    build:
+      context: ../..
+      dockerfile: software/c2/listeners/Dockerfile
+    container_name: raccoon-listener-https
+    restart: unless-stopped
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "443:8444"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # No cert_file or key_file here: this one serves plain HTTP and expects
+    # whatever published it to terminate TLS, which is the shape
+    # docs/REDIRECTOR.md describes. A deployment that wants the listener
+    # itself to terminate TLS mounts a pair read-only and passes the two
+    # paths as settings -- never the key's contents, and never through the
+    # environment.
+    command: >
+      --transport https --name https-443
+      --bind-host 0.0.0.0 --bind-port 8444
+      --relay-url http://host.docker.internal:8443/api/v1/beacon
+
   raccoon-listener-quic:
     profiles: ["listeners"]
     build:

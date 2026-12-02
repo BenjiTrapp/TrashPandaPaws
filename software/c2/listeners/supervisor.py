@@ -65,11 +65,23 @@ class Supervisor:
 
     def __init__(self, specs: List[ListenerSpec], *, managed: bool = True,
                  listener_token: Optional[str] = None,
+                 server_header: Optional[str] = None,
                  python: Optional[str] = None,
                  cwd: Optional[str] = None):
         self.specs = {spec.name: spec for spec in specs}
         self.managed = managed
         self.listener_token = listener_token
+        # What an https listener should answer under: the banner of the
+        # team server it fronts. Not a secret -- it is on the wire in
+        # every answer -- so it travels as a setting on the command line,
+        # unlike the two tokens above. It is held here rather than written
+        # into each spec because it is a property of this deployment and
+        # not of any one listener, and because a banner stored in a
+        # configuration file would go stale the first time werkzeug is
+        # upgraded, leaving a listener advertising one version in front of
+        # a server advertising another. That is the one difference a probe
+        # can see.
+        self.server_header = server_header
         self.python = python or sys.executable
         # The repository root, so `-m software.c2.listeners` resolves for a
         # child started from anywhere.
@@ -117,6 +129,49 @@ class Supervisor:
                 out.append(self._entry(self.specs[name],
                                        self._children.get(name)))
         return out
+
+    def add(self, spec: ListenerSpec) -> dict:
+        """Take charge of a listener nobody configured at startup.
+
+        The console's whole premise. Refuses a name already taken, for the
+        reason the registry refuses a duplicate: `start` and `stop` act by
+        name and the panel shows it, so two listeners with one name means
+        one of them can be neither controlled nor reported.
+
+        The spec is expected to be validated already -- by `load_listeners`
+        over the whole set, which is the only thing that can check a name
+        or a port against every other listener. This takes it as given and
+        only guards what it alone knows: what it is already holding.
+        """
+        self._require_managed("add")
+        with self._lock:
+            if spec.name in self.specs:
+                raise SupervisorError(
+                    "a listener called %r is already configured, so adding "
+                    "another would leave one of them beyond control: start "
+                    "and stop act by name" % spec.name)
+            self.specs[spec.name] = spec
+        return self._entry(spec, None)
+
+    def remove(self, name: str) -> None:
+        """Stop being responsible for a listener. It must not be running.
+
+        Refused while a child is alive rather than stopping it first: a
+        remove that silently killed a serving listener would take a
+        deployment's traffic away on a click meant to tidy up a list.
+        """
+        spec = self._spec(name)
+        self._require_managed("remove")
+        with self._lock:
+            child = self._children.get(name)
+            if child is not None and child.alive():
+                raise SupervisorError(
+                    "listener %r is running as pid %d; stop it before "
+                    "removing it" % (name, child.pid))
+            if child is not None:
+                child.reap()
+                self._children.pop(name, None)
+            self.specs.pop(spec.name, None)
 
     def stop_all(self) -> None:
         """Tear everything down. Used on shutdown and by every test."""
@@ -210,7 +265,15 @@ class _Child(SupervisedChild):
                    "--bind-port", str(spec.bind_port),
                    "--relay-url", spec.relay_url,
                    "--control-port", "0"]
-        for key, value in sorted(spec.settings.items()):
+        settings = dict(spec.settings)
+        if (spec.transport == "https" and supervisor.server_header
+                and not settings.get("server_header")):
+            # The banner this deployment answers under, for the one
+            # transport that has to be mistaken for the team server. An
+            # operator who set it themselves keeps their value: looking
+            # like the nginx in front is a legitimate thing to want.
+            settings["server_header"] = supervisor.server_header
+        for key, value in sorted(settings.items()):
             command += ["--setting", "%s=%s" % (key, value)]
 
         environment = dict(os.environ)
