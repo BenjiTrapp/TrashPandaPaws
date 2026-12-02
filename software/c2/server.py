@@ -88,6 +88,40 @@ except ImportError:
 from . import dns_rescue
 
 logger = logging.getLogger("raccoon.c2.server")
+
+
+def server_banner() -> str:
+    """The `Server:` header this team server sends, as a string.
+
+    An https listener has to answer under the same one: it sits in front
+    of this server and a different banner is a way to tell the two apart.
+    A listener cannot work it out for itself -- it has no werkzeug to ask
+    -- so it is passed in, and it is computed here rather than written
+    down so that upgrading werkzeug moves both at once.
+
+    Built the way `BaseHTTPRequestHandler.version_string` builds it:
+    werkzeug's `BaseWSGIServer` sets `_server_version` to
+    `f"Werkzeug/{importlib.metadata.version('werkzeug')}"`, its handler
+    returns that as `server_version`, and the base class joins it to
+    `sys_version` with a space.
+
+    The version comes from the package metadata and not from
+    `werkzeug.__version__`, which werkzeug 3 removed: reading it was an
+    `AttributeError` the first time this ran. Held against a live response
+    by `test_listener_console.py`, so the next change of shape is a
+    failing test and not a listener that announces the wrong thing.
+    """
+    import importlib.metadata
+    from http.server import BaseHTTPRequestHandler
+
+    try:
+        version = importlib.metadata.version("werkzeug")
+    except importlib.metadata.PackageNotFoundError:
+        # Nothing to be gained from a guess: an empty banner means the
+        # listener sends no `Server` header, which is a smaller
+        # difference than announcing a version this server does not.
+        return ""
+    return "Werkzeug/%s %s" % (version, BaseHTTPRequestHandler.sys_version)
 server_log = logging.getLogger("raccoon.c2.events")
 agent_log = logging.getLogger("raccoon.c2.agents")
 
@@ -582,6 +616,185 @@ def _save_state(data_dir: Path):
         "name_counter": _name_counter,
     }
     (data_dir / "state.json").write_text(json.dumps(state, indent=2))
+
+
+# ── The operator's own listeners ──
+#
+# `configs/raccoon.yaml` holds the deployment's listeners: hand-written,
+# half documentation, and never written to by this software -- a machine
+# rewrite would hand that file back without a single comment. Listeners an
+# operator creates in the console go here instead, beside `state.json` and
+# `replay-floors.json`, in exactly the shape a `c2.listeners` entry takes
+# so that the two halves can be validated by one call.
+LISTENER_STORE_FILE = "listeners.json"
+
+# name -> "yaml" | "console", filled in by `specs_from`. The console shows
+# it, because which half a listener came from is the difference between
+# one that a restart keeps without this file and one that does not.
+listener_origin = {}
+
+# name -> why it did not come up at boot. A start that never produced a
+# child leaves the supervisor reporting "configured, not started", which
+# is true and says nothing; this is what the console puts beside it.
+listener_boot_failures = {}
+
+
+def load_stored_listeners(data_dir: Path) -> list:
+    """The console's listener entries, or `[]`.
+
+    Never raises. A file this server wrote, a file an older version wrote,
+    and a file somebody edited by hand all reach this function, and the
+    worst outcome available is a team server that refuses to start
+    because a convenience file is malformed. So anything unreadable is a
+    warning naming the file, and an empty list.
+    """
+    path = Path(data_dir) / LISTENER_STORE_FILE
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.warning("%s could not be read (%s); the listeners created in "
+                       "the console are not in this server's inventory",
+                       LISTENER_STORE_FILE, exc)
+        return []
+    try:
+        entries = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("%s is not readable as JSON (%s); the listeners "
+                       "created in the console are not in this server's "
+                       "inventory", LISTENER_STORE_FILE, exc)
+        return []
+    if not isinstance(entries, list):
+        logger.warning("%s holds %s, not a list of listeners; the listeners "
+                       "created in the console are not in this server's "
+                       "inventory", LISTENER_STORE_FILE,
+                       type(entries).__name__)
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def save_stored_listeners(data_dir: Path, entries: list) -> None:
+    """Write the console's listeners, atomically, owner-readable only.
+
+    The shape `_save_sequence_floors` uses: a temporary file in the same
+    directory at 0600, then `os.replace`, so a crash leaves either the
+    old file or the new one and never half of either. A listener's bind
+    address and relay URL describe the deployment, which is why the mode
+    is not the default.
+    """
+    path = Path(data_dir) / LISTENER_STORE_FILE
+    tmp = str(path) + ".new"
+    handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(handle, json.dumps(list(entries), indent=2).encode())
+    finally:
+        os.close(handle)
+    os.replace(tmp, str(path))
+
+
+def refuse_dns_without_token(specs, listener_token):
+    """Why a DNS listener cannot be run here, or None.
+
+    This rule used to live inside `_build_supervisor` as a `parser.error`,
+    which made it unavailable to the console: Create would have accepted a
+    DNS listener on a tokenless server and Start would have failed later
+    with a stderr tail. One home, two callers.
+    """
+    if listener_token:
+        return None
+    if not any(getattr(spec, "transport", None) == "dns" for spec in specs):
+        return None
+    # A DNS listener reads tasking from an authenticated route, so without
+    # the token it would answer every beacon an empty record and look
+    # perfectly healthy doing it.
+    return ("a DNS listener needs a listener token. Put it in "
+            "$RACCOON_LISTENER_TOKEN -- not on the command line, which "
+            "every user on this host can read.")
+
+
+def specs_from(config, stored):
+    """Every listener this server knows, validated as one set.
+
+    The YAML's entries first, then the stored ones, each added to what has
+    already been accepted and validated against it. That is what makes
+    the registry's cross-entry rules mean anything here: a duplicate name
+    or a wildcard bind colliding with a specific one is only visible to a
+    call that sees both halves.
+
+    The two halves are not treated alike on failure, and that asymmetry is
+    the point. A broken entry in `configs/raccoon.yaml` raises: the
+    deployment asked for a listener and did not get one, and the symptom
+    of a listener that was silently not configured is a beacon that never
+    checks in. A broken entry in the store is a warning and a drop: it is
+    a convenience file, it may have been written by an older version, and
+    no operator should be locked out of their own team server by one.
+    """
+    from software.c2.listeners.registry import load_listeners
+
+    block = {}
+    if isinstance(config, dict):
+        section = config.get("c2")
+        if isinstance(section, dict):
+            block = section
+    accepted = list(block.get("listeners") or [])
+    from_yaml = {entry.get("name") for entry in accepted
+                 if isinstance(entry, dict)}
+    specs = load_listeners({"c2": {"listeners": accepted}})
+
+    for entry in stored or []:
+        trial = accepted + [entry]
+        try:
+            specs = load_listeners({"c2": {"listeners": trial}})
+        except ValueError as exc:
+            logger.warning("a listener in %s was refused and is not in this "
+                           "server's inventory: %s",
+                           LISTENER_STORE_FILE, exc)
+            continue
+        accepted = trial
+
+    listener_origin.clear()
+    for spec in specs:
+        listener_origin[spec.name] = ("yaml" if spec.name in from_yaml
+                                      else "console")
+    return specs
+
+
+def start_stored_listeners(supervisor, stored):
+    """Start the console's listeners that were serving. Returns the refusals.
+
+    Nothing else in this project starts a listener by itself, so this is
+    the whole of the new behaviour: an entry the console wrote
+    `enabled: true` into was serving when the server stopped, and comes
+    back serving.
+
+    Every refusal is collected rather than raised. A port taken at boot is
+    the likeliest failure of this pass, and one unbindable listener must
+    not keep an operator out of their own team server -- so the caller
+    logs what came back and serves anyway.
+    """
+    from software.c2.listeners.errors import SupervisorError
+
+    refusals = []
+    for entry in stored or []:
+        if not isinstance(entry, dict) or not entry.get("enabled"):
+            continue
+        name = entry.get("name")
+        if name is None or name not in getattr(supervisor, "specs", {}):
+            # Refused by `specs_from` on the way in, and already warned
+            # about there.
+            continue
+        try:
+            supervisor.start(name)
+        except SupervisorError as exc:
+            refusal = ("listener %r was serving when this server last ran "
+                       "and did not come up: %s" % (name, exc))
+            refusals.append(refusal)
+            listener_boot_failures[name] = refusal
+            _log_event("STARTUP", refusal)
+        else:
+            listener_boot_failures.pop(name, None)
+    return refusals
 
 
 def _load_state(data_dir: Path):
@@ -13339,8 +13552,8 @@ def _write_operator_token(data_dir: Path, token: str) -> Path:
     return path
 
 
-def _build_supervisor(args, parser):
-    """A Supervisor for the listeners in `--config`, or None.
+def _build_supervisor(args, parser, data_dir=None):
+    """A Supervisor for the listeners in `--config` and the store, or None.
 
     Imported here rather than at the top of the file on purpose. The
     supervisor pulls in the three listener classes, and keeping the DNS
@@ -13354,37 +13567,36 @@ def _build_supervisor(args, parser):
     that never checks in, which is the hardest failure in this project to
     attribute.
     """
-    if not args.config:
+    stored = load_stored_listeners(data_dir) if data_dir is not None else []
+    if not args.config and not stored:
         return None
 
     import yaml
 
-    from software.c2.listeners.registry import load_listeners
     from software.c2.listeners.supervisor import Supervisor
 
+    config = {}
+    if args.config:
+        try:
+            with open(args.config) as handle:
+                config = yaml.safe_load(handle) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            parser.error("could not read %s: %s" % (args.config, exc))
     try:
-        with open(args.config) as handle:
-            config = yaml.safe_load(handle) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        parser.error("could not read %s: %s" % (args.config, exc))
-    try:
-        specs = load_listeners(config)
+        specs = specs_from(config, stored)
     except ValueError as exc:
-        parser.error("%s: %s" % (args.config, exc))
+        parser.error("%s: %s" % (args.config or LISTENER_STORE_FILE, exc))
     if not specs:
         return None
 
     token = os.environ.get("RACCOON_LISTENER_TOKEN")
-    if any(spec.transport == "dns" for spec in specs) and not token:
-        # A DNS listener reads tasking from an authenticated route, so
-        # without the token it would answer every beacon an empty record
-        # and look perfectly healthy doing it.
-        parser.error(
-            "%s configures a DNS listener, which needs a listener token. "
-            "Put it in $RACCOON_LISTENER_TOKEN -- not on the command line, "
-            "which every user on this host can read." % args.config)
+    refusal = refuse_dns_without_token(specs, token)
+    if refusal:
+        parser.error("%s configures a DNS listener, and %s"
+                     % (args.config or LISTENER_STORE_FILE, refusal))
     return Supervisor(specs, managed=not args.no_manage_listeners,
-                      listener_token=token)
+                      listener_token=token,
+                      server_header=server_banner())
 
 
 def _build_tunnel_supervisor(args, parser):
@@ -13600,7 +13812,7 @@ def main():
         "key_type": "explicit",
         "start_time": time.time(),
     }
-    supervisor = _build_supervisor(args, parser)
+    supervisor = _build_supervisor(args, parser, data_dir)
     tunnel_supervisor = _build_tunnel_supervisor(args, parser)
     carrier_supervisor = _build_carrier_supervisor(args, parser)
     app = create_app(crypto, operator_token, data_dir, server_config=srv_config,
@@ -13609,6 +13821,17 @@ def main():
                      supervisor=supervisor,
                      tunnel_supervisor=tunnel_supervisor,
                      carrier_supervisor=carrier_supervisor)
+
+    # The listeners the console had serving when this server last ran.
+    # Only the console's: a YAML listener with `enabled: true` still binds
+    # nothing at boot, which is what it has always done and what
+    # docs/LISTENERS.md promises. Every refusal is logged and none is
+    # fatal -- one port taken at boot must not keep an operator out of
+    # their own team server.
+    if supervisor is not None:
+        for refusal in start_stored_listeners(
+                supervisor, load_stored_listeners(data_dir)):
+            logger.warning("%s", refusal)
 
     if not split:
         network = (f"  Listen:   {proto}://{args.host}:{args.port}"
