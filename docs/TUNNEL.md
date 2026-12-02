@@ -163,8 +163,8 @@ Three consequences, and none of them is optional:
 
 ## The two objects, and what each start and stop does
 
-There are two things called "start" in the Tunnel panel and they are not
-the same thing. Conflating them would give you a button that promises
+There are two things called "start" in the Tunnel console and they are
+not the same thing. Conflating them would give you a button that promises
 something it cannot deliver.
 
 | Object | Start/stop is | How fast |
@@ -181,9 +181,36 @@ from an endpoint's.
 
 **An endpoint's stop is a queued task, and the latency is displayed
 rather than hidden.** A stop that silently takes five minutes is the
-cousin of a start button that silently does nothing. So the row shows
-`pending until ~<time>` and its button is disabled until the agent
-reports back.
+cousin of a start button that silently does nothing. So the row says
+`pending stop` with the expected time, and *Start endpoint* and *Stop
+endpoint* are both refused until the agent reports back.
+
+### The shape of the console
+
+The tunnel is **one tunnel server per deployment** — one implant-facing
+port, one port table, one key store — so the console is not a table of
+servers. It is a **server strip** over an **endpoint table**, and the
+selected endpoint's card underneath it:
+
+| Part | What it is for |
+|---|---|
+| The strip | The one object: its health and state, the address it binds, the SOCKS range, the shell range when there is one, crypto, uptime, relay sessions, and `origin` — which half configured the live one |
+| The table | One row per identity: state, host and user, SOCKS port, shell port, traffic, sessions, and the fleet agent or `unlinked` |
+| The card | The selected endpoint, in full: the SOCKS credential, the shell password and the three commands to attach. A table cell cannot hold a command you click to select, which is why this one object is still a card |
+
+The strip is not a row in that table. A row for it would be mostly empty
+and would invite a second one, and there cannot be a second one.
+
+The console needs **no selected agent and no agents at all** — which
+matters more here than for the listeners, because an endpoint started
+from `services/raccoon-tunnel.service` has no fleet agent above it and
+no agent to click.
+
+The header carries one pill for it, left of the listener pills: the
+health light, the port, and the endpoint count. Hovering gives the
+reason behind the colour; clicking opens the console. A deployment with
+no tunnel server gets no pill, because there is nothing for it to
+report.
 
 An endpoint whose `_implant_id` matches no fleet agent is shown as
 **unlinked** rather than hidden, and its buttons are disabled with the
@@ -191,11 +218,12 @@ reason: it was started without a beacon above it — from
 `services/raccoon-tunnel.service` on a drop-box — so it is started and
 stopped there.
 
-Per row the panel shows state, the fixed SOCKS port, the hostname, OS and
-peer address the endpoint reported, open sessions against the cap, bytes
-each way, **both crypto paths** — the endpoint's, from its own `HELLO`,
-and this team server's — the SOCKS credential, how many connections the
-port refused and why, and whether the row is linked or unlinked. The
+Per endpoint the console shows state, the fixed SOCKS port, the
+hostname, OS and peer address the endpoint reported, open sessions
+against the cap, bytes each way, **both crypto paths** — the endpoint's,
+from its own `HELLO`, and this team server's — the SOCKS credential, how
+many connections the port refused and why, and whether the row is linked
+or unlinked. The
 `/api/server/tunnel` row carries two more the panel does not draw:
 `last_seen_age`, the age of the last keep-alive, and `connected_for`.
 
@@ -297,7 +325,7 @@ mentioned one. Both switches are on the **tunnel server**, in the
 Everything needed to attach is on the endpoint's card, which is where the
 port, the password and the two commands below come from:
 
-![The tunnel panel, with one connected endpoint](screenshots/36_tunnel_panel.png)
+![The tunnel console: the server strip, the endpoint table, and the selected endpoint's card with its shell session](screenshots/27_tunnel_console.png)
 
 The port is on the **team server's loopback**, and the panel is usually
 reached over a forward, so the forward comes first:
@@ -533,10 +561,10 @@ operator decisions rather than implementation convenience:
   panel for something else. When it cannot stop, it says so and the
   shutdown stays owed.
 
-The view may start the tunnel **server** itself, because that process runs
-on the team server and costs the implant nothing. It will not edit
-`configs/raccoon.yaml`: a missing shell port range is reported as the
-reason, not fixed behind your back.
+The view may start the tunnel **server** itself, and since 2026-12-02 it
+may create one, because that process runs on the team server and costs
+the implant nothing. It will not edit `configs/raccoon.yaml`: a missing
+shell port range is reported as the reason, not fixed behind your back.
 
 **The build has to carry a tunnel.** That is the generator's "Carry a
 tunnel" checkbox; a build without one has no `c2.tunnel` block, and
@@ -887,6 +915,56 @@ is which, so each says so in the file.
 | `c2.tunnel` | **this host as the near end** — the endpoint, which dials out | yes, on the Pi, with no beacon above it |
 | `c2.tunnel_server` | **this host as the far end** — opens the socket endpoints dial in to | never |
 
+### Two sources for the server, and which one wins
+
+The far end has a second source since 2026-12-02: **the console**. Press
+*New tunnel server*, give it a port, and the block is kept in
+`data_dir/tunnel-server.json`, owner-readable only. `configs/raccoon.yaml`
+is never written to — it is half documentation, and a machine rewrite
+would return it without a single comment.
+
+**One tunnel server per deployment**, so unlike the listeners these two
+halves cannot both be live, and the precedence is stated rather than
+discovered:
+
+| In the file | In the store | What runs | `origin` says |
+|---|---|---|---|
+| a block with `enabled: true` | anything | the file's | `yaml` |
+| nothing, or `enabled: false` | a block | the store's | `console` |
+| nothing | nothing | no tunnel server | — |
+
+A shipped `c2.tunnel_server` block is `enabled: false`, so the commonest
+deployment *mentions* a tunnel server and has none — and the store is
+free to supply one there. "Configures" means the validator answered a
+block, not that the file names the key.
+
+Both halves go through the **same validator** the next start runs, so
+what the console accepts the next start accepts, and a refusal is that
+validator's own sentence with the field named. The two are forgiven
+differently on failure, and that asymmetry is deliberate: a broken block
+in the file is fatal, because a tunnel server that was silently not
+configured shows up as an endpoint that never appears; a broken block in
+the store is a logged warning and a drop, because nobody should be locked
+out of their own team server by a convenience file.
+
+A tunnel server created in the console **comes back serving** after a
+restart if it was serving when the server stopped — the same promise a
+console-created listener makes, for the same reason. One created and not
+started comes back stopped, and is still there.
+
+**The console will not write the shell port range.** A shell port is a
+root shell on the implant host, the absence of the range is the whole
+switch, and a store that carried one would open that port because a file
+in the data directory said so — so it is refused **by field name**, in
+the store and in the create request both. The strip says the range is
+missing and names the two settings and this file; the create form says it
+before you press anything. Which is why the only `origin` a shell range
+can have is `yaml`.
+
+*Remove* in the console acts on the store alone. A `c2.tunnel_server`
+block would come straight back on the next start, so removing it there is
+refused with a sentence naming the file rather than appearing to work.
+
 A build generated by the team server carries the same eight `c2.tunnel`
 fields baked in and **reads none of this file**. So every one of those
 eight is a **generation-time** choice for a generated build and a
@@ -923,7 +1001,9 @@ disagree and nothing on the endpoint reads the server's number.
 
 ## Running it
 
-From the panel: the plug icon in the header. By hand, the server side:
+From the console: the plug icon in the header, then *New tunnel server*
+if this deployment has none, and *Start*. *Stop* asks first and says how
+many endpoints it is about to drop. By hand, the server side:
 
 ```sh
 python3 -m software.c2.tunnel --bind-host 0.0.0.0 --bind-port 8446 \

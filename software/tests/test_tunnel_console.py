@@ -1156,6 +1156,21 @@ class TestTheNewTunnelServerForm(unittest.TestCase):
                       "the one control that makes something is not the "
                       "primary one")
 
+    def test_a_refused_new_button_does_not_look_like_the_thing_to_press(self):
+        # The first disabled primary in this page: the listeners' New is
+        # always available, this one is not. `opacity:0.4` alone left the
+        # red reading as "do this first" beside an enabled Stop.
+        page = _page()
+        style = page[page.index("<style>"):page.index("</style>")]
+
+        self.assertIn(".lc-tools button.lc-primary:disabled", style,
+                      "a New button that cannot be pressed keeps the "
+                      "accent that says to press it")
+        rule = style[style.index(".lc-tools button.lc-primary:disabled"):]
+        rule = rule[:rule.index("}")]
+        self.assertIn("var(--text2)", rule)
+        self.assertNotIn("--red", rule)
+
     def test_the_button_is_refused_when_there_already_is_one(self):
         # One tunnel server per deployment, so New is not a second one.
         tools = _function("tunnelRenderTools")

@@ -32,11 +32,13 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from werkzeug.serving import make_server
 
-from software.c2.beacon import Beacon
+from software.c2.beacon import Beacon, TunnelEndpoint
 from software.c2.server import (ServerCrypto, agents, create_app,
-                                server_banner)
+                                server_banner, tunnel_block_from)
 from software.c2.listeners.registry import ListenerSpec
 from software.c2.listeners.supervisor import Supervisor
+from software.c2.tunnel.keys import KeyStore
+from software.c2.tunnel.supervisor import TunnelSupervisor
 from tools import listener_lab as lab
 
 
@@ -112,6 +114,9 @@ class DemoEnv:
         self.listener_ports = {}
         self.beacons = {}
         self.supervisor = None
+        self.tunnel_supervisor = None
+        self.tunnel_endpoint = None
+        self.tunnel_thread = None
         self.data_dir = pathlib.Path(data_dir or tempfile.mkdtemp())
         self.key = random_key()
         self.beacon = None
@@ -137,7 +142,8 @@ class DemoEnv:
                            "operator_port": self.operator_port},
             operator_port=self.operator_port,
             listener_token=self.listener_token,
-            supervisor=self)
+            supervisor=self,
+            tunnel_supervisor=self.tunnel_supervisor)
         self.servers = (operator, agent)
         for srv in self.servers:
             srv.app = self.app
@@ -166,6 +172,72 @@ class DemoEnv:
         # takes the former, and confusing the two is a mistake this
         # project has already made against a live beacon.
         self.beacon_id = record.get("agent_id") or record.get("id")
+
+    # ── the tunnel: a real server process and a real endpoint ──
+
+    def start_tunnel(self):
+        """A tunnel server child, with one endpoint dialled in to it.
+
+        Called before `start_server`, because `create_app` is handed the
+        supervisor and a console that found none would draw the empty
+        state -- which is a figure of its own and not this one.
+
+        The endpoint runs in this process on a thread while the server is
+        a real child: the point of the figure is the console, and the
+        console reads the server's own answer about an endpoint that
+        really completed a Noise handshake. Nothing here is mocked, so a
+        row that shows a SOCKS port shows one that is bound.
+
+        A shell port range and a transcript directory, which is **not**
+        how the feature ships -- both are absent by default, and the
+        absence of the range is the whole switch. They are here because
+        of what the figure is for: `docs/TUNNEL.md` embeds it under
+        *Attaching to it*, and the port, the password and the three
+        commands it is meant to show are the shell block. A console whose
+        right column said "no shell port is open" would illustrate the
+        section above it instead.
+
+        Through `tunnel_block_from`, with the block in the position
+        `configs/raccoon.yaml` holds, so the console reports
+        `origin yaml` -- which is the truth here and the only origin a
+        shell range can have. The console's own store refuses one by
+        name: it cannot write a root shell on the implant host.
+        """
+        block = {"enabled": True,
+                 "bind_host": "127.0.0.1", "bind_port": _free_port(),
+                 "socks_port_first": 19050, "socks_port_last": 19099,
+                 "shell_port_first": 19150, "shell_port_last": 19159,
+                 "shell_transcript_dir": str(self.data_dir / "transcripts"),
+                 "keepalive_seconds": 30}
+        live = tunnel_block_from({"c2": {"tunnel_server": block}}, {})
+        self.tunnel_supervisor = TunnelSupervisor(live, self.data_dir)
+        self.tunnel_supervisor.start()
+        # Registered after the child made its key store: the server owns
+        # that file, and a build's PSK is the whole credential under
+        # `Noise_NKpsk0` -- the endpoint presents no static key.
+        store = KeyStore(self.tunnel_supervisor.key_store_path())
+        psk = os.urandom(32)
+        identity = "demo-endpoint"
+        store.register_build(identity, psk)
+        config = {"c2": {"tunnel": {
+            "enabled": True,
+            "server": "127.0.0.1",
+            "port": self.tunnel_supervisor.config["bind_port"],
+            "public_key": base64.b64encode(store.static_public()).decode(),
+            "psk": base64.b64encode(psk).decode(),
+            "identity": identity,
+        }, "proxy": {"mode": "none"}}}
+        self.tunnel_endpoint = TunnelEndpoint(config)
+        self.tunnel_thread = threading.Thread(
+            target=self.tunnel_endpoint.run, name="demo-endpoint",
+            daemon=True)
+        self.tunnel_thread.start()
+        self._wait(self._endpoint_connected, "the tunnel endpoint to dial in")
+        return identity
+
+    def _endpoint_connected(self):
+        rows = self.tunnel_supervisor.status().get("endpoints") or []
+        return any(row.get("state") == "connected" for row in rows)
 
     # ── listeners in front of the agent socket ──
 
@@ -307,6 +379,16 @@ class DemoEnv:
     def stop_all(self):
         if self.supervisor is not None:
             self.supervisor.stop_all()
+        # The endpoint first, then the server it dialled: stopping the
+        # server with the endpoint still running leaves a thread
+        # reconnecting into a closed port for as long as this process
+        # lives.
+        if self.tunnel_endpoint is not None:
+            self.tunnel_endpoint.stop()
+            if self.tunnel_thread is not None:
+                self.tunnel_thread.join(5.0)
+        if self.tunnel_supervisor is not None:
+            self.tunnel_supervisor.stop_all()
 
     @staticmethod
     def _wait(predicate, what, timeout=20.0):
@@ -329,6 +411,10 @@ def build_parser():
     parser.add_argument("--with-listeners", action="store_true",
                         help="also run a listener per transport, each with "
                              "a beacon that speaks only that one")
+    parser.add_argument("--with-tunnel", action="store_true",
+                        help="also run a tunnel server with one endpoint "
+                             "dialled in, so the tunnel console has "
+                             "something to show")
     parser.add_argument("--listener-token", default=lab.LISTENER_TOKEN,
                         help="shared secret between the server and its "
                              "listeners")
@@ -341,8 +427,16 @@ def main(argv=None):
     env = DemoEnv(args.operator_port, args.token, args.data_dir, args.port,
                   listener_token=args.listener_token
                   if args.with_listeners else None)
+    if args.with_tunnel:
+        # Before the server: `create_app` is handed the supervisor, and a
+        # console given none draws the empty state.
+        identity = env.start_tunnel()
     env.start_server()
     print("c2 http://127.0.0.1:%d  token %s" % (env.operator_port, env.token))
+    if args.with_tunnel:
+        print("tunnel server 127.0.0.1:%d  endpoint %s  socks 19050-19099"
+              "  shell 19150-19159"
+              % (env.tunnel_supervisor.config["bind_port"], identity))
     print("beacons http://127.0.0.1:%d" % env.beacon_port)
     env.start_beacon()
     print("beacon %s  https" % env.beacon_id)

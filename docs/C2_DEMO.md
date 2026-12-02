@@ -67,12 +67,13 @@ drawing, and a storyboard step for each is what would fix it.
 17. [Server Log & Notifications](#17-server-log--notifications)
 18. [Full Attack Flow](#18-full-attack-flow)
 19. [The Listener Console](#19-the-listener-console)
-20. [Command Reference](#20-command-reference)
-21. [Automated Attack — configuring a campaign](#21-automated-attack--configuring-a-campaign)
-22. [Automated Attack — watching one run](#22-automated-attack--watching-one-run)
-23. [Automated Attack — the approval gate](#23-automated-attack--the-approval-gate)
-24. [Automated Attack — the deliverable](#24-automated-attack--the-deliverable)
-25. [The gsocket carrier panel](#25-the-gsocket-carrier-panel)
+20. [The Tunnel Console](#20-the-tunnel-console)
+21. [Command Reference](#21-command-reference)
+22. [Automated Attack — configuring a campaign](#22-automated-attack--configuring-a-campaign)
+23. [Automated Attack — watching one run](#23-automated-attack--watching-one-run)
+24. [Automated Attack — the approval gate](#24-automated-attack--the-approval-gate)
+25. [Automated Attack — the deliverable](#25-automated-attack--the-deliverable)
+26. [The gsocket carrier panel](#26-the-gsocket-carrier-panel)
 
 ---
 
@@ -97,6 +98,8 @@ The main view after login. All connected agents are listed in the left sidebar w
 The top bar shows the Raccoon C2 logo with a green server status dot, plus quick-access buttons for Beacon Generator, Listeners, Tunnel, Operator Shell, Loot Vault, Server Log, Notifications, and Server Settings. Everything is one click away.
 
 The **Listeners** button (the antenna icon) opens the listener console — a view beside the terminal rather than a dialog over it. Beside it, the header carries one pill per listener with its health dot, and the next due check-in across the fleet. See [section 19](#19-the-listener-console) and [`docs/LISTENERS.md`](LISTENERS.md).
+
+The **Tunnel** button (the plug icon) opens the tunnel console the same way, with one pill of its own left of the listeners': the tunnel server's health, its port and the endpoint count. See [section 20](#20-the-tunnel-console) and [`docs/TUNNEL.md`](TUNNEL.md).
 
 The **Tunnel** panel (the plug icon) holds two objects and keeps them visually apart, because their buttons do not mean the same thing. The tunnel **server** is a supervised process: it takes the endpoints' connections and opens one loopback SOCKS port for each, and stopping it is immediate and drops every endpoint at once — the panel says so, with the count, before it acts. An **endpoint** is one agent's own tunnel, so starting or stopping one queues a task that takes effect at that agent's next check-in; until the agent confirms, the row's button reads `pending until ~HH:MM`. Each row carries the fixed SOCKS port and its RFC 1929 credential, the sessions and bytes each way, whether the tunnel is linked to a fleet agent or unlinked, the crypto path — a tunnel on the pure-Python cipher moves roughly 50–200 KB/s, which is otherwise diagnosed as a network fault — and the reason the endpoint refused to start, if it did.
 
@@ -1183,7 +1186,93 @@ a mismatch showed up as a beacon that never checked in.
 
 ---
 
-## 20. Command Reference
+## 20. The Tunnel Console
+
+![Tunnel console](screenshots/27_tunnel_console.png)
+
+The console beside the terminal for the other half of this server's
+reach: the listeners are how a beacon gets **in**, the tunnel is how an
+operator gets **out** — a SOCKS proxy and a shell on the implant's
+network, carried over Noise.
+
+**One tunnel server per deployment**, categorically: one implant-facing
+port, one port table, one key store. So this is not a table of servers.
+It is a **server strip** over an **endpoint table**, with the selected
+endpoint's card below.
+
+The strip is the one object. It says the state with a word beside the
+colour, the address it binds, the SOCKS range, the shell range when there
+is one, which crypto path the process got, the uptime, the relay session
+count, and **origin** — `yaml` or `console`, which decides what a restart
+keeps and where to go to change it. When the deployment opens no shell
+port, the strip says so in a band of its own and names
+`shell_port_first`, `shell_port_last` and the file they go in.
+
+| Column | What it says |
+|---|---|
+| Endpoint | The tunnel identity, and the peer address under it. |
+| State | `connected`, `disconnected`, or `pending start`/`pending stop` with the time the agent is next expected. |
+| Host | What the endpoint's own `HELLO` reported, and the account a shell session there would run as. |
+| SOCKS | The fixed loopback port for this identity, and how many connections it refused. |
+| Shell | The sibling port that carries a terminal — or the reason there is none. |
+| Traffic | Bytes in and out, as the server counted them. |
+| Sessions | Open SOCKS sessions against the cap. |
+| Fleet | The agent above this endpoint, or `unlinked` — which is a supported deployment, not a fault: a drop-box started from a systemd unit has no beacon above it and is started and stopped there. |
+
+A disconnected identity **keeps its row**, because it keeps its port.
+Hiding it would make an endpoint that aged out look like one that was
+never issued a port.
+
+The card under the table is the selected endpoint in full: the SOCKS
+credential, the shell port with its own password — labelled as not the
+SOCKS one, because the two sit a few lines apart and pasting the wrong
+one is refused with nothing to say why — and the three commands to
+attach, in the order they have to be run. It is a card and not a wider
+row because of what it holds: a table cell cannot hold a command you
+click to select.
+
+**Two controls with two latencies, named apart.** *Start* and *Stop* act
+on the server process and are immediate; *Stop* asks first and says how
+many endpoints it is about to drop, because that number is what makes
+the warning true for this deployment rather than general. *Start
+endpoint* and *Stop endpoint* queue a task for that endpoint's agent and
+take effect at its **next check-in** — so the row says `pending` with the
+expected time, and both controls are refused until the agent reports
+back. A stop that silently takes five minutes is the cousin of a start
+button that silently does nothing.
+
+### One field and a tunnel server exists
+
+![New tunnel server](screenshots/28_tunnel_new.png)
+
+A port; everything else is folded away with a default — the bind host,
+the SOCKS range `19050`–`19099`, the keepalive. Offered when this
+deployment has none, because there is only ever one.
+
+**What this accepts, the next start accepts.** One `tunnel_server_config`
+call, the same one a startup refusal comes from, and the sentence an
+operator reads is that validator's own with the field named. A port
+outside 1–65535, a reversed SOCKS range, a keepalive of zero: all refused
+here.
+
+Two buttons, because a tunnel server on a privileged port may need
+something freeing first: **Create** and **Create and start**, and a start
+that fails leaves the server created and says why. It lives in
+`data_dir/tunnel-server.json`, owner-readable only, and **comes back
+serving** after a restart.
+
+**No shell port is opened from here, and the form says so before you
+press anything.** A shell port is a **root shell on the implant host**:
+its absence is the whole switch, so it is turned on by writing
+`shell_port_first` and `shell_port_last` into the `c2.tunnel_server`
+block of `configs/raccoon.yaml` and restarting the team server. The
+console reports it as missing; it does not fix it behind your back. A
+hand-edited store that carries one is refused by field name for the same
+reason.
+
+---
+
+## 21. Command Reference
 
 ![Command reference](screenshots/23_command_reference.png)
 
@@ -1254,7 +1343,7 @@ a mismatch showed up as a beacon that never checked in.
 
 ---
 
-## 21. Automated Attack — configuring a campaign
+## 22. Automated Attack — configuring a campaign
 
 The **Automated Attack** button sits in the agent toolbar. With no agent
 service running it is rendered greyed out with the reason in its tooltip —
@@ -1295,7 +1384,7 @@ the authority.
 
 ---
 
-## 22. Automated Attack — watching one run
+## 23. Automated Attack — watching one run
 
 Three regions, each with one job: the agent stream across the full width,
 the operator terminal underneath it, and the drawer on the right for the
@@ -1330,7 +1419,7 @@ test asserts it with five agent tasks queued ahead of one operator command.
 
 ---
 
-## 23. Automated Attack — the approval gate
+## 24. Automated Attack — the approval gate
 
 Phase 5 is exploitation, and exploitation is gated. In **Automated Attack**
 the question comes to the drawer:
@@ -1365,7 +1454,7 @@ stepping away should not quietly promote the expected-value check.
 
 ---
 
-## 24. Automated Attack — the deliverable
+## 25. Automated Attack — the deliverable
 
 A campaign ends with something you can hand over. The service panel has a
 **Report** button for every campaign, running or finished, and the same
@@ -1441,7 +1530,7 @@ are different results, and only the task count tells them apart.
 
 ---
 
-## 25. The gsocket carrier panel
+## 26. The gsocket carrier panel
 
 The beacon's fifth transport has no address. `gsocket` reaches the team
 server through a `gs-netcat` process on each side that meets its

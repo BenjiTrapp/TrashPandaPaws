@@ -7429,6 +7429,13 @@ header .info{font-size:11px;color:var(--text2)}
 .lc-tools button:hover:not(:disabled){border-color:var(--red-dim);color:#fff}
 .lc-tools button:disabled{opacity:0.4;cursor:not-allowed}
 .lc-tools button.lc-primary{color:var(--red);border-color:rgba(255,26,26,0.45)}
+/* A primary that cannot be pressed gives up its accent. `opacity:0.4`
+   alone leaves the red reading as "do this first" -- which is what the
+   tunnel console's New tunnel server does when a tunnel server already
+   exists, the first disabled primary in this page. Measured against the
+   others in the same bar: at 0.4 the red still drew the eye past an
+   enabled Stop beside it. */
+.lc-tools button.lc-primary:disabled{color:var(--text2);border-color:var(--hair)}
 .lc-table-wrap{flex:1;min-height:0;overflow:auto;padding:0 12px}
 .lc-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px}
 .lc-table th{
@@ -7537,7 +7544,13 @@ header .info{font-size:11px;color:var(--text2)}
   color:var(--red);
 }
 .tc-rec{color:var(--red)}
-.tc-detail{padding:0 12px 12px;overflow:auto}
+/* The table takes what it needs and the card takes the rest. The
+   listeners' `.lc-table-wrap` is `flex:1` because their detail area is
+   one line of prose; here it is a card forty lines tall, and a table of
+   one row that claimed the whole height left a hand's width of empty
+   console between the row and the card it describes. */
+#tunnel-view .lc-table-wrap{flex:0 1 auto;max-height:45%}
+.tc-detail{padding:0 12px 12px;overflow:auto;flex:1;min-height:0}
 .oc-late{color:var(--yellow);margin-left:4px}
 </style>
 <link rel="stylesheet" href="/static/agent.css">
@@ -11635,13 +11648,15 @@ function drawTunnelServer(srv, rows, data){
       + esc(String(srv.shell_port_last)) + '</span>');
   }
   facts.push('<span>origin ' + esc(String(data.origin || "unknown")) + '</span>');
+  // The uptime, or the reason there is none: one more fact on the same
+  // line rather than a sentence under it. `detail` is "up for 67.6s"
+  // when it is running and the reason it is not when it is not, which is
+  // the same slot in both cases.
+  if(srv.detail) facts.push('<span>' + esc(String(srv.detail)) + '</span>');
   if(recording){
     facts.push('<span class="tc-rec">' + ico("rec") + ' recording</span>');
   }
   let html = '<div class="tc-facts">' + facts.join("") + '</div>';
-  if(srv.detail){
-    html += '<div class="tc-note">' + esc(String(srv.detail)) + '</div>';
-  }
   if(running && rows.length){
     html += '<div class="tc-note">Stopping it drops every endpoint at once '
       + '&mdash; ' + esc(String(rows.length)) + ' connected now.</div>';

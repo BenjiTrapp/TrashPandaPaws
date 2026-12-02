@@ -854,6 +854,16 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
                 self.assertIn(word, self.guide.lower(),
                               "the guide does not say what %s means" % word)
 
+    def test_the_demo_shows_the_tunnel_console(self):
+        self.assertIn("screenshots/27_tunnel_console.png", self.demo)
+        self.assertIn("screenshots/28_tunnel_new.png", self.demo)
+        lowered = self.demo.lower()
+        for claim in ("one tunnel server per deployment",
+                      "root shell on the implant host",
+                      "next check-in"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, lowered)
+
     def test_the_demo_shows_the_console_and_names_its_columns(self):
         self.assertIn("screenshots/25_listener_console.png", self.demo)
         self.assertIn("screenshots/26_listener_new.png", self.demo)
@@ -1839,6 +1849,40 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
         self.assertFalse(" ".join(needle.split()).lower() in self.doc,
                          "%s: %r should no longer be in docs/TUNNEL.md"
                          % (what, needle))
+
+    def test_the_guide_describes_the_console_and_the_store(self):
+        # The panel became a console on 2026-12-02. A guide that still
+        # said "add a block and restart" would send a reader to an editor
+        # for something the interface now does.
+        self.present("new tunnel server", "the control that makes one")
+        self.present("tunnel-server.json", "where the console keeps it")
+        self.present("one tunnel server per deployment",
+                     "why there is no table of them")
+        self.absent("add a c2.tunnel_server block to raccoon.yaml and "
+                    "restart the team server",
+                    "the sentence the console replaced")
+
+    def test_the_guide_says_a_console_server_comes_back_serving(self):
+        self.present("comes back serving",
+                     "what a restart does with a console-created server")
+
+    def test_the_guide_still_promises_not_to_write_the_shell_range(self):
+        # The promise this round was built around, word for word. The
+        # console creates a tunnel server and configures its own sockets;
+        # the shell port range is a root shell on the implant host and
+        # stays a file act.
+        self.present("it will not edit `configs/raccoon.yaml`: a missing "
+                     "shell port range is reported as the reason, not "
+                     "fixed behind your back",
+                     "the promise about the shell port range")
+        self.present("origin", "which half configured the live one")
+
+    def test_the_guide_shows_the_console_rather_than_the_old_overlay(self):
+        raw = TUNNEL_DOC.read_text()
+        self.assertIn("screenshots/27_tunnel_console.png", raw)
+        self.assertNotIn("36_tunnel_panel.png", raw,
+                         "the guide embeds a figure of the overlay this "
+                         "console replaced")
 
     def test_the_tunnel_page_documents_the_shell_switch_and_the_attach_command(
             self):

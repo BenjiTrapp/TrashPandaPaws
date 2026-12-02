@@ -49,6 +49,12 @@ cleanup() {
   pkill -f "tools/demo_env.py --operator-port $C2_PORT " 2>/dev/null || true
   pkill -f "tools/scripted_model.py --port $MODEL_PORT " 2>/dev/null || true
   pkill -f "software.agent .*--bind-port $AGENT_PORT " 2>/dev/null || true
+  # The tunnel server child, by its own command line. `demo_env` stops it
+  # on SIGTERM, so this is for the run that was killed with -9: its SOCKS
+  # range is the fixed 19050-19099 and an orphan holding 19050 pushes the
+  # next capture's endpoint to 19051, which is a figure that disagrees
+  # with every number in docs/TUNNEL.md.
+  pkill -f "software.c2.tunnel --bind-host" 2>/dev/null || true
 }
 trap cleanup EXIT
 cleanup
@@ -125,6 +131,9 @@ start_stack() {
       --capability-tier full --approval-timeout 900 \
       > "$WORK/agent.log" 2>&1 &
   sleep 1
+  # `--with-tunnel` since 2026-12-02 as well, for the tunnel console's
+  # two: it runs a real tunnel server child with a real endpoint dialled
+  # in, and the console reads that server's own answer.
   # `--with-listeners` since 2026-12-02, for the listener console's two
   # frames. Without it this environment hands the panel a stand-in with no
   # supervisor behind it, so the console's table holds one row -- the team
@@ -135,6 +144,7 @@ start_stack() {
   # the header's pills are for.
   AGENT_URL="http://127.0.0.1:$AGENT_PORT" nohup python3 tools/demo_env.py \
       --operator-port "$C2_PORT" --token "$TOKEN" --with-listeners \
+      --with-tunnel \
       > "$WORK/c2.log" 2>&1 &
 
   wait_for_http "http://127.0.0.1:$C2_PORT/api/agents" "the C2"
