@@ -54,6 +54,16 @@ _CONTROL_HOST = "127.0.0.1"
 # systemd hands inherited descriptors starting at 3.
 _LISTEN_FDS_START = 3
 
+# Which socket kind each transport is handed. Keyed by the same names as
+# `registry._TRANSPORTS`; a transport missing here is a KeyError at
+# startup rather than a silently wrong socket kind.
+_SOCKET_KIND = {
+    "smb": socket.SOCK_STREAM,
+    "https": socket.SOCK_STREAM,
+    "quic": socket.SOCK_DGRAM,
+    "dns": socket.SOCK_DGRAM,
+}
+
 _CONTROL_TOKEN_VAR = "RACCOON_CONTROL_TOKEN"
 _LISTENER_TOKEN_VAR = "RACCOON_LISTENER_TOKEN"
 
@@ -151,7 +161,11 @@ def _inherited_socket(transport):
               % (owner, os.getpid()), file=sys.stderr)
         return None
 
-    kind = socket.SOCK_STREAM if transport == "smb" else socket.SOCK_DGRAM
+    # Four transports, two of them TCP. This was a ternary on the string
+    # "smb" until 2026-12-02, which refused a handed-over stream socket
+    # for every other transport -- so the privileged-port path would have
+    # failed for `https`, the transport most likely to want port 443.
+    kind = _SOCKET_KIND[transport]
     try:
         sock = socket.socket(fileno=_LISTEN_FDS_START)
     except OSError as exc:

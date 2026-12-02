@@ -309,13 +309,19 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
                          "the rule reaches every button in the row again, "
                          "including the loot vault's .loot-dl")
         self.assertTrue(_rule(STYLE, ".loot-dl"), ".loot-dl lost its rule")
-        # And the panel still puts it in that row, which is what makes the
-        # rule reach it.
-        listeners = re.search(r"\nasync function drawListeners\(.*?\n\}\n",
-                              PAGE, re.S)
-        self.assertIsNotNone(listeners, "drawListeners is gone")
-        self.assertIn('class="loot-item"', listeners.group(0))
-        self.assertIn("<button data-listener=", listeners.group(0))
+        # And something still puts a bare button in that row, which is
+        # what makes the rule worth having. The Listeners overlay was that
+        # wearer until 2026-12-02, when it became a console with a table;
+        # the tunnel's server block is the remaining one, and the rule was
+        # measured against it too -- `getComputedStyle` found three bare
+        # buttons rendering the browser's default white box and the
+        # tunnel's were among them.
+        wearer = re.search(r'<div class="loot-list" id="tunnel-server-block">'
+                           r'<div class="loot-item">', PAGE)
+        self.assertIsNotNone(wearer,
+                             "nothing puts a bare button in a .loot-item "
+                             "row any more, so this rule has no wearer "
+                             "and should go with it")
 
     def test_the_overlay_scrims_blur_the_page_behind_the_dialog(self):
         for selector in (".loot-overlay", ".c2pe-overlay", ".burp-overlay",
@@ -623,6 +629,21 @@ class TestTheIconsAreDrawnInThisRepository(unittest.TestCase):
                     r'^<svg class="ico" aria-hidden="true">'
                     r'<use href="#i-[a-z0-9-]+"></use></svg>$',
                     "a beacon's file type reached the markup: %r" % markup)
+
+    def test_no_markup_carries_an_unevaluated_template(self):
+        """`${...}` in static markup is text, not a value.
+
+        `_OPERATOR_HTML` is a raw Python string. A `${ico('plus')}` inside
+        a JavaScript template literal is a call; the same thing in the
+        page's own `<body>` is five characters of punctuation and a
+        function name, served to the browser as they stand. The console's
+        New listener button read `${ico('plus')} New listener` for exactly
+        as long as it took to look at the figure it was in -- found on
+        2026-12-02 by reading the still rather than the source.
+        """
+        self.assertNotIn("${", MARKUP,
+                         "static markup carries a template expression, "
+                         "which the browser shows as text")
 
     def test_no_emoji_is_left_in_the_page(self):
         emoji = re.compile(
@@ -1104,6 +1125,23 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
                          "a storyboard calls something the page does not "
                          "define: %s" % missing)
 
+    def test_the_capture_starts_the_listeners_its_frames_need(self):
+        """Two frames show an inventory, so there has to be one.
+
+        Without `--with-listeners` this environment hands the panel a
+        stand-in with no supervisor behind it: the console's table holds
+        one row, the server's own socket, and its detail line reads "this
+        deployment does not manage listener or carrier processes". Found
+        on 2026-12-02 by looking at the still rather than at the exit
+        code.
+        """
+        script = (REPO / "tools" / "capture_figures.sh").read_text()
+        launch = re.search(r"python3 tools/demo_env\.py.*?2>&1 &", script,
+                           re.S)
+        self.assertIsNotNone(launch, "the capture no longer starts the "
+                                     "demo environment")
+        self.assertIn("--with-listeners", launch.group(0))
+
     def test_the_capture_configures_no_chain_that_lowers_the_phase_ceiling(self):
         """The trap that cost `agent_run.gif` two frames.
 
@@ -1214,10 +1252,19 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
     def test_the_tour_still_shoots_the_figures_the_documentation_names(self):
         shot = [step["name"] for step in self.boards["c2_tour.json"]
                 if step.get("shoot", True) and step.get("name")]
-        self.assertEqual(len(shot), 22,
+        # 24 since 2026-12-02: the listener console and its create form.
+        # The number is written down rather than derived because the
+        # README's badge counts the figures in `docs/screenshots` and
+        # `test_docs` holds those two against each other -- so a frame
+        # added here and not shot, or shot and not committed, has to fail
+        # somewhere, and this is the somewhere.
+        self.assertEqual(len(shot), 24,
                          "%d named frames, and the documentation's figure "
                          "count is built from this list" % len(shot))
         self.assertEqual(len(set(shot)), len(shot), "a frame name repeats")
+        for expected in ("25_listener_console", "26_listener_new"):
+            with self.subTest(frame=expected):
+                self.assertIn(expected, shot)
         # The frame that shows what this round is about: no other step in
         # the tour opens a group menu.
         terminal = [step for step in self.boards["c2_tour.json"]

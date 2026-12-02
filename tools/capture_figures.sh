@@ -125,8 +125,17 @@ start_stack() {
       --capability-tier full --approval-timeout 900 \
       > "$WORK/agent.log" 2>&1 &
   sleep 1
+  # `--with-listeners` since 2026-12-02, for the listener console's two
+  # frames. Without it this environment hands the panel a stand-in with no
+  # supervisor behind it, so the console's table holds one row -- the team
+  # server's own socket -- and its detail line reads "this deployment does
+  # not manage listener or carrier processes". A figure of an empty
+  # inventory says nothing about an inventory. It also gives the fleet
+  # three more beacons, one per transport, which is what the dashboard and
+  # the header's pills are for.
   AGENT_URL="http://127.0.0.1:$AGENT_PORT" nohup python3 tools/demo_env.py \
-      --operator-port "$C2_PORT" --token "$TOKEN" > "$WORK/c2.log" 2>&1 &
+      --operator-port "$C2_PORT" --token "$TOKEN" --with-listeners \
+      > "$WORK/c2.log" 2>&1 &
 
   wait_for_http "http://127.0.0.1:$C2_PORT/api/agents" "the C2"
   for _ in $(seq 1 60); do

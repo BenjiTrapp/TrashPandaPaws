@@ -2057,7 +2057,11 @@ class TestCallbackDefault(unittest.TestCase):
 
     def _show_beacon_gen(self):
         html = server_mod._OPERATOR_HTML
-        start = html.index("async function showBeaconGen(){")
+        # `showBeaconGen(prefill)` since 2026-12-02: the console opens it
+        # with a listener's values filled in. The parameter is optional
+        # and the markup it builds does not read it, which
+        # `test_listener_console.py` holds.
+        start = html.index("async function showBeaconGen(prefill){")
         return html[start:html.index("\n}\n", start)]
 
     def test_the_generator_takes_its_default_from_the_helper(self):

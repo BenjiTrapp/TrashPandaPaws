@@ -66,12 +66,13 @@ drawing, and a storyboard step for each is what would fix it.
 16. [Loot Vault](#16-loot-vault)
 17. [Server Log & Notifications](#17-server-log--notifications)
 18. [Full Attack Flow](#18-full-attack-flow)
-19. [Command Reference](#19-command-reference)
-20. [Automated Attack — configuring a campaign](#20-automated-attack--configuring-a-campaign)
-21. [Automated Attack — watching one run](#21-automated-attack--watching-one-run)
-22. [Automated Attack — the approval gate](#22-automated-attack--the-approval-gate)
-23. [Automated Attack — the deliverable](#23-automated-attack--the-deliverable)
-24. [The gsocket carrier panel](#24-the-gsocket-carrier-panel)
+19. [The Listener Console](#19-the-listener-console)
+20. [Command Reference](#20-command-reference)
+21. [Automated Attack — configuring a campaign](#21-automated-attack--configuring-a-campaign)
+22. [Automated Attack — watching one run](#22-automated-attack--watching-one-run)
+23. [Automated Attack — the approval gate](#23-automated-attack--the-approval-gate)
+24. [Automated Attack — the deliverable](#24-automated-attack--the-deliverable)
+25. [The gsocket carrier panel](#25-the-gsocket-carrier-panel)
 
 ---
 
@@ -95,7 +96,7 @@ The main view after login. All connected agents are listed in the left sidebar w
 
 The top bar shows the Raccoon C2 logo with a green server status dot, plus quick-access buttons for Beacon Generator, Listeners, Tunnel, Operator Shell, Loot Vault, Server Log, Notifications, and Server Settings. Everything is one click away.
 
-The **Listeners** panel (the antenna icon) lists the processes that terminate the beacon's non-HTTPS transports — SMB, QUIC and DNS — with their state, pid and traffic counters, and starts or stops one. Where it cannot act it says why instead of offering a button that does nothing. See [`docs/LISTENERS.md`](LISTENERS.md).
+The **Listeners** button (the antenna icon) opens the listener console — a view beside the terminal rather than a dialog over it. Beside it, the header carries one pill per listener with its health dot, and the next due check-in across the fleet. See [section 19](#19-the-listener-console) and [`docs/LISTENERS.md`](LISTENERS.md).
 
 The **Tunnel** panel (the plug icon) holds two objects and keeps them visually apart, because their buttons do not mean the same thing. The tunnel **server** is a supervised process: it takes the endpoints' connections and opens one loopback SOCKS port for each, and stopping it is immediate and drops every endpoint at once — the panel says so, with the count, before it acts. An **endpoint** is one agent's own tunnel, so starting or stopping one queues a task that takes effect at that agent's next check-in; until the agent confirms, the row's button reads `pending until ~HH:MM`. Each row carries the fixed SOCKS port and its RFC 1929 credential, the sessions and bytes each way, whether the tunnel is linked to a fleet agent or unlinked, the crypto path — a tunnel on the pure-Python cipher moves roughly 50–200 KB/s, which is otherwise diagnosed as a network fault — and the reason the endpoint refused to start, if it did.
 
@@ -1108,7 +1109,81 @@ sequenceDiagram
 
 ---
 
-## 19. Command Reference
+## 19. The Listener Console
+
+![Listener console](screenshots/25_listener_console.png)
+
+One table for every way a beacon can reach this server: the four
+transports that have listeners — `https`, `smb`, `quic`, `dns` — the
+gsocket carriers, and as **row zero** this team server's own beacon
+socket, which is not a listener and says *built in* instead of offering a
+Start that could not work. Its port comes from `--port` at launch.
+
+The columns are the ones an answer actually carries, which is the reason
+there are not two more. The first draft of this console had a `Beacons`
+column and a `Next check-in` column per listener, and the server records
+no transport on an agent — so neither could have been filled. The
+check-in countdown went where its data is: the header, for the fleet's
+soonest, and each agent's own card.
+
+| Column | What it says |
+|---|---|
+| Name | What `start` and `stop` act on. `built in` under it marks row zero. |
+| Transport | And the value a payload for it has to agree with: a DNS zone, an SMB pipe name, `tls` or `plain` for HTTPS. |
+| Bind | Host and port — or, for a gsocket carrier, the implant identity it listens under, because a carrier binds nothing. |
+| Health | Four states, each with its word: green serving, yellow alive but not answering its control socket, orange died, grey stopped or unmanaged. A listener with no beacons is normal, so quiet counters are never a fault. |
+| State | What the supervisor reports: `running`, `stopped`, `died`, `unmanaged`. |
+| Uptime | From the child's own control socket. |
+| Counters | Whatever that transport counts. The page does not know which keys a transport has, by design. |
+| Origin | `yaml`, `console`, or `launch flag` — which half of the inventory a row came from, and therefore what a restart keeps. |
+
+The line under the table is the selected row's reason, where there is room
+for a bind error and the child's own stderr tail: *exited with code 1:
+address already in use*. **Restart** is two requests, stop then start:
+the route takes exactly those two verbs, and a third would cost more than
+it is worth.
+
+The console works with no agent selected and with no agents at all — the
+normal state of a server on which somebody is about to create their first
+listener.
+
+### Two fields and a listener exists
+
+![New listener](screenshots/26_listener_new.png)
+
+A transport and a port; everything else is folded away. The name is
+proposed as `<transport>-<port>` and recomputed until it is edited, the
+relay URL is computed from this server's own beacon socket, and an HTTPS
+listener can have a self-signed pair minted on the spot — by the team
+server, which has the machinery, never by the listener, which may not
+hold a secret.
+
+**What this accepts, the next start accepts.** The refusal an operator
+reads comes from one `load_listeners` call over `configs/raccoon.yaml`'s
+entries, every listener already created, and the new one — the same code
+and the same words a startup refusal uses. A duplicate name, a wildcard
+bind colliding with a specific one, a relay URL on the port being bound,
+a setting the transport does not take: all refused here.
+
+Two buttons, because a listener on a privileged port may need its socket
+unit before it can bind: **Create** and **Create and start**, and a start
+that fails leaves the listener created and says so.
+
+Created listeners live in `data_dir/listeners.json`, owner-readable only,
+and **come back serving** after a restart. `configs/raccoon.yaml` is never
+written to — it is half documentation, and a machine rewrite would return
+it without a single comment — and a listener in *that* file with
+`enabled: true` still binds nothing at boot, exactly as before.
+
+**Payload…** on a row opens the Beacon Generator already configured for
+that listener. That is the gap this console was built to close: the
+generator asks for a DNS zone and an SMB pipe name, those values lived
+only in the YAML, nothing checked that they matched what was running, and
+a mismatch showed up as a beacon that never checked in.
+
+---
+
+## 20. Command Reference
 
 ![Command reference](screenshots/23_command_reference.png)
 
@@ -1179,7 +1254,7 @@ sequenceDiagram
 
 ---
 
-## 20. Automated Attack — configuring a campaign
+## 21. Automated Attack — configuring a campaign
 
 The **Automated Attack** button sits in the agent toolbar. With no agent
 service running it is rendered greyed out with the reason in its tooltip —
@@ -1220,7 +1295,7 @@ the authority.
 
 ---
 
-## 21. Automated Attack — watching one run
+## 22. Automated Attack — watching one run
 
 Three regions, each with one job: the agent stream across the full width,
 the operator terminal underneath it, and the drawer on the right for the
@@ -1255,7 +1330,7 @@ test asserts it with five agent tasks queued ahead of one operator command.
 
 ---
 
-## 22. Automated Attack — the approval gate
+## 23. Automated Attack — the approval gate
 
 Phase 5 is exploitation, and exploitation is gated. In **Automated Attack**
 the question comes to the drawer:
@@ -1290,7 +1365,7 @@ stepping away should not quietly promote the expected-value check.
 
 ---
 
-## 23. Automated Attack — the deliverable
+## 24. Automated Attack — the deliverable
 
 A campaign ends with something you can hand over. The service panel has a
 **Report** button for every campaign, running or finished, and the same
@@ -1366,7 +1441,7 @@ are different results, and only the task count tells them apart.
 
 ---
 
-## 24. The gsocket carrier panel
+## 25. The gsocket carrier panel
 
 The beacon's fifth transport has no address. `gsocket` reaches the team
 server through a `gs-netcat` process on each side that meets its

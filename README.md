@@ -9,7 +9,7 @@
   <a href="https://benjitrapp.github.io/trashpandapaws-network-implant/"><img src="https://img.shields.io/badge/write--up-the%20why%20behind%20it-ff8c00?logo=jekyll&logoColor=white" alt="Write-up"></a>
   <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%204%20%7C%20CM4-c51a4a?logo=raspberrypi&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/OS-ParrotOS%20ARM64-00e5ff?logo=linux&logoColor=white" alt="OS">
-  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-36%20stills%20%2B%202%20GIFs-blueviolet" alt="C2 Demo"></a>
+  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-38%20stills%20%2B%202%20GIFs-blueviolet" alt="C2 Demo"></a>
   <img src="https://img.shields.io/badge/transport-HTTPS%20%7C%20DNS%20%7C%20SMB%20%7C%20QUIC%20%7C%20gsocket-blue" alt="Transports">
   <img src="https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen" alt="No Dependencies">
   <img src="https://img.shields.io/badge/license-use%20responsibly-red" alt="License">
@@ -619,7 +619,7 @@ The beacon supports five C2 transport channels, all implemented in pure Python s
 
 **Four of the five are independent; DNS is not.** HTTPS, SMB, QUIC and gsocket each carry a registration, a check-in and a result, so a beacon configured with any one of them alone completes a full cycle. DNS carries tasking only: `_beacon_dns` queries a TXT record and decrypts the answer, but there is no `_send_result_dns` and no registration over DNS. A beacon that falls through to DNS alone will execute what it is given and report nothing. Use DNS alongside another channel, not instead of one.
 
-All five transports have a server counterpart. The team server answers HTTPS on its beacon socket; SMB, QUIC and DNS are answered by **listeners** — separate processes that terminate one protocol each and relay the encrypted payload to that same socket. gsocket is answered by a **carrier**: a `gs-netcat` beside the beacon socket that meets the implant's own on the Global Socket Relay Network, so that leg needs no address and no inbound port — at the price of traffic crossing a third party, which belongs in the rules of engagement and not in a config default. **None of them is given the encryption key**, which is what makes one safe to put on an exposed forwarding host. How to configure and run them, including the limits of each and what the relay costs, is [`docs/LISTENERS.md`](docs/LISTENERS.md); the design and the alternatives it rejected are [`docs/superpowers/specs/2026-11-07-c2-listeners-design.md`](docs/superpowers/specs/2026-11-07-c2-listeners-design.md). For what is still open elsewhere in the project, see *Known limits* in [`docs/AGENT.md`](docs/AGENT.md#known-limits), a section held by a test that fails if an entry is fixed and left in the list.
+All five transports have a server counterpart. **Four of them have listeners** — separate processes that terminate one protocol each and relay the encrypted payload to the team server's beacon socket. HTTPS is answered two ways: the team server terminates it itself on the socket `--port` names, and an `https` listener exists for when the port a beacon reaches should not be the port the team server binds — on a forwarding host, on 443, holding no key, answering the server's own cover reply to everything that is not a check-in. A listener can be created, started and stopped from the **listener console** in the interface, and one created there comes back serving after a restart. gsocket is answered by a **carrier**: a `gs-netcat` beside the beacon socket that meets the implant's own on the Global Socket Relay Network, so that leg needs no address and no inbound port — at the price of traffic crossing a third party, which belongs in the rules of engagement and not in a config default. **None of them is given the encryption key**, which is what makes one safe to put on an exposed forwarding host. How to configure and run them, including the limits of each and what the relay costs, is [`docs/LISTENERS.md`](docs/LISTENERS.md); the design and the alternatives it rejected are [`docs/superpowers/specs/2026-11-07-c2-listeners-design.md`](docs/superpowers/specs/2026-11-07-c2-listeners-design.md). For what is still open elsewhere in the project, see *Known limits* in [`docs/AGENT.md`](docs/AGENT.md#known-limits), a section held by a test that fails if an entry is fixed and left in the list.
 
 ```mermaid
 flowchart LR
@@ -913,7 +913,7 @@ says the tool is absent, and the CI job for that architecture goes red.
 
 </details>
 
-> **Full walkthrough:** [`docs/C2_DEMO.md`](docs/C2_DEMO.md) — 24 sections covering every feature, command reference, Mermaid diagrams, and a full attack flow sequence diagram.
+> **Full walkthrough:** [`docs/C2_DEMO.md`](docs/C2_DEMO.md) — 25 sections covering every feature, command reference, Mermaid diagrams, and a full attack flow sequence diagram.
 
 ### C2: Automated Attack (autonomous agent)
 

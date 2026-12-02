@@ -88,6 +88,40 @@ except ImportError:
 from . import dns_rescue
 
 logger = logging.getLogger("raccoon.c2.server")
+
+
+def server_banner() -> str:
+    """The `Server:` header this team server sends, as a string.
+
+    An https listener has to answer under the same one: it sits in front
+    of this server and a different banner is a way to tell the two apart.
+    A listener cannot work it out for itself -- it has no werkzeug to ask
+    -- so it is passed in, and it is computed here rather than written
+    down so that upgrading werkzeug moves both at once.
+
+    Built the way `BaseHTTPRequestHandler.version_string` builds it:
+    werkzeug's `BaseWSGIServer` sets `_server_version` to
+    `f"Werkzeug/{importlib.metadata.version('werkzeug')}"`, its handler
+    returns that as `server_version`, and the base class joins it to
+    `sys_version` with a space.
+
+    The version comes from the package metadata and not from
+    `werkzeug.__version__`, which werkzeug 3 removed: reading it was an
+    `AttributeError` the first time this ran. Held against a live response
+    by `test_listener_console.py`, so the next change of shape is a
+    failing test and not a listener that announces the wrong thing.
+    """
+    import importlib.metadata
+    from http.server import BaseHTTPRequestHandler
+
+    try:
+        version = importlib.metadata.version("werkzeug")
+    except importlib.metadata.PackageNotFoundError:
+        # Nothing to be gained from a guess: an empty banner means the
+        # listener sends no `Server` header, which is a smaller
+        # difference than announcing a version this server does not.
+        return ""
+    return "Werkzeug/%s %s" % (version, BaseHTTPRequestHandler.sys_version)
 server_log = logging.getLogger("raccoon.c2.events")
 agent_log = logging.getLogger("raccoon.c2.agents")
 
@@ -582,6 +616,276 @@ def _save_state(data_dir: Path):
         "name_counter": _name_counter,
     }
     (data_dir / "state.json").write_text(json.dumps(state, indent=2))
+
+
+# ── The operator's own listeners ──
+#
+# `configs/raccoon.yaml` holds the deployment's listeners: hand-written,
+# half documentation, and never written to by this software -- a machine
+# rewrite would hand that file back without a single comment. Listeners an
+# operator creates in the console go here instead, beside `state.json` and
+# `replay-floors.json`, in exactly the shape a `c2.listeners` entry takes
+# so that the two halves can be validated by one call.
+LISTENER_STORE_FILE = "listeners.json"
+
+# The name of the row that stands for the team server's own beacon socket.
+# It is in the console's table because an inventory that claims to show
+# every way a beacon can arrive has to show the way almost every beacon
+# does arrive -- but it is not a listener: no process to start or stop, and
+# its port comes from `--port` at launch. Reserved, so a created listener
+# cannot take the name and leave two rows that mean different things.
+BEACON_SOCKET_ROW = "this-server"
+
+# The `c2.listeners` entries this server was started with, kept so that a
+# create can be validated against them without re-reading the file: the
+# file may have changed since, and validating against a different set than
+# the running server has is how a console accepts what the next start
+# refuses.
+yaml_listener_entries = []
+
+# Every entry `specs_from` accepted, in the shape it accepted it. The
+# create route validates a new listener against this rather than against
+# the raw store: the store may hold an entry an older version wrote, and a
+# create refused because of somebody else's broken row would be a refusal
+# an operator cannot act on.
+accepted_listener_entries = []
+
+# name -> "yaml" | "console", filled in by `specs_from`. The console shows
+# it, because which half a listener came from is the difference between
+# one that a restart keeps without this file and one that does not.
+listener_origin = {}
+
+# name -> why it did not come up at boot. A start that never produced a
+# child leaves the supervisor reporting "configured, not started", which
+# is true and says nothing; this is what the console puts beside it.
+listener_boot_failures = {}
+
+
+def load_stored_listeners(data_dir: Path) -> list:
+    """The console's listener entries, or `[]`.
+
+    Never raises. A file this server wrote, a file an older version wrote,
+    and a file somebody edited by hand all reach this function, and the
+    worst outcome available is a team server that refuses to start
+    because a convenience file is malformed. So anything unreadable is a
+    warning naming the file, and an empty list.
+    """
+    path = Path(data_dir) / LISTENER_STORE_FILE
+    try:
+        raw = path.read_text()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        logger.warning("%s could not be read (%s); the listeners created in "
+                       "the console are not in this server's inventory",
+                       LISTENER_STORE_FILE, exc)
+        return []
+    try:
+        entries = json.loads(raw)
+    except ValueError as exc:
+        logger.warning("%s is not readable as JSON (%s); the listeners "
+                       "created in the console are not in this server's "
+                       "inventory", LISTENER_STORE_FILE, exc)
+        return []
+    if not isinstance(entries, list):
+        logger.warning("%s holds %s, not a list of listeners; the listeners "
+                       "created in the console are not in this server's "
+                       "inventory", LISTENER_STORE_FILE,
+                       type(entries).__name__)
+        return []
+    return [entry for entry in entries if isinstance(entry, dict)]
+
+
+def save_stored_listeners(data_dir: Path, entries: list) -> None:
+    """Write the console's listeners, atomically, owner-readable only.
+
+    The shape `_save_sequence_floors` uses: a temporary file in the same
+    directory at 0600, then `os.replace`, so a crash leaves either the
+    old file or the new one and never half of either. A listener's bind
+    address and relay URL describe the deployment, which is why the mode
+    is not the default.
+    """
+    path = Path(data_dir) / LISTENER_STORE_FILE
+    tmp = str(path) + ".new"
+    handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(handle, json.dumps(list(entries), indent=2).encode())
+    finally:
+        os.close(handle)
+    os.replace(tmp, str(path))
+
+
+def refuse_dns_without_token(specs, listener_token):
+    """Why a DNS listener cannot be run here, or None.
+
+    This rule used to live inside `_build_supervisor` as a `parser.error`,
+    which made it unavailable to the console: Create would have accepted a
+    DNS listener on a tokenless server and Start would have failed later
+    with a stderr tail. One home, two callers.
+    """
+    if listener_token:
+        return None
+    if not any(getattr(spec, "transport", None) == "dns" for spec in specs):
+        return None
+    # A DNS listener reads tasking from an authenticated route, so without
+    # the token it would answer every beacon an empty record and look
+    # perfectly healthy doing it.
+    return ("a DNS listener needs a listener token. Put it in "
+            "$RACCOON_LISTENER_TOKEN -- not on the command line, which "
+            "every user on this host can read.")
+
+
+def specs_from(config, stored):
+    """Every listener this server knows, validated as one set.
+
+    The YAML's entries first, then the stored ones, each added to what has
+    already been accepted and validated against it. That is what makes
+    the registry's cross-entry rules mean anything here: a duplicate name
+    or a wildcard bind colliding with a specific one is only visible to a
+    call that sees both halves.
+
+    The two halves are not treated alike on failure, and that asymmetry is
+    the point. A broken entry in `configs/raccoon.yaml` raises: the
+    deployment asked for a listener and did not get one, and the symptom
+    of a listener that was silently not configured is a beacon that never
+    checks in. A broken entry in the store is a warning and a drop: it is
+    a convenience file, it may have been written by an older version, and
+    no operator should be locked out of their own team server by one.
+    """
+    from software.c2.listeners.registry import load_listeners
+
+    block = {}
+    if isinstance(config, dict):
+        section = config.get("c2")
+        if isinstance(section, dict):
+            block = section
+    accepted = list(block.get("listeners") or [])
+    from_yaml = {entry.get("name") for entry in accepted
+                 if isinstance(entry, dict)}
+    yaml_listener_entries[:] = accepted
+    specs = load_listeners({"c2": {"listeners": accepted}})
+
+    for entry in stored or []:
+        trial = accepted + [entry]
+        try:
+            specs = load_listeners({"c2": {"listeners": trial}})
+        except ValueError as exc:
+            logger.warning("a listener in %s was refused and is not in this "
+                           "server's inventory: %s",
+                           LISTENER_STORE_FILE, exc)
+            continue
+        accepted = trial
+
+    accepted_listener_entries[:] = accepted
+    listener_origin.clear()
+    for spec in specs:
+        listener_origin[spec.name] = ("yaml" if spec.name in from_yaml
+                                      else "console")
+    return specs
+
+
+def _mint_listener_certificate(data_dir):
+    """A self-signed pair under `data_dir`, and the two paths.
+
+    The team server already makes one for `--ssl`, through werkzeug; this
+    makes one for a listener, which needs the two files rather than a
+    context. `cryptography` is a hard dependency here and must never
+    become one of the listeners, which is the whole reason this lives on
+    this side: a process that could write key material would be a
+    listener holding a secret.
+
+    An EC key and not RSA-2048, for the reason `test_beacon_pin.py`
+    records: the keygen is otherwise the slowest thing in the request.
+    """
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    # The subject werkzeug's own adhoc certificate uses, so a listener's
+    # certificate does not stand out beside the server's.
+    name = x509.Name([
+        x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Dummy Certificate"),
+        x509.NameAttribute(NameOID.COMMON_NAME, "*"),
+    ])
+    now = datetime.datetime.utcnow()
+    certificate = (x509.CertificateBuilder()
+                   .subject_name(name).issuer_name(name)
+                   .public_key(key.public_key())
+                   .serial_number(x509.random_serial_number())
+                   .not_valid_before(now - datetime.timedelta(days=1))
+                   .not_valid_after(now + datetime.timedelta(days=365))
+                   .add_extension(x509.ExtendedKeyUsage(
+                       [x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),
+                       critical=False)
+                   .sign(key, hashes.SHA256()))
+
+    # A name per mint, and not one fixed pair. The console mints before
+    # it posts the create, so a create refused for a duplicate name or a
+    # port collision had already replaced the pair every other HTTPS
+    # listener points at -- and the beacon supports certificate pinning,
+    # so a beacon built against a pinned self-signed certificate would
+    # stop checking in, silently, because of an unrelated refusal. The
+    # caller is answered the two paths and does not care what they are.
+    stamp = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3)
+    directory = Path(data_dir)
+    paths = {"cert_file": str(directory / ("listener-%s.pem" % stamp)),
+             "key_file": str(directory / ("listener-%s.key" % stamp))}
+    for which, blob in (("cert_file",
+                         certificate.public_bytes(serialization.Encoding.PEM)),
+                        ("key_file", key.private_bytes(
+                            encoding=serialization.Encoding.PEM,
+                            format=serialization.PrivateFormat.PKCS8,
+                            encryption_algorithm=serialization.NoEncryption()))):
+        path = paths[which]
+        tmp = path + ".new"
+        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(handle, blob)
+        finally:
+            os.close(handle)
+        os.replace(tmp, path)
+    return paths
+
+
+def start_stored_listeners(supervisor, stored):
+    """Start the console's listeners that were serving. Returns the refusals.
+
+    Nothing else in this project starts a listener by itself, so this is
+    the whole of the new behaviour: an entry the console wrote
+    `enabled: true` into was serving when the server stopped, and comes
+    back serving.
+
+    Every refusal is collected rather than raised. A port taken at boot is
+    the likeliest failure of this pass, and one unbindable listener must
+    not keep an operator out of their own team server -- so the caller
+    logs what came back and serves anyway.
+    """
+    from software.c2.listeners.errors import SupervisorError
+
+    refusals = []
+    for entry in stored or []:
+        if not isinstance(entry, dict) or not entry.get("enabled"):
+            continue
+        name = entry.get("name")
+        if name is None or name not in getattr(supervisor, "specs", {}):
+            # Refused by `specs_from` on the way in, and already warned
+            # about there.
+            continue
+        try:
+            supervisor.start(name)
+        except SupervisorError as exc:
+            refusal = ("listener %r was serving when this server last ran "
+                       "and did not come up: %s" % (name, exc))
+            refusals.append(refusal)
+            listener_boot_failures[name] = refusal
+            _log_event("STARTUP", refusal)
+        else:
+            listener_boot_failures.pop(name, None)
+    return refusals
 
 
 def _load_state(data_dir: Path):
@@ -1903,15 +2207,60 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     # carrier has its own block and its own supervisor, the way the
     # tunnel server does, and this route merges their rows.
 
+    # The empty state of a console that can act, and not the end of the
+    # story it used to be. Until 2026-12-02 this sentence was the panel's
+    # whole answer -- edit a file and restart -- which is exactly what
+    # this console exists to replace; an operator opening it on a server
+    # with nothing configured was being sent to do the old thing.
+    #
+    # The file is still named, because a deployment's own listeners
+    # belong there and survive without the console's store. It is the
+    # other half now rather than the only way.
     _NOTHING_CONFIGURED = (
-        "no listeners are configured, and no gsocket carriers either. Add a "
-        "c2.listeners or a c2.gsocket_carrier block to raccoon.yaml and "
-        "restart the team server; everything in both ships disabled.")
+        "No listeners yet, and no gsocket carriers either. Press "
+        "New listener to make one here -- it is kept in this server's "
+        "data directory and comes back serving after a restart. A "
+        "listener the deployment owns goes in the c2.listeners block of "
+        "raccoon.yaml instead; a c2.gsocket_carrier block configures a "
+        "carrier. Everything in both ships disabled.")
 
     def _panel_supervisors():
         """Whichever of the two this deployment has, listeners first."""
         return [sup for sup in (supervisor, carrier_supervisor)
                 if sup is not None]
+
+    # How long a listing is reused. `Supervisor.status()` asks each
+    # child's control socket with a five second timeout **while holding
+    # the supervisor's lock**, so a console polling every two seconds, a
+    # header polling beside it, and a second operator in another tab would
+    # queue behind each other -- and against Start and Stop, which take
+    # the same lock. One second is short enough that a state change shows
+    # up on the next tick and long enough that the readers collapse into
+    # one ask. The cache is here and not in the supervisor: the lock's
+    # behaviour is a separate question from how often a panel asks.
+    _LISTENER_CACHE_SECONDS = 1.0
+    _listener_listing = {"at": 0.0, "rows": None}
+
+    # What this app is managing, for `main()`'s teardown. The create route
+    # can build a supervisor that `main` never saw, and a listener left
+    # running holds its port against the next start while answering
+    # beacons under the previous control token -- with the console
+    # reporting `stopped`.
+    app.raccoon_supervisor = supervisor
+
+    def _listener_rows():
+        now = time.time()
+        fresh = _listener_listing["rows"]
+        if fresh is not None and now - _listener_listing["at"] < _LISTENER_CACHE_SECONDS:
+            # A copy, because the caller enriches what it gets and the
+            # next reader must not see the one before it twice over.
+            return [dict(row) for row in fresh]
+        rows = []
+        for sup in _panel_supervisors():
+            rows.extend(sup.status())
+        _listener_listing["at"] = now
+        _listener_listing["rows"] = rows
+        return [dict(row) for row in rows]
 
     @app.route("/api/server/listeners", methods=["GET"])
     @require_auth
@@ -1930,13 +2279,11 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         present = _panel_supervisors()
         if not present:
             return jsonify({
-                "listeners": [],
+                "listeners": [_beacon_socket_row()],
                 "managed": False,
                 "detail": _NOTHING_CONFIGURED,
             })
-        rows = []
-        for sup in present:
-            rows.extend(sup.status())
+        rows = [_beacon_socket_row()] + _enriched(_listener_rows())
         # Both supervisors are built from the same --no-manage-listeners
         # flag, so they agree in every shipped deployment; `all` is here
         # so that a future one in which they disagree errs toward saying
@@ -1951,6 +2298,314 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
                 "this deployment does not manage listener or carrier "
                 "processes"),
         })
+
+    def _beacon_socket_row():
+        """The team server's own beacon socket, as a row.
+
+        Marked `builtin` and `can_control: false`, because it is neither a
+        process this server spawned nor one it can stop: the socket is
+        bound by `main()` from `--port` and rebinding it at runtime is not
+        something this round does. A row that looked controllable and was
+        not would be the worse lie.
+        """
+        port = _server_config.get("port", 8443)
+        return {
+            "name": BEACON_SOCKET_ROW,
+            "transport": "https",
+            "enabled": True,
+            "bind_host": _server_config.get("host", "0.0.0.0"),
+            "bind_port": port,
+            "state": "running",
+            "pid": os.getpid(),
+            "detail": "this team server's own beacon socket, from --port",
+            "counters": {},
+            "can_control": False,
+            "builtin": True,
+            "origin": "launch flag",
+            "relay_url": "",
+            "uptime": None,
+            "identity": "",
+            # The same two words a real https listener's row shows, so
+            # one state does not have two names in one table.
+            "settings": {"tls": "tls" if _server_config.get("ssl")
+                         else "plain",
+                         "cert_file": _server_config.get("cert", "")},
+        }
+
+    def _enriched(rows):
+        """A supervisor's rows, plus what the console and the payload form need.
+
+        `settings` and `relay_url` are the gap this round started from: the
+        Beacon Generator asks an operator to type a DNS zone and an SMB
+        pipe name, and those values were in no answer this server gave, so
+        the only way to read them was to open the YAML.
+        """
+        for row in rows:
+            row.setdefault("builtin", False)
+            # `settings` and `relay_url` come from the row itself now.
+            # They used to be read out of `sup.specs` here, which is the
+            # coupling the interface fence exists to forbid -- a stand-in
+            # that forwards the four methods has no `specs`, and that is
+            # how this panel's one control answered 500 under the
+            # environment the figures are shot from, on 2026-12-01.
+            row.setdefault("settings", {})
+            row.setdefault("relay_url", "")
+            row.setdefault("uptime", None)
+            # A carrier's row reports an implant identity where a
+            # listener's reports a host and port. Defaulted here so the
+            # table has one row shape to draw and does not have to know
+            # which supervisor produced a row.
+            row.setdefault("identity", "")
+            row["origin"] = listener_origin.get(row.get("name"), "yaml")
+            failure = listener_boot_failures.get(row.get("name"))
+            if failure and row.get("state") != "running":
+                # A start that never produced a child leaves the
+                # supervisor saying "configured, not started", which is
+                # true and says nothing about why.
+                row["detail"] = ("%s -- %s" % (row.get("detail"), failure)
+                                 if row.get("detail") else failure)
+        return rows
+
+    def _listener_relay_url(transport):
+        """Where a listener created here should carry what it receives.
+
+        Computed rather than asked: it is this server's own beacon socket,
+        and an operator typing it is an operator who can get it wrong in a
+        way whose only symptom is a beacon that never checks in. DNS takes
+        the socket root and appends its own path; the others take the full
+        beacon endpoint -- the asymmetry `docs/LISTENERS.md` records.
+        """
+        host = _server_config.get("host", "127.0.0.1")
+        if host in ("0.0.0.0", "", "*", "::"):
+            host = "127.0.0.1"
+        root = "%s://%s:%d" % ("https" if _server_config.get("ssl")
+                               else "http", host,
+                               _server_config.get("port", 8443))
+        return root if transport == "dns" else root + "/api/v1/beacon"
+
+    def _store_entries():
+        return load_stored_listeners(data_dir)
+
+    def _remember_whether_it_should_come_back(name, serving):
+        """Record in the store that this listener was (not) serving.
+
+        The boot pass starts what the store says was serving, so the
+        store has to be told. It was written only by a create that
+        carried `start: true`, which left two holes: a listener started
+        from the console's own Start button did not come back after a
+        restart, and one an operator stopped came back anyway -- a port
+        they had deliberately closed, re-opened. Found by a reviewer on
+        2026-12-02.
+
+        Only the console's own listeners: a configured one must not
+        quietly gain a copy in the store, or taking it out of
+        `configs/raccoon.yaml` would stop working.
+        """
+        entries = _store_entries()
+        changed = False
+        for entry in entries:
+            if entry.get("name") == name and bool(entry.get("enabled")) != serving:
+                entry["enabled"] = serving
+                changed = True
+        if not changed:
+            return
+        try:
+            save_stored_listeners(data_dir, entries)
+        except OSError as exc:
+            # The listener did start or stop; only the memory of it
+            # failed. Said once, where an operator can see it, rather
+            # than turning a working control into a 500.
+            logger.warning("listener %r changed state but %s could not be "
+                           "written (%s), so a restart will not know",
+                           name, LISTENER_STORE_FILE, exc)
+
+    def _yaml_listeners():
+        """The config block this server started with, in config shape."""
+        return {"c2": {"listeners": list(yaml_listener_entries)}}
+
+    @app.route("/api/server/listeners", methods=["POST"])
+    @require_auth
+    def api_listener_create():
+        """Take charge of a listener the operator just described.
+
+        Validated by `load_listeners` over the YAML's entries, every
+        entry already stored, and this one -- the same call the next start
+        runs. That is the whole promise: what this accepts, the next start
+        accepts, and the refusal an operator reads is the registry's own
+        sentence rather than a second opinion written here.
+        """
+        nonlocal supervisor
+
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"error": "this route takes a JSON object "
+                                     "describing one listener"}), 400
+
+        name = str(body.get("name") or "").strip()
+        transport = str(body.get("transport") or "").strip()
+        if not name:
+            return jsonify({"error": "a listener needs a name: it is what "
+                                     "start and stop act on and what the "
+                                     "console shows"}), 400
+        if name == BEACON_SOCKET_ROW:
+            return jsonify({
+                "error": "%r is the name of the row that stands for this "
+                         "server's own beacon socket, so a listener cannot "
+                         "have it: the table would show two rows meaning "
+                         "different things" % BEACON_SOCKET_ROW}), 400
+        if not transport:
+            return jsonify({"error": "a listener needs a transport"}), 400
+        try:
+            port = int(body.get("bind_port"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "bind_port must be a whole number; a "
+                                     "listener is reached at a fixed port "
+                                     "because the beacon is built with "
+                                     "one"}), 400
+
+        settings = body.get("settings")
+        entry = {
+            "name": name,
+            "transport": transport,
+            "enabled": False,
+            "bind_host": str(body.get("bind_host") or "0.0.0.0"),
+            "bind_port": port,
+            "relay_url": (str(body.get("relay_url") or "").strip()
+                          or _listener_relay_url(transport)),
+        }
+        if isinstance(settings, dict) and settings:
+            entry["settings"] = {str(key): str(value)
+                                 for key, value in settings.items()}
+
+        stored = _store_entries()
+        # Two steps, because the two halves are forgiven differently.
+        # First `specs_from`, which settles what this server actually has
+        # and drops a stored entry an older version wrote. Then the new
+        # entry against exactly that, strictly: `specs_from` would warn
+        # and drop this one too, and an operator who just pressed Create
+        # is owed the registry's sentence rather than a silent nothing.
+        specs_from(_yaml_listeners(), stored)
+        from software.c2.listeners.registry import load_listeners
+
+        try:
+            specs = load_listeners(
+                {"c2": {"listeners": list(accepted_listener_entries)
+                        + [entry]}})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        made = {spec.name: spec for spec in specs}.get(name)
+        if made is None:                      # pragma: no cover - defensive
+            return jsonify({"error": "that listener was accepted and then "
+                                     "could not be found, which is a bug "
+                                     "in this route"}), 500
+        refusal = refuse_dns_without_token(specs, listener_token)
+        if refusal:
+            return jsonify({"error": refusal}), 400
+
+        if supervisor is None:
+            # No `--config` and nothing stored yet, so there was no
+            # supervisor to add to. Built here rather than at startup,
+            # which keeps the lazy imports honest: the transport modules
+            # are loaded by a deployment that asked to manage listeners,
+            # and an operator pressing New is that deployment asking.
+            from software.c2.listeners.supervisor import Supervisor
+
+            supervisor = Supervisor([], listener_token=listener_token,
+                                    server_header=server_banner())
+            # Published on the app, because `main()`'s teardown has to
+            # stop the supervisor this server is *using* and not the one
+            # it was handed at startup -- which here was None.
+            app.raccoon_supervisor = supervisor
+        try:
+            row = supervisor.add(made)
+        except (SupervisorError, CarrierError) as exc:
+            return jsonify({"error": str(exc)}), 409
+
+        start_refused = None
+        if body.get("start"):
+            try:
+                row = supervisor.start(name)
+            except (SupervisorError, CarrierError) as exc:
+                # Created, not started, and both facts go back. A listener
+                # on a privileged port may need its socket unit first, and
+                # failing to start is not failing to create.
+                start_refused = "listener %r was created but did not start: %s" % (name, exc)
+                logger.info("%s", start_refused)
+            else:
+                entry["enabled"] = True
+
+        save_stored_listeners(data_dir, stored + [entry])
+        specs_from(_yaml_listeners(), _store_entries())
+        row = _enriched([row])[0]
+        answer = {"listener": row}
+        if start_refused:
+            answer["start_refused"] = start_refused
+        return jsonify(answer), 201
+
+    @app.route("/api/server/listeners/<name>", methods=["DELETE"])
+    @require_auth
+    def api_listener_remove(name):
+        """Stop being responsible for a listener the console created.
+
+        Only one the console created: a listener in `configs/raccoon.yaml`
+        would come straight back on the next start, and a control that
+        appeared to remove it would have lied about what it did.
+        """
+        nonlocal supervisor
+
+        stored = _store_entries()
+        if not any(entry.get("name") == name for entry in stored):
+            if name == BEACON_SOCKET_ROW:
+                return jsonify({
+                    "error": "that row is this server's own beacon socket, "
+                             "not a listener: its port comes from --port "
+                             "and it stops when the server does"}), 409
+            known = {row.get("name")
+                     for sup in _panel_supervisors() for row in sup.status()}
+            if name in known:
+                return jsonify({
+                    "error": "listener %r is configured in raccoon.yaml, so "
+                             "removing it here would last until the next "
+                             "start. Take it out of the file instead; this "
+                             "control removes only what the console "
+                             "created" % name}), 409
+            return jsonify({"error": "nothing called %r was created here"
+                                     % name}), 404
+        if supervisor is not None:
+            try:
+                supervisor.remove(name)
+            except (SupervisorError, CarrierError) as exc:
+                reason = str(exc)
+                if "running" in reason:
+                    return jsonify({"error": reason}), 409
+                logger.info("Listener remove: %s", reason)
+        save_stored_listeners(
+            data_dir, [entry for entry in stored
+                       if entry.get("name") != name])
+        specs_from(_yaml_listeners(), _store_entries())
+        return jsonify({"removed": name})
+
+    @app.route("/api/server/listeners/certificate", methods=["POST"])
+    @require_auth
+    def api_listener_certificate():
+        """Mint a self-signed pair for an https listener, and answer its paths.
+
+        Here and not in the listener, because the listener is standard
+        library only and the standard library cannot make a certificate --
+        and because a process that could write key material would be a
+        listener holding a secret. Owner-readable only, under the data
+        directory, and only the two paths come back.
+        """
+        try:
+            paths = _mint_listener_certificate(data_dir)
+        except Exception as exc:              # noqa: BLE001 - reported
+            logger.warning("a listener certificate could not be made: %s",
+                           exc)
+            return jsonify({"error": "a certificate could not be made here "
+                                     "(%s). Point cert_file and key_file at "
+                                     "a pair you have instead."
+                                     % type(exc).__name__}), 500
+        return jsonify(paths)
 
     @app.route("/api/server/listeners/<name>/<action>", methods=["POST"])
     @require_auth
@@ -2011,7 +2666,9 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         owner = owners[0]
         try:
             doer = owner.start if action == "start" else owner.stop
-            return jsonify(doer(name))
+            row = doer(name)
+            _remember_whether_it_should_come_back(name, action == "start")
+            return jsonify(row)
         except (SupervisorError, CarrierError) as exc:
             # 409: the name is already known to be one this deployment
             # configures, so every refusal left is about the state or
@@ -6354,6 +7011,125 @@ header .info{font-size:11px;color:var(--text2)}
 .tg-box input{padding:8px 10px;background:var(--sunken);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:var(--mono);font-size:12px}
 .tg-box button{padding:7px 12px;background:var(--red-dim);color:#fff;border:0;border-radius:4px;font-weight:600;cursor:pointer}
 #tg-error{color:#ff6666;font-size:12px;display:none}
+
+/* ── The listener console ──
+   A full-area view beside the terminal, in the page's own vocabulary:
+   panes of glass over the wallpaper, a hairline between rows, red for
+   what leads and the beret's olive for what is chosen. It is a sibling of
+   #content, so it carries its own header. */
+.lc-view{
+  flex:1;min-width:0;display:flex;flex-direction:column;gap:0;
+  background:var(--surface);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
+  overflow:hidden;
+}
+.lc-view[hidden]{display:none}
+.lc-head{
+  display:flex;align-items:center;gap:10px;padding:8px 12px;
+  border-bottom:1px solid var(--border);
+}
+.lc-grow{flex:1}
+.lc-switch{display:flex;gap:4px}
+.lc-tab{
+  font-family:var(--mono);font-size:11px;padding:3px 10px;
+  background:var(--surface2);color:var(--text2);
+  border:1px solid var(--hair);border-radius:4px;cursor:pointer;
+}
+.lc-tab:hover{color:var(--text)}
+.lc-tab.on{
+  color:var(--olive);border-color:var(--olive-dim);
+  background:rgba(135,175,106,0.10);
+}
+.lc-count,.lc-auto{font-family:var(--mono);font-size:11px;color:var(--text2)}
+.lc-tools{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px}
+.lc-tools button{
+  font-family:var(--mono);font-size:11px;padding:4px 10px;
+  background:var(--surface2);color:var(--text);
+  border:1px solid var(--hair);border-radius:4px;cursor:pointer;
+  display:inline-flex;align-items:center;gap:5px;
+}
+.lc-tools button:hover:not(:disabled){border-color:var(--red-dim);color:#fff}
+.lc-tools button:disabled{opacity:0.4;cursor:not-allowed}
+.lc-tools button.lc-primary{color:var(--red);border-color:rgba(255,26,26,0.45)}
+.lc-table-wrap{flex:1;min-height:0;overflow:auto;padding:0 12px}
+.lc-table{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px}
+.lc-table th{
+  text-align:left;font-weight:600;color:var(--text2);font-size:10px;
+  letter-spacing:0.5px;text-transform:uppercase;padding:4px 8px;
+  border-bottom:1px solid var(--hair);position:sticky;top:0;
+  background:var(--raised);white-space:nowrap;
+}
+.lc-table th[data-lc-sort]{cursor:pointer}
+.lc-table th[data-lc-sort]:hover{color:var(--text)}
+.lc-table td{
+  padding:5px 8px;border-bottom:1px solid rgba(255,255,255,0.04);
+  white-space:nowrap;vertical-align:top;
+}
+.lc-table tbody tr{cursor:pointer}
+.lc-table tbody tr:hover td{background:var(--bg2)}
+.lc-table tbody tr.on td{background:rgba(255,26,26,0.07)}
+.lc-table tbody tr.lc-builtin td{color:var(--text2)}
+.lc-sub{display:block;color:var(--text2);font-size:10px}
+.lc-dot{
+  display:inline-block;width:7px;height:7px;border-radius:50%;
+  margin-right:6px;vertical-align:middle;
+}
+.lc-dot.up{background:var(--green);box-shadow:0 0 6px rgba(51,255,51,0.5)}
+.lc-dot.quiet{background:var(--yellow)}
+.lc-dot.down{background:var(--orange)}
+.lc-dot.idle{background:var(--text2)}
+.lc-detail{
+  border-top:1px solid var(--border);padding:7px 12px;min-height:20px;
+  font-family:var(--mono);font-size:11px;color:var(--text2);
+  background:var(--sunken);
+}
+.lc-detail strong{color:var(--text)}
+.lc-empty{padding:18px 12px;color:var(--text2);font-size:12px}
+/* The create form. Two fields outside the fold, everything else in it. */
+.lc-new label{display:block;font-size:11px;color:var(--text2);margin:6px 0 0}
+.lc-new input,.lc-new select{
+  width:100%;margin-top:3px;font-family:var(--mono);font-size:11px;
+  padding:5px 7px;background:var(--sunken);color:var(--text);
+  border:1px solid var(--hair);border-radius:4px;
+}
+.lc-new .lc-two{display:flex;gap:8px}
+.lc-new .lc-two label{flex:1}
+.lc-new details{margin-top:10px}
+.lc-new summary{
+  font-size:11px;color:var(--olive);cursor:pointer;
+  padding:4px 0;list-style:none;
+}
+.lc-new summary::-webkit-details-marker{display:none}
+.lc-new summary:before{
+  content:"\25B8";color:var(--olive-dim);margin-right:6px;
+}
+.lc-new details[open] summary:before{content:"\25BE"}
+.lc-note{font-size:10px;color:var(--yellow);margin:6px 0 0}
+.lc-refusal{
+  font-family:var(--mono);font-size:11px;color:var(--red);
+  background:rgba(255,26,26,0.08);border:1px solid rgba(255,26,26,0.3);
+  border-radius:4px;padding:6px 8px;margin:10px 0 0;white-space:pre-wrap;
+}
+.lc-actions{display:flex;gap:8px;margin-top:12px}
+.lc-actions button{
+  font-family:var(--mono);font-size:11px;padding:5px 12px;cursor:pointer;
+  background:var(--surface2);color:var(--text);
+  border:1px solid var(--hair);border-radius:4px;
+}
+.lc-actions button.lc-primary{color:var(--red);border-color:rgba(255,26,26,0.45)}
+.lc-actions button:disabled{opacity:0.4;cursor:not-allowed}
+/* The header's listener pills. */
+.lc-pill{
+  display:inline-flex;align-items:center;gap:5px;
+  font-family:var(--mono);font-size:10px;color:var(--text2);
+  background:var(--surface2);border:1px solid var(--hair);
+  border-radius:9px;padding:2px 8px;cursor:pointer;
+}
+.lc-pill:hover{color:var(--text);border-color:var(--red-dim)}
+.lc-pill.due{color:var(--olive);border-color:var(--olive-dim)}
+.lc-pill.overdue{color:var(--yellow);border-color:rgba(255,204,0,0.45)}
+.lc-pills{display:inline-flex;gap:5px;align-items:center}
+.oc-late{color:var(--yellow);margin-left:4px}
 </style>
 <link rel="stylesheet" href="/static/agent.css">
 </head>
@@ -6445,8 +7221,10 @@ header .info{font-size:11px;color:var(--text2)}
     <div class="spacer"></div>
     <span class="status-dot"></span>
     <span class="info" id="server-info">Listening</span>
+    <span id="listener-pills" class="lc-pills"></span>
+    <span id="listener-due" class="lc-pills"></span>
     <button class="topbar-ico-btn" onclick="showBeaconGen()" title="Beacon Generator"><svg class="ico" aria-hidden="true"><use href="#i-rocket"></use></svg></button>
-    <button class="topbar-ico-btn" onclick="showListeners()" title="Listeners"><svg class="ico" aria-hidden="true"><use href="#i-antenna"></use></svg></button>
+    <button class="topbar-ico-btn" onclick="showListenerConsole()" title="Listeners"><svg class="ico" aria-hidden="true"><use href="#i-antenna"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showTunnel()" title="Tunnel"><svg class="ico" aria-hidden="true"><use href="#i-plug"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showOperatorShell()" title="Operator Shell"><span class="opshell-glyph">&gt;<span class="opshell-cursor">_</span></span></button>
     <button class="topbar-ico-btn" onclick="showLootViewer()" title="Loot"><svg class="ico" aria-hidden="true"><use href="#i-gem"></use></svg></button>
@@ -6483,6 +7261,48 @@ header .info{font-size:11px;color:var(--text2)}
     </div>
     <div class="content" id="content">
       <div class="empty"></div>
+    </div>
+    <!-- The listener console. A sibling of #content and not a child:
+         renderAgentView assigns #content.innerHTML wholesale on every
+         agent click, and #content is an empty div until an agent is
+         selected -- so a console in there would be wiped by selecting an
+         agent and absent before the first one, which is exactly when an
+         operator needs to create a listener. The operator shell met this
+         first and solved it the same way. -->
+    <div id="listener-view" class="lc-view" hidden>
+      <div class="lc-head">
+        <div class="lc-switch">
+          <button type="button" class="lc-tab" onclick="hideListenerConsole()">Terminal</button>
+          <button type="button" class="lc-tab on" aria-pressed="true">Listeners</button>
+        </div>
+        <span class="lc-count" id="lc-count"></span>
+        <span class="lc-grow"></span>
+        <span class="lc-auto" id="lc-auto"></span>
+      </div>
+      <div class="lc-tools">
+        <button type="button" class="lc-primary" onclick="showListenerNew()"><svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg> New listener</button>
+        <button type="button" onclick="listenerAction('start')">Start</button>
+        <button type="button" onclick="listenerAction('stop')">Stop</button>
+        <button type="button" onclick="listenerRestart()">Restart</button>
+        <button type="button" onclick="listenerPayload()">Payload&hellip;</button>
+        <button type="button" onclick="listenerRemove()">Remove</button>
+      </div>
+      <div class="lc-table-wrap">
+        <table class="lc-table">
+          <thead><tr>
+            <th data-lc-sort="name">Name</th>
+            <th data-lc-sort="transport">Transport</th>
+            <th data-lc-sort="bind">Bind</th>
+            <th data-lc-sort="health">Health</th>
+            <th data-lc-sort="state">State</th>
+            <th data-lc-sort="uptime">Uptime</th>
+            <th>Counters</th>
+            <th data-lc-sort="origin">Origin</th>
+          </tr></thead>
+          <tbody id="lc-rows"></tbody>
+        </table>
+      </div>
+      <div class="lc-detail" id="lc-detail"></div>
     </div>
   </div>
 </div>
@@ -6655,10 +7475,27 @@ async function refreshAgents(){
       <div class="name"><span class="dot ${a.status}"></span>${esc(a.agent_id)}</div>
       <div class="meta">${esc(a.user||'?')}@${esc(a.hostname||'?')} &middot; ${esc(a.os||'?')}</div>
       <div class="meta">${esc(a.arch||'')} &middot; last: ${timeSince(a.last_seen)}</div>
+      <div class="meta">${agentDueLabel(a)}</div>
     `;
     list.appendChild(card);
   });
   document.getElementById("server-info").textContent = agents.length+" agent"+(agents.length!==1?"s":"");
+  // The fleet, for the header's countdown. Kept rather than re-fetched:
+  // this list is already polled every three seconds and the countdown
+  // ticks locally between them.
+  listenerAgentsCache = agents;
+  listenerDrawCountdown();
+}
+
+function agentDueLabel(agent){
+  // Each agent's own next check-in, beside its last one. The header shows
+  // the soonest across the fleet; this is the one an operator is looking
+  // at when they wonder whether to wait.
+  const due = nextCheckIn([agent], Date.now());
+  if(!due) return "";
+  if(due.overdue) return "due: overdue";
+  return "due in " + Math.floor(due.seconds / 60) + ":"
+    + String(due.seconds % 60).padStart(2, "0");
 }
 
 async function checkTaskResults(){
@@ -7768,7 +8605,63 @@ function bgDefaultCallbackUrl(cfg, pageHost){
   return (cfg.ssl ? "https" : "http")+"://"+host+":"+cfg.port+"/api/v1/beacon";
 }
 
-async function showBeaconGen(){
+function beaconGenPrefillFrom(row){
+  // A payload built for one listener, from the row the operator is
+  // looking at. This closes the gap the console was built for: these are
+  // the values the form asks an operator to type, and two of them -- a
+  // DNS zone and an SMB pipe name -- were on no screen in this interface
+  // before 2026-12-02, so the only way to read them was to open
+  // raccoon.yaml. Nothing checked that what was typed matched what was
+  // running, and a mismatch showed up as a beacon that never checked in.
+  //
+  // A wildcard bind never becomes a callback host. `0.0.0.0` is where the
+  // listener listens, not an address a target can reach; a payload built
+  // with it never registers and nothing says why. The page's own hostname
+  // is the better guess, and it is the one `bgDefaultCallbackUrl` already
+  // makes for the server's own socket, for this reason.
+  const settings = row.settings || {};
+  const wildcard = h => !h || h === "0.0.0.0" || h === "::" || h === "[::]"
+                         || h === "*";
+  let host = wildcard(row.bind_host) ? location.hostname : row.bind_host;
+  if(host && host.indexOf(":") >= 0 && host[0] !== "[") host = "[" + host + "]";
+  const prefill = {transport: row.transport};
+  if(row.transport === "https"){
+    prefill.callback_url = (location.protocol === "https:" ? "https" : "http")
+      + "://" + host + ":" + row.bind_port + "/api/v1/beacon";
+  } else if(row.transport === "dns"){
+    prefill.dns_domain = settings.zone || "";
+    prefill.dns_resolver = host;
+  } else if(row.transport === "smb"){
+    prefill.smb_pipe = settings.pipe_name || "msrpc_6e2f";
+    prefill.smb_server = host;
+  } else if(row.transport === "quic"){
+    prefill.quic_server = host + ":" + row.bind_port;
+  }
+  return prefill;
+}
+
+function beaconGenApply(prefill){
+  const set = (id, value) => {
+    const el = document.getElementById(id);
+    if(el && value) el.value = value;
+  };
+  const tick = (id, on) => {
+    const el = document.getElementById(id);
+    if(el) el.checked = !!on;
+  };
+  ["https", "dns", "smb", "quic"].forEach(name => {
+    tick("bg-proto-" + name, name === prefill.transport);
+  });
+  set("bg-url", prefill.callback_url);
+  set("bg-dns-domain", prefill.dns_domain);
+  set("bg-dns-resolver", prefill.dns_resolver);
+  set("bg-smb-pipe", prefill.smb_pipe);
+  set("bg-smb-server", prefill.smb_server);
+  set("bg-quic-server", prefill.quic_server);
+  bgProtoChanged();
+}
+
+async function showBeaconGen(prefill){
   const cfg = await api("/api/server/config");
   const gistCheck = await api("/api/server/beacon-gist/check");
   const defaultUrl = bgDefaultCallbackUrl(cfg, location.hostname);
@@ -7897,6 +8790,10 @@ async function showBeaconGen(){
     +'</div>';
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
+  // Applied after the form is on the page and never woven into the
+  // markup above: a generator opened from the header has to be
+  // exactly the generator it was.
+  if(prefill) beaconGenApply(prefill);
   document.querySelectorAll('input[name="bg-delivery"]').forEach(r => {
     r.addEventListener("change", () => {
       document.getElementById("bg-gist-opts").style.display = r.value==="gist" && r.checked ? "block" : "none";
@@ -9798,125 +10695,651 @@ function fbUploadTo(path){
   input.click();
 }
 
-async function showListeners(){
-  const overlay = document.createElement("div");
-  overlay.className = "loot-overlay";
-  overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
-  const panel = document.createElement("div");
-  panel.className = "loot-panel";
-  overlay.appendChild(panel);
-  document.body.appendChild(overlay);
-  await drawListeners(panel);
+// ── The listener console ──
+//
+// Every way a beacon can reach this server, in one table: the three
+// relaying transports, the HTTPS listeners, the gsocket carriers, and --
+// as row zero -- this server's own beacon socket, which is not a listener
+// and says so.
+//
+// It lives in `#listener-view`, a sibling of `#content`. Not inside it:
+// `renderAgentView` assigns `#content.innerHTML` wholesale on every agent
+// click and `#content` is empty until an agent is selected, so a console
+// drawn in there would be wiped by selecting an agent and absent before
+// the first one -- which is exactly when an operator needs to create a
+// listener. Showing the console hides `#content` and nothing else, so the
+// agent view comes back exactly as `renderAgentView` left it.
+
+let listenerSelected = null;
+let listenerRowsCache = [];
+let listenerSort = {key: "name", down: false};
+
+function listenerHealth(row){
+  // Four states, and each one has a word beside its colour: a colour an
+  // operator has to learn is a colour that says nothing at 3am.
+  //
+  // Quiet counters are never a fault. A listener with no beacons is the
+  // normal state of a listener, so "running and answering" is green
+  // whatever its counters say; the yellow is for a process that is alive
+  // and cannot be asked, which is the one case where the numbers on
+  // screen are stale rather than low.
+  const detail = String(row.detail || "");
+  if(row.state === "running"){
+    if(detail.indexOf("did not answer") >= 0){
+      return {tone: "quiet", label: "no answer"};
+    }
+    return {tone: "up", label: "serving"};
+  }
+  if(row.state === "died") return {tone: "down", label: "died"};
+  if(row.state === "unmanaged") return {tone: "idle", label: "not managed"};
+  return {tone: "idle", label: "stopped"};
 }
 
-async function drawListeners(panel){
-  const head = '<h2>'+ico("antenna")+' Listeners</h2>'
-    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
-  panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
+function listenerWhere(row){
+  // A carrier binds nothing -- it listens on the relay network under one
+  // implant's secret -- so the place that shows a host and port shows
+  // that implant's identity instead. Without it two carriers would differ
+  // only by name, and the name is the one thing an operator chose.
+  if(row.identity){
+    return esc(String(row.identity)) + '<span class="lc-sub">no socket of its own</span>';
+  }
+  return esc(String(row.bind_host || "")) + ":" + esc(String(row.bind_port || ""));
+}
+
+function listenerDetailOf(row){
+  // The value a payload for this listener has to agree with. It is the
+  // gap this console was built for: the Beacon Generator asks for a DNS
+  // zone and an SMB pipe name, and until now they were in no answer this
+  // server gave.
+  const settings = row.settings || {};
+  for(const key of ["zone", "pipe_name"]){
+    if(settings[key]) return esc(String(settings[key]));
+  }
+  if(row.transport === "https"){
+    if(settings.cert_file) return "tls";
+    if(settings.tls) return esc(String(settings.tls));
+    return "plain";
+  }
+  return "";
+}
+
+function listenerUptime(row){
+  if(row.uptime === null || row.uptime === undefined) return "—";
+  const total = Math.max(0, Math.round(Number(row.uptime)));
+  if(total < 60) return total + "s";
+  if(total < 3600) return Math.floor(total/60) + "m " + (total%60) + "s";
+  return Math.floor(total/3600) + "h " + Math.floor((total%3600)/60) + "m";
+}
+
+function listenerRowHtml(row, selected){
+  const health = listenerHealth(row);
+  const counters = Object.keys(row.counters || {})
+    .map(k => esc(k.replace(/_/g, " ")) + " " + esc(String(row.counters[k])))
+    .join(" · ");
+  const extra = listenerDetailOf(row);
+  const classes = [];
+  if(row.builtin) classes.push("lc-builtin");
+  if(selected === row.name) classes.push("on");
+  return '<tr data-listener-row="' + esc(String(row.name)) + '"'
+    + (classes.length ? ' class="' + classes.join(" ") + '"' : '') + '>'
+    + '<td><strong>' + esc(String(row.name)) + '</strong>'
+    + (row.builtin ? '<span class="lc-sub">built in &mdash; this server\'s own socket</span>' : '')
+    + '</td>'
+    + '<td>' + esc(String(row.transport || ""))
+    + (extra ? '<span class="lc-sub">' + extra + '</span>' : '') + '</td>'
+    + '<td>' + listenerWhere(row) + '</td>'
+    + '<td><span class="lc-dot ' + health.tone + '"></span>' + esc(health.label) + '</td>'
+    + '<td>' + esc(String(row.state || "")) + '</td>'
+    + '<td>' + listenerUptime(row) + '</td>'
+    + '<td>' + (counters || "—") + '</td>'
+    + '<td>' + esc(String(row.origin || "")) + '</td>'
+    + '</tr>';
+}
+
+function listenerSortValue(row, key){
+  if(key === "bind") return String(row.identity || "") + String(row.bind_port || "");
+  if(key === "health") return listenerHealth(row).tone;
+  if(key === "uptime") return row.uptime === null || row.uptime === undefined ? -1 : Number(row.uptime);
+  return String(row[key] === undefined ? "" : row[key]);
+}
+
+function drawListenerRows(rows){
+  listenerRowsCache = rows.slice();
+  const body = document.getElementById("lc-rows");
+  if(!body) return;
+  // Row zero stays first whatever the sort: it is not a listener and
+  // sorting it into the middle of the list would hide that.
+  const builtin = rows.filter(r => r.builtin);
+  const rest = rows.filter(r => !r.builtin);
+  const key = listenerSort.key;
+  rest.sort((a, b) => {
+    const left = listenerSortValue(a, key), right = listenerSortValue(b, key);
+    const order = left < right ? -1 : left > right ? 1 : 0;
+    return listenerSort.down ? -order : order;
+  });
+  const ordered = builtin.concat(rest);
+  if(listenerSelected && !ordered.some(r => r.name === listenerSelected)){
+    listenerSelected = null;
+  }
+  body.innerHTML = ordered
+    .map(row => listenerRowHtml(row, listenerSelected)).join("");
+  body.querySelectorAll("tr[data-listener-row]").forEach(tr => {
+    tr.addEventListener("click", () => {
+      listenerSelect(tr.getAttribute("data-listener-row"));
+    });
+  });
+  const count = document.getElementById("lc-count");
+  if(count){
+    const serving = rows.filter(r => r.state === "running").length;
+    count.textContent = serving + " of " + rows.length + " serving";
+  }
+  listenerRenderDetail();
+  listenerRenderTools();
+}
+
+function listenerSelect(name){
+  listenerSelected = name;
+  const body = document.getElementById("lc-rows");
+  if(body){
+    body.querySelectorAll("tr[data-listener-row]").forEach(tr => {
+      tr.classList.toggle("on",
+        tr.getAttribute("data-listener-row") === name);
+    });
+  }
+  listenerRenderDetail();
+  listenerRenderTools();
+}
+
+function listenerRow(name){
+  return listenerRowsCache.filter(r => r.name === name)[0] || null;
+}
+
+function listenerRenderDetail(){
+  const box = document.getElementById("lc-detail");
+  if(!box) return;
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  if(!row){
+    box.innerHTML = '<span>Select a row to see why it is in the state it is in.</span>';
+    return;
+  }
+  const bits = [];
+  if(row.pid) bits.push("pid " + esc(String(row.pid)));
+  if(row.relay_url) bits.push("relays to " + esc(String(row.relay_url)));
+  if(row.transport === "dns"){
+    bits.push("DNS carries tasking only: an agent reached this way never "
+      + "reports a result, and each task is delivered once");
+  }
+  box.innerHTML = '<strong>' + esc(String(row.name)) + '</strong> — '
+    + esc(String(row.detail || "no detail reported"))
+    + (bits.length ? '<br>' + bits.join(" · ") : '');
+}
+
+function listenerRenderTools(){
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  const can = !!(row && row.can_control);
+  const buttons = document.querySelectorAll(".lc-tools button");
+  buttons.forEach(btn => {
+    const label = (btn.textContent || "").trim();
+    if(label.indexOf("New") === 0) return;
+    if(label.indexOf("Payload") === 0){ btn.disabled = !row; return; }
+    if(label === "Remove"){
+      btn.disabled = !(row && row.origin === "console");
+      return;
+    }
+    if(label === "Start"){ btn.disabled = !can || row.state === "running"; return; }
+    if(label === "Stop"){ btn.disabled = !can || row.state !== "running"; return; }
+    if(label === "Restart"){ btn.disabled = !can || row.state !== "running"; return; }
+  });
+}
+
+async function refreshListeners(){
+  if(!storedToken()) return;
   let data;
   try {
     data = await api("/api/server/listeners");
   } catch(e) {
-    panel.innerHTML = head + '<p class="loot-empty">' + esc(String(e.message||e)) + '</p>';
+    const body = document.getElementById("lc-rows");
+    if(body) body.innerHTML = '<tr><td colspan="8" class="lc-empty">'
+      + esc(String(e.message || e)) + '</td></tr>';
     return;
   }
+  drawListenerRows(data.listeners || []);
+  listenerDrawPills(data.listeners || []);
+  const note = document.getElementById("lc-detail");
+  if(note && data.detail && !listenerSelected){
+    note.innerHTML = '<span>' + esc(data.detail) + '</span>';
+  }
+}
 
-  // A listener terminates one transport and carries ciphertext to this
-  // server. It never holds the encryption key, which is why it can sit
-  // on a forwarding host -- worth saying here, because it is the reason
-  // the arrangement looks the way it does.
-  let html = head
-    + '<p style="font-size:12px;color:var(--dim);margin:0 0 10px">'
-    + 'A listener is a separate process that terminates one transport and '
-    + 'relays encrypted traffic to this server. None of them holds the '
-    + 'encryption key.<br>'
-    + 'A gsocket carrier binds no port and holds no encryption key '
-    + 'either: it listens on the Global Socket Relay Network under one '
-    + 'implant&#39;s secret and forwards what arrives into this '
-    + 'server&#39;s beacon socket, so its row shows that implant&#39;s '
-    + 'identity where a listener shows a host and port.</p>';
-
-  if(!data.listeners.length){
-    html += '<p class="loot-empty">' + esc(data.detail || "No listeners configured.") + '</p>';
-    panel.innerHTML = html;
+function showListenerConsole(name){
+  const content = document.querySelector("#content");
+  const view = document.getElementById("listener-view");
+  if(!content || !view){
+    console.warn("the page has no #listener-view, so there is nowhere to "
+      + "draw the console");
     return;
   }
+  // Hidden, not emptied: those children are what `renderAgentView` wrote
+  // and they are what comes back.
+  content.style.display = "none";
+  view.hidden = false;
+  listenerBindSortHeaders();
+  if(name) listenerSelected = name;
+  startListenerPoll();
+  refreshListeners();
+}
 
-  if(data.detail){
-    html += '<p style="font-size:12px;color:var(--yellow,#d7ba7d);margin:0 0 10px">'
-      + esc(data.detail) + '</p>';
+function hideListenerConsole(){
+  const content = document.querySelector("#content");
+  const view = document.getElementById("listener-view");
+  if(view) view.hidden = true;
+  if(content) content.style.display = "";
+  startListenerPoll();
+}
+
+function listenerSortBy(key){
+  // Click the same column again to reverse it. Row zero never moves: it
+  // is not a listener, and sorting it into the middle of the list would
+  // hide that.
+  if(listenerSort.key === key){
+    listenerSort.down = !listenerSort.down;
+  } else {
+    listenerSort = {key: key, down: false};
   }
+  drawListenerRows(listenerRowsCache);
+}
 
-  html += '<div class="loot-list" id="listener-rows">';
-  data.listeners.forEach((entry, index) => {
-    const running = entry.state === "running";
-    const counters = Object.keys(entry.counters || {})
-      .map(k => esc(k.replace(/_/g," ")) + " " + esc(String(entry.counters[k])))
-      .join(" &middot; ");
-    // A carrier's row reports `socket: null` where a listener's reports
-    // the address it binds, and that is the field the two shapes are
-    // told apart by. A carrier binds nothing -- it listens on the relay
-    // network under one implant's secret -- so the place that shows a
-    // host and port shows that implant's identity instead. Without it,
-    // two carriers on this panel would differ only by name, and the name
-    // is the one thing an operator chose rather than configured.
-    const where = entry.socket === null
-      ? ' for implant ' + esc(String(entry.identity))
-        + ' &mdash; no socket of its own'
-      : ' on ' + esc(entry.bind_host) + ':' + esc(String(entry.bind_port));
-    html += '<div class="loot-item">'
-      + '<div><strong>' + esc(entry.name) + '</strong>'
-      + ' <span style="color:var(--dim)">' + esc(entry.transport)
-      + where
-      + '</span></div>'
-      + '<div style="font-size:12px">state <strong>' + esc(entry.state) + '</strong>'
-      + (entry.pid ? ' pid ' + esc(String(entry.pid)) : '')
-      + (entry.detail ? ' &mdash; ' + esc(entry.detail) : '')
-      + '</div>'
-      + (counters ? '<div style="font-size:11px;color:var(--dim)">' + counters + '</div>' : '')
-      + (entry.transport === "dns"
-         ? '<div style="font-size:11px;color:var(--yellow,#d7ba7d)">'
-           + 'DNS carries tasking only: an agent reached this way will '
-           + 'never report a result, and each task is delivered once.'
-           + '</div>'
-         : '')
-      + '<div style="margin-top:6px">'
-      + '<button data-listener="' + esc(entry.name) + '" data-action="'
-      + (running ? 'stop' : 'start') + '" data-row="' + index + '"'
-      + (entry.can_control ? '' : ' disabled title="' + esc(entry.detail) + '"')
-      + '>' + (running ? 'Stop' : 'Start') + '</button>'
-      + (entry.can_control ? '' :
-         '<span style="font-size:11px;color:var(--dim);margin-left:8px">'
-         + esc(entry.detail) + '</span>')
-      + '</div></div>';
-  });
-  html += '</div>';
-  panel.innerHTML = html;
-
-  // Handlers are attached here rather than written into an onclick
-  // attribute. A listener's name comes from configuration and its detail
-  // from a child process, and a handler body built as a string is the
-  // defect class the hardening pass of November 2026 went through this
-  // file to remove.
-  panel.querySelectorAll('button[data-listener]').forEach(btn => {
-    if(btn.disabled) return;
-    btn.addEventListener("click", async () => {
-      const name = btn.getAttribute("data-listener");
-      const action = btn.getAttribute("data-action");
-      btn.disabled = true;
-      btn.textContent = action === "start" ? "Starting..." : "Stopping...";
-      try {
-        const r = await fetch("/api/server/listeners/"
-                              + encodeURIComponent(name) + "/" + action,
-                              {method:"POST", headers:H()});
-        const body = await r.json();
-        if(!r.ok) alert(body.error || ("listener " + action + " failed"));
-      } catch(e) {
-        alert(String(e.message||e));
-      }
-      await drawListeners(panel);
+function listenerBindSortHeaders(){
+  // Bound once, where the view is first shown: the header cells are in
+  // the page's own markup rather than drawn by `drawListenerRows`, so
+  // binding them on every poll would stack a listener per tick.
+  const table = document.querySelector("#listener-view .lc-table");
+  if(!table || table.dataset.sortBound) return;
+  table.dataset.sortBound = "1";
+  table.querySelectorAll("th[data-lc-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      listenerSortBy(th.getAttribute("data-lc-sort"));
     });
   });
+}
+
+function listenerConsoleOpen(){
+  const view = document.getElementById("listener-view");
+  return !!(view && !view.hidden);
+}
+
+async function listenerAction(action){
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  if(!row || !row.can_control) return;
+  try {
+    const r = await fetch("/api/server/listeners/"
+      + encodeURIComponent(row.name) + "/" + action,
+      {method: "POST", headers: H()});
+    const body = await r.json();
+    if(!r.ok) toast("error", "Listener " + action, esc(body.error || "refused"), 8000);
+  } catch(e) {
+    toast("error", "Listener " + action, esc(String(e.message || e)), 8000);
+  }
+  await refreshListeners();
+}
+
+async function listenerRestart(){
+  // Two requests, stop then start. The route takes exactly those two
+  // verbs, and the comment where it refuses a third says why: what a
+  // panel button can do should be readable in one line.
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  if(!row || !row.can_control) return;
+  await listenerAction("stop");
+  await listenerAction("start");
+}
+
+async function listenerRemove(){
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  if(!row) return;
+  if(!confirm("Remove listener " + row.name + "? It is removed from this "
+      + "server's inventory; nothing else is deleted.")) return;
+  try {
+    const r = await fetch("/api/server/listeners/"
+      + encodeURIComponent(row.name), {method: "DELETE", headers: H()});
+    const body = await r.json();
+    if(!r.ok){
+      toast("error", "Remove", esc(body.error || "refused"), 9000);
+    } else {
+      listenerSelected = null;
+    }
+  } catch(e) {
+    toast("error", "Remove", esc(String(e.message || e)), 8000);
+  }
+  await refreshListeners();
+}
+
+function listenerPayload(){
+  const row = listenerSelected ? listenerRow(listenerSelected) : null;
+  if(!row) return;
+  showBeaconGen(beaconGenPrefillFrom(row));
+}
+
+// ── The header's pills, and the one poll that feeds them ──
+//
+// The pills are the only part of this console an operator sees without
+// opening it. Past a few listeners the row would push the header's icon
+// buttons off a narrow window, so it collapses to one summary pill.
+const PILL_LIMIT = 4;
+let listenerPollTimer = null;
+let listenerCountdownTimer = null;
+let listenerAgentsCache = [];
+
+function listenerPillTitle(row){
+  // The word behind the colour, one hover away: counters, uptime and the
+  // reason the row is in the state it is in.
+  const counters = Object.keys(row.counters || {})
+    .map(k => k.replace(/_/g, " ") + " " + row.counters[k]).join(" · ");
+  const bits = [row.transport + " on "
+    + (row.identity ? "implant " + row.identity
+       : row.bind_host + ":" + row.bind_port)];
+  if(row.detail) bits.push(row.detail);
+  if(counters) bits.push(counters);
+  return bits.join(" — ");
+}
+
+function listenerDrawPills(rows){
+  const box = document.getElementById("listener-pills");
+  if(!box) return;
+  // The built-in row gets no pill: it is up for as long as this page is
+  // loaded at all, so a light for it could never go out.
+  const real = (rows || []).filter(row => !row.builtin);
+  if(!real.length){ box.innerHTML = ""; return; }
+  if(real.length > PILL_LIMIT){
+    const serving = real.filter(r => r.state === "running").length;
+    const worst = real.some(r => r.state === "died") ? "down"
+      : serving < real.length ? "quiet" : "up";
+    box.innerHTML = '<span class="lc-pill" title="'
+      + esc(real.map(listenerPillTitle).join(" | ")) + '"'
+      + ' onclick="showListenerConsole()">'
+      + '<span class="lc-dot ' + worst + '"></span>'
+      + serving + '/' + real.length + ' listeners</span>';
+    return;
+  }
+  box.innerHTML = real.map(row => {
+    const health = listenerHealth(row);
+    const where = row.identity ? esc(String(row.identity))
+      : ":" + esc(String(row.bind_port));
+    return '<span class="lc-pill" title="' + esc(listenerPillTitle(row)) + '"'
+      + ' data-listener-pill="' + esc(String(row.name)) + '">'
+      + '<span class="lc-dot ' + health.tone + '"></span>'
+      + esc(String(row.transport)) + ' ' + where + '</span>';
+  }).join("");
+  box.querySelectorAll("[data-listener-pill]").forEach(pill => {
+    pill.addEventListener("click", () => {
+      showListenerConsole(pill.getAttribute("data-listener-pill"));
+    });
+  });
+}
+
+function nextCheckIn(agents, now){
+  // When the next agent is due, from what the server already records:
+  // `last_seen` and the interval the beacon reported. The server computes
+  // the same thing for the tunnel panel (`_tunnel_expected`); this is the
+  // fleet's soonest.
+  //
+  // An agent already overdue gets 0 seconds and `overdue`, never a
+  // negative number: the question this answers is "is it worth waiting",
+  // and "it was due four minutes ago" is what the agent's own row says.
+  let soonest = null;     // the next one still to come
+  let late = 0;           // how many are already past due
+  (agents || []).forEach(agent => {
+    const seen = Date.parse(agent.last_seen);
+    const interval = Number(agent.interval || 300);
+    if(!seen || !interval) return;
+    const left = Math.round((seen + interval * 1000 - now) / 1000);
+    if(left <= 0){ late++; return; }
+    if(soonest === null || left < soonest) soonest = left;
+  });
+  // The soonest **upcoming** one, and not simply the smallest number.
+  // Taking the minimum over everything made one overdue agent hold the
+  // header at "overdue" for as long as it stayed dead, which is most of
+  // the time an agent is dead -- so the one figure an operator reads to
+  // decide whether to wait said nothing about the four agents that were
+  // about to check in. Found on 2026-12-02 by looking at the figure.
+  if(soonest === null && !late) return null;
+  if(soonest === null) return {seconds: 0, overdue: true, late: late};
+  return {seconds: soonest, overdue: false, late: late};
+}
+
+function listenerDrawCountdown(){
+  const box = document.getElementById("listener-due");
+  if(!box) return;
+  const due = nextCheckIn(listenerAgentsCache, Date.now());
+  if(!due){ box.innerHTML = ""; return; }
+  const clock = Math.floor(due.seconds / 60) + ":"
+    + String(due.seconds % 60).padStart(2, "0");
+  // An overdue agent is said beside the countdown rather than instead of
+  // it: both facts matter, and one of them hid the other.
+  const text = due.overdue ? "all overdue" : clock;
+  const title = due.overdue
+    ? "Every agent is past its expected check-in"
+    : "The next expected check-in, from each agent's own interval"
+      + (due.late ? " \u2014 " + due.late + " agent"
+                    + (due.late === 1 ? " is" : "s are") + " overdue" : "");
+  box.innerHTML = '<span class="lc-pill '
+    + (due.overdue || due.late ? "overdue" : "due")
+    + '" title="' + esc(title) + '">' + ico("refresh") + ' ' + esc(text)
+    + (due.late && !due.overdue ? ' <span class="oc-late">+'
+        + due.late + ' late</span>' : '')
+    + '</span>';
+}
+
+function startListenerPoll(){
+  // One timer for the header and the console both. Two would ask every
+  // child's control socket twice as often, and `status()` makes that call
+  // under the supervisor's lock.
+  if(listenerPollTimer){ clearInterval(listenerPollTimer); listenerPollTimer = null; }
+  if(document.hidden) return;
+  const every = listenerConsoleOpen() ? 2000 : 5000;
+  listenerPollTimer = setInterval(refreshListeners, every);
+  const label = document.getElementById("lc-auto");
+  if(label) label.textContent = "refreshing every " + (every / 1000) + "s";
+  if(!listenerCountdownTimer){
+    // The countdown ticks in the page between polls: a second's accuracy
+    // from a request every two seconds would be a request per second.
+    listenerCountdownTimer = setInterval(listenerDrawCountdown, 1000);
+  }
+}
+
+function stopListenerPoll(){
+  if(listenerPollTimer){ clearInterval(listenerPollTimer); listenerPollTimer = null; }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if(document.hidden){
+    stopListenerPoll();
+  } else {
+    startListenerPoll();
+    refreshListeners();
+  }
+});
+
+function listenerProposedName(transport, port){
+  // What an operator would have typed. Recomputed while either field
+  // changes, until they edit the name themselves.
+  const clean = String(transport || "").replace(/[^a-z0-9]/gi, "");
+  const digits = String(port || "").replace(/[^0-9]/g, "");
+  return digits ? clean + "-" + digits : clean;
+}
+
+async function showListenerNew(){
+  const cfg = await api("/api/server/config");
+  const overlay = document.createElement("div");
+  overlay.className = "loot-overlay";
+  overlay.onclick = e => { if(e.target === overlay) overlay.remove(); };
+  const panel = document.createElement("div");
+  panel.className = "loot-panel lc-new";
+  panel.style.minWidth = "420px";
+  panel.style.maxWidth = "540px";
+  // Two fields outside the fold and everything else inside it, because
+  // "quick" is the requirement: a transport and a port are what a
+  // listener cannot be guessed without.
+  panel.innerHTML = '<h2>' + ico("antenna") + ' New listener</h2>'
+    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">' + ico("close") + '</button>'
+    + '<p style="font-size:11px;color:var(--text2);margin:0 0 10px">'
+    + 'Checked by the same validator the next start uses, so what this '
+    + 'accepts the next start accepts. Kept in this server\'s data '
+    + 'directory, not in raccoon.yaml.</p>'
+    + '<div class="lc-two">'
+    + '<label>Transport <select id="lc-new-transport" onchange="listenerNewChanged()">'
+    + '<option value="https" selected>https</option>'
+    + '<option value="smb">smb</option>'
+    + '<option value="quic">quic</option>'
+    + '<option value="dns">dns</option>'
+    + '</select></label>'
+    + '<label>Port <input id="lc-new-port" type="number" min="1" max="65535" value="8444" oninput="listenerNewChanged()"></label>'
+    + '</div>'
+    + '<label>Name <input id="lc-new-name" oninput="this.dataset.edited=\'1\'"></label>'
+    + '<details>'
+    + '<summary>More</summary>'
+    + '<label>Bind host <input id="lc-new-host" value="0.0.0.0"></label>'
+    + '<label>Relay URL <input id="lc-new-relay" readonly></label>'
+    + '<p class="lc-note" id="lc-new-relay-note" style="display:none"></p>'
+    + '<label>TLS <select id="lc-new-tls" onchange="listenerNewChanged()">'
+    + '<option value="none" selected>none — something in front terminates it</option>'
+    + '<option value="generate">generate a self-signed pair here</option>'
+    + '<option value="files">certificate files I name</option>'
+    + '</select></label>'
+    + '<div id="lc-new-tls-files" style="display:none">'
+    + '<label>Certificate file <input id="lc-new-cert" placeholder="/etc/raccoon/listener.pem"></label>'
+    + '<label>Key file <input id="lc-new-key" placeholder="/etc/raccoon/listener.key"></label>'
+    + '</div>'
+    + '<label id="lc-new-zone-label" style="display:none">DNS zone <input id="lc-new-zone" placeholder="c2.example.com"></label>'
+    + '<label id="lc-new-pipe-label" style="display:none">SMB pipe name <input id="lc-new-pipe" value="msrpc_6e2f"></label>'
+    + '<label>Max body bytes <input id="lc-new-cap" placeholder="16777216"></label>'
+    + '</details>'
+    + '<div id="lc-new-refusal"></div>'
+    + '<div class="lc-actions">'
+    + '<button type="button" class="lc-primary" onclick="listenerCreate(true)">Create and start</button>'
+    + '<button type="button" onclick="listenerCreate(false)">Create</button>'
+    + '</div>';
+  overlay.appendChild(panel);
+  document.body.appendChild(overlay);
+  // The relay URL is computed and never asked: it is this server's own
+  // beacon socket, and an operator typing it is an operator who can get
+  // it wrong in a way whose only symptom is a beacon that never checks
+  // in. `cfg.ssl` decides the scheme -- and on an --ssl server the note
+  // below says the one thing this form cannot fix.
+  panel.dataset.scheme = cfg.ssl ? "https" : "http";
+  panel.dataset.host = cfg.host && cfg.host !== "0.0.0.0" ? cfg.host : "127.0.0.1";
+  panel.dataset.port = String(cfg.port);
+  panel.dataset.ssl = cfg.ssl ? "1" : "";
+  listenerNewChanged();
+}
+
+function listenerNewRelayUrl(){
+  const panel = document.querySelector(".lc-new");
+  if(!panel) return "";
+  const transport = (document.getElementById("lc-new-transport") || {}).value;
+  const root = panel.dataset.scheme + "://" + panel.dataset.host + ":"
+    + panel.dataset.port;
+  return transport === "dns" ? root : root + "/api/v1/beacon";
+}
+
+function listenerNewChanged(){
+  const panel = document.querySelector(".lc-new");
+  if(!panel) return;
+  const transport = document.getElementById("lc-new-transport").value;
+  const port = document.getElementById("lc-new-port").value;
+  const name = document.getElementById("lc-new-name");
+  if(name && !name.dataset.edited){
+    name.value = listenerProposedName(transport, port);
+  }
+  const relay = document.getElementById("lc-new-relay");
+  if(relay) relay.value = listenerNewRelayUrl();
+  const note = document.getElementById("lc-new-relay-note");
+  if(note){
+    if(panel.dataset.ssl){
+      // `relay()` uses urllib's default context, which verifies the
+      // chain. With --ssl and a self-signed certificate every relay
+      // fails, and the only symptom is a beacon that never checks in.
+      // True of a hand-written listener in raccoon.yaml today too; the
+      // console's job is to stop it being a surprise.
+      note.style.display = "";
+      note.textContent = "This server serves TLS, and a listener verifies "
+        + "the certificate chain when it relays. A self-signed server "
+        + "certificate makes every relay fail: use a certificate the host "
+        + "trusts, or point the relay URL at something that terminates "
+        + "TLS properly.";
+    } else {
+      note.style.display = "none";
+    }
+  }
+  const tls = (document.getElementById("lc-new-tls") || {}).value;
+  const files = document.getElementById("lc-new-tls-files");
+  if(files) files.style.display = tls === "files" ? "" : "none";
+  const zone = document.getElementById("lc-new-zone-label");
+  if(zone) zone.style.display = transport === "dns" ? "" : "none";
+  const pipe = document.getElementById("lc-new-pipe-label");
+  if(pipe) pipe.style.display = transport === "smb" ? "" : "none";
+}
+
+async function listenerCreate(startIt){
+  const panel = document.querySelector(".lc-new");
+  if(!panel) return;
+  const refusal = document.getElementById("lc-new-refusal");
+  const buttons = panel.querySelectorAll(".lc-actions button");
+  const value = id => {
+    const el = document.getElementById(id);
+    return el ? String(el.value || "").trim() : "";
+  };
+  const transport = value("lc-new-transport");
+  const settings = {};
+  if(transport === "dns" && value("lc-new-zone")) settings.zone = value("lc-new-zone");
+  if(transport === "smb" && value("lc-new-pipe")) settings.pipe_name = value("lc-new-pipe");
+  if(value("lc-new-cap")) settings.max_body_bytes = value("lc-new-cap");
+  const tls = value("lc-new-tls");
+  refusal.innerHTML = "";
+  buttons.forEach(b => { b.disabled = true; });
+  try {
+    if(tls === "generate"){
+      const made = await fetch("/api/server/listeners/certificate",
+        {method: "POST", headers: H()});
+      const paths = await made.json();
+      if(!made.ok) throw new Error(paths.error || "a certificate could not be made");
+      settings.cert_file = paths.cert_file;
+      settings.key_file = paths.key_file;
+    } else if(tls === "files"){
+      if(value("lc-new-cert")) settings.cert_file = value("lc-new-cert");
+      if(value("lc-new-key")) settings.key_file = value("lc-new-key");
+    }
+    const r = await fetch("/api/server/listeners", {
+      method: "POST",
+      headers: Object.assign({"Content-Type": "application/json"}, H()),
+      body: JSON.stringify({
+        name: value("lc-new-name"),
+        transport: transport,
+        bind_host: value("lc-new-host") || "0.0.0.0",
+        bind_port: Number(value("lc-new-port")),
+        settings: settings,
+        start: !!startIt,
+      }),
+    });
+    const body = await r.json();
+    if(!r.ok){
+      // The validator's own sentence, unchanged. A second opinion written
+      // here would be a second validator, and two drift.
+      refusal.innerHTML = '<p class="lc-refusal">' + esc(body.error || "refused") + '</p>';
+      return;
+    }
+    if(body.start_refused){
+      toast("warning", "Created, not started", esc(body.start_refused), 10000);
+    } else {
+      toast("success", "Listener created", esc(value("lc-new-name")), 5000);
+    }
+    panel.closest(".loot-overlay").remove();
+    listenerSelected = value("lc-new-name");
+    await refreshListeners();
+  } catch(e) {
+    refusal.innerHTML = '<p class="lc-refusal">' + esc(String(e.message || e)) + '</p>';
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
 }
 
 // ── The operator shell ──
@@ -13284,6 +14707,8 @@ async function refreshRescues(){
 if(storedToken()){
   setInterval(refreshAgents, 3000);
   setInterval(refreshRescues, 3000);
+  refreshListeners();
+  startListenerPoll();
   setInterval(checkTaskResults, 2500);
   refreshAgents();
   refreshRescues();
@@ -13339,8 +14764,8 @@ def _write_operator_token(data_dir: Path, token: str) -> Path:
     return path
 
 
-def _build_supervisor(args, parser):
-    """A Supervisor for the listeners in `--config`, or None.
+def _build_supervisor(args, parser, data_dir=None):
+    """A Supervisor for the listeners in `--config` and the store, or None.
 
     Imported here rather than at the top of the file on purpose. The
     supervisor pulls in the three listener classes, and keeping the DNS
@@ -13354,37 +14779,36 @@ def _build_supervisor(args, parser):
     that never checks in, which is the hardest failure in this project to
     attribute.
     """
-    if not args.config:
+    stored = load_stored_listeners(data_dir) if data_dir is not None else []
+    if not args.config and not stored:
         return None
 
     import yaml
 
-    from software.c2.listeners.registry import load_listeners
     from software.c2.listeners.supervisor import Supervisor
 
+    config = {}
+    if args.config:
+        try:
+            with open(args.config) as handle:
+                config = yaml.safe_load(handle) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            parser.error("could not read %s: %s" % (args.config, exc))
     try:
-        with open(args.config) as handle:
-            config = yaml.safe_load(handle) or {}
-    except (OSError, yaml.YAMLError) as exc:
-        parser.error("could not read %s: %s" % (args.config, exc))
-    try:
-        specs = load_listeners(config)
+        specs = specs_from(config, stored)
     except ValueError as exc:
-        parser.error("%s: %s" % (args.config, exc))
+        parser.error("%s: %s" % (args.config or LISTENER_STORE_FILE, exc))
     if not specs:
         return None
 
     token = os.environ.get("RACCOON_LISTENER_TOKEN")
-    if any(spec.transport == "dns" for spec in specs) and not token:
-        # A DNS listener reads tasking from an authenticated route, so
-        # without the token it would answer every beacon an empty record
-        # and look perfectly healthy doing it.
-        parser.error(
-            "%s configures a DNS listener, which needs a listener token. "
-            "Put it in $RACCOON_LISTENER_TOKEN -- not on the command line, "
-            "which every user on this host can read." % args.config)
+    refusal = refuse_dns_without_token(specs, token)
+    if refusal:
+        parser.error("%s configures a DNS listener, and %s"
+                     % (args.config or LISTENER_STORE_FILE, refusal))
     return Supervisor(specs, managed=not args.no_manage_listeners,
-                      listener_token=token)
+                      listener_token=token,
+                      server_header=server_banner())
 
 
 def _build_tunnel_supervisor(args, parser):
@@ -13600,7 +15024,7 @@ def main():
         "key_type": "explicit",
         "start_time": time.time(),
     }
-    supervisor = _build_supervisor(args, parser)
+    supervisor = _build_supervisor(args, parser, data_dir)
     tunnel_supervisor = _build_tunnel_supervisor(args, parser)
     carrier_supervisor = _build_carrier_supervisor(args, parser)
     app = create_app(crypto, operator_token, data_dir, server_config=srv_config,
@@ -13609,6 +15033,17 @@ def main():
                      supervisor=supervisor,
                      tunnel_supervisor=tunnel_supervisor,
                      carrier_supervisor=carrier_supervisor)
+
+    # The listeners the console had serving when this server last ran.
+    # Only the console's: a YAML listener with `enabled: true` still binds
+    # nothing at boot, which is what it has always done and what
+    # docs/LISTENERS.md promises. Every refusal is logged and none is
+    # fatal -- one port taken at boot must not keep an operator out of
+    # their own team server.
+    if supervisor is not None:
+        for refusal in start_stored_listeners(
+                supervisor, load_stored_listeners(data_dir)):
+            logger.warning("%s", refusal)
 
     if not split:
         network = (f"  Listen:   {proto}://{args.host}:{args.port}"
@@ -13679,6 +15114,15 @@ def main():
         # reading order; they share no state.
         if carrier_supervisor is not None:
             carrier_supervisor.stop_all()
+        # And the listeners, which this round taught to start by
+        # themselves. Read off the app rather than from the local, because
+        # a create on a server started with neither half builds one that
+        # `main` never saw. An orphan here holds the port the next start
+        # needs and keeps answering beacons under the old control token,
+        # while the console shows `stopped` with a bind error.
+        running = getattr(app, "raccoon_supervisor", supervisor)
+        if running is not None:
+            running.stop_all()
 
 
 def _is_loopback(host: str) -> bool:

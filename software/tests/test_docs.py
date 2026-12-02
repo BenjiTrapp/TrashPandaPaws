@@ -767,6 +767,108 @@ _DEFERRED_MERGED = 1
 _DEFERRED_FIXED = 2
 
 
+class TestTheListenerConsoleIsDocumented(unittest.TestCase):
+    """What an operator can do now that they could not, written down.
+
+    Three of these are promises a reader acts on: that a created listener
+    survives a restart *serving*, that a YAML listener still does not,
+    and that an `--ssl` server has a limit the console cannot fix. A
+    guide that left any of them out would send somebody to find it the
+    hard way -- a port that did not come back, or a listener whose every
+    relay fails.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.guide = (root / "docs" / "LISTENERS.md").read_text()
+        cls.demo = (root / "docs" / "C2_DEMO.md").read_text()
+
+    def test_the_guide_names_the_store_and_its_mode(self):
+        self.assertIn("listeners.json", self.guide)
+        self.assertIn("raccoon.yaml", self.guide)
+        self.assertRegex(self.guide, r"owner",
+                         "the guide does not say who can read the store")
+
+    def test_the_guide_says_a_console_listener_comes_back_serving(self):
+        lowered = self.guide.lower()
+        self.assertIn("come back serving", lowered)
+
+    def test_the_guide_says_a_yaml_listener_still_does_not(self):
+        # The behaviour this round deliberately did not change, and the
+        # one a reader is most likely to assume changed with it.
+        self.assertRegex(
+            self.guide,
+            r"`enabled: true` in\s+`?configs/raccoon\.yaml`? still binds "
+            r"nothing",
+            "the guide does not say that a configured listener still "
+            "binds nothing at boot")
+
+    def test_the_guide_states_the_relay_verification_limit(self):
+        """The fence that was green on prose older than the branch.
+
+        Its first version asserted `r"verif"` and `"self-signed"` against
+        the whole guide. Both already matched at the base commit --
+        `verified before every exec`, `verify_ssl`, and the new sentence
+        about minting a pair -- so the fence would have passed with the
+        documentation requirement deleted, and the requirement was in
+        fact unmet: the limit lived only in the create form's JavaScript,
+        where somebody writing YAML by hand never sees it. Found by a
+        reviewer on 2026-12-02.
+
+        Anchored to the paragraph now, by a phrase only that paragraph
+        can satisfy.
+        """
+        # The emphasis markers are allowed for: the sentence reads
+        # "**verifies the certificate chain** of whatever it relays to".
+        self.assertRegex(
+            self.guide,
+            r"verifies the certificate chain\*{0,2}\s+of whatever it\s+relays",
+            "the guide does not say that a listener verifies the chain "
+            "when it relays")
+        # The paragraph: from the claim to the blank line after it. The
+        # first version cut at 200 characters in, which landed mid-
+        # sentence and left the test asserting about half a paragraph.
+        paragraph = self.guide[self.guide.index("One limit of `relay_url`"):]
+        paragraph = paragraph[:paragraph.index("\n\n")]
+        # Whitespace collapsed: this file wraps at 72 columns, so every
+        # phrase worth asserting about is split by a newline somewhere.
+        paragraph = re.sub(r"\s+", " ", paragraph)
+        for claim in ("--ssl", "self-signed", "never checks in"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, paragraph,
+                              "the paragraph does not say %r, so a reader "
+                              "cannot tell when this bites them" % claim)
+
+    def test_the_guide_is_honest_about_what_the_body_cap_bounds(self):
+        # It bounds concurrent relays, not sockets or threads. The guide
+        # said "32 concurrent connections", which is a guarantee the code
+        # does not make: measured at 200 open connections, 202 threads and
+        # a 201st request served.
+        self.assertIn("concurrent **relays**", self.guide)
+        self.assertNotIn("times 32 concurrent connections", self.guide)
+
+    def test_the_guide_describes_the_four_health_states(self):
+        for word in ("green", "yellow", "orange", "grey"):
+            with self.subTest(colour=word):
+                self.assertIn(word, self.guide.lower(),
+                              "the guide does not say what %s means" % word)
+
+    def test_the_demo_shows_the_console_and_names_its_columns(self):
+        self.assertIn("screenshots/25_listener_console.png", self.demo)
+        self.assertIn("screenshots/26_listener_new.png", self.demo)
+        for column in ("Transport", "Health", "Origin", "Counters"):
+            with self.subTest(column=column):
+                self.assertIn(column, self.demo)
+
+    def test_the_demo_says_why_two_columns_are_missing(self):
+        # A column with no data behind it is worse than a missing one,
+        # and the two that were cut are the two a reader of Cobalt
+        # Strike's or Mythic's tables would look for.
+        lowered = self.demo.lower()
+        self.assertIn("no transport on an agent", lowered)
+
+
 class TestTheListenersGuide(_DocCase):
     """What `docs/LISTENERS.md` has to say, and what the README may not.
 

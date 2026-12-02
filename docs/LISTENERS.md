@@ -1,14 +1,22 @@
 # Listeners
 
-The beacon speaks five transports. The team server answers one of them —
-HTTPS, on its beacon socket. Three more are answered by *listeners*: small
-separate processes that terminate one protocol each and carry the payload to
-that same beacon socket over HTTP. The fifth, `gsocket`, is answered by a
-**carrier**: a `gs-netcat` process beside the beacon socket that meets the
-implant's own on a third-party relay network, and that is the one transport
-with no address to configure at all. It has [its own section
-below](#the-fifth-transport-gsocket-over-the-gsrn), and you should read what
-it costs before you switch it on.
+The beacon speaks five transports. Four of them are answered by
+*listeners*: small separate processes that terminate one protocol each and
+carry the payload to the team server's beacon socket over HTTP. The fifth,
+`gsocket`, is answered by a **carrier**: a `gs-netcat` process beside the
+beacon socket that meets the implant's own on a third-party relay network,
+and that is the one transport with no address to configure at all. It has
+[its own section below](#the-fifth-transport-gsocket-over-the-gsrn), and
+you should read what it costs before you switch it on.
+
+HTTPS is answered **two ways**, and that is worth being clear about. The
+team server terminates it itself on the socket `--port` names, which is
+what almost every beacon talks to and needs no listener at all. An
+`https` listener is for when the port a beacon reaches should not be the
+port the team server binds: on a forwarding host, on 443, holding no key,
+answering the team server's own cover reply to everything that is not a
+check-in. Both can run at once, and a beacon cannot tell which it is
+talking to.
 
 This document is what an operator needs to run them. For why they are
 separate processes rather than threads in the team server, see
@@ -44,13 +52,80 @@ you do not mind losing.
 
 ---
 
-## The three transports
+## The four transports
 
 | Transport | Direction | Registration | Results | Default port |
 |---|---|---|---|---|
+| `https` | bidirectional | yes | yes | 443 |
 | `smb` | bidirectional | yes | yes | 445 |
 | `quic` | bidirectional | yes | yes | your choice |
 | `dns` | **downstream only** | no | **no** | 53 |
+
+### https
+
+The same protocol the team server answers, from a different socket. A
+beacon needs no special configuration for it: its `callback_url` points
+at the listener instead of at the server, and everything else about the
+HTTPS leg is unchanged.
+
+**Its job is to be mistaken for the team server.** The server answers
+anything that is not a recognisable check-in with a cover reply —
+`{"status":"ok","version":"2.1.0"}` and a 200, whatever the path,
+whatever the method, whatever token is presented (see
+[`docs/REDIRECTOR.md`](REDIRECTOR.md)). This listener answers the same
+bytes, under the same banner, on HTTP/1.1, because a 404, a different
+body, a different length or `Server: BaseHTTP/0.6 Python/3.12` would each
+be a way to tell a listener from the server it fronts, and therefore a
+way to find the deployment. A test holds the two answers against each
+other rather than against a literal, so the claim stays true when the
+server's cover changes.
+
+**How far that goes, and where it stops.** The HTTP answer is the same:
+status, headers, body, banner, the connection closing after one
+response, and an unknown verb or a malformed request line answered the
+way the team server answers them. What is *not* claimed is the TLS
+handshake. A listener builds its context with `ssl` from the standard
+library and the team server builds its with werkzeug's, so the cipher
+order, ALPN and session-ticket behaviour may differ — enough for a
+JA3S-style fingerprint to tell them apart. If that matters for an
+engagement, put something in front of the listener that terminates TLS
+and leave the listener on plain HTTP, which is the shipped shape anyway.
+
+It finds the payload the way the server does — the fourteen known field
+names in order, then any string value longer than 32 characters — with
+the one difference that it cannot try to decrypt a candidate and move on:
+there is no key here. So the first plausible string wins. A body built to
+put a long non-payload string in front of the real one costs that
+exchange and nothing more: the server answers cover, the beacon's own
+interval decides when to try again.
+
+**TLS comes from two files or not at all.**
+
+- No `cert_file`/`key_file`: plain HTTP, for a listener behind something
+  that terminates TLS in front of it. This is the shipped shape, and the
+  one [`docs/REDIRECTOR.md`](REDIRECTOR.md) describes.
+- Both: the listener terminates TLS itself, with `ssl` from the standard
+  library. Half a pair is refused when the configuration is read, with
+  the missing name in the message.
+
+It never mints a certificate. Nothing in this package can — the standard
+library has no certificate generation and a listener may not grow a
+dependency. The team server does it (it already does for `--ssl`), writes
+the pair under its data directory readable by its owner only, and hands
+the listener **two paths**. A listener is never given a secret's
+contents.
+
+Two settings worth knowing:
+
+| Setting | Default | What it is |
+|---|---|---|
+| `max_body_bytes` | `16777216` (16 MiB) | The ceiling on one request. A result can carry a downloaded file, base64 inside the encrypted payload, so a small cap breaks real work; the team server's own limit is 128 MiB. This one is lower on purpose, so that the worst case the process can be made to hold — this times the 32 concurrent **relays** it allows — is a number an operator can read. The socket and thread count is not capped: werkzeug's server does not cap it either, and a listener that refused under load where the team server does not would be distinguishable from it. |
+| `server_header` | the team server's own banner | What it answers under. Left unset in the configuration, the team server fills it in when it starts the listener, which is what keeps the two indistinguishable. Set it only to impersonate something specific, such as the nginx in front of it. |
+
+A body with no `Content-Length` is answered with the cover reply and
+nothing is read: the beacon's client always sends one, and a chunked body
+would have this process reading an unbounded stream from an
+unauthenticated sender.
 
 ### smb
 
@@ -493,12 +568,24 @@ c2:
 | Field | Meaning |
 |---|---|
 | `name` | What the panel calls it, and what start and stop take. Must be unique. |
-| `transport` | `smb`, `quic` or `dns`. |
-| `enabled` | Ships `false` for all three. A fresh checkout opens no socket. |
+| `transport` | `https`, `smb`, `quic` or `dns`. |
+| `enabled` | Ships `false` for all four. A fresh checkout opens no socket, and a listener in **this file** with `enabled: true` still binds nothing at boot: the panel starts it. (A listener created in the console is different — see below.) |
 | `bind_host` | Interface to bind. Under socket activation this is only what the panel displays. |
 | `bind_port` | Likewise. Must be 1–65535; `0` is refused, because a beacon is configured with a fixed port. |
 | `relay_url` | The team server's **beacon** socket. DNS takes the socket root; the others take the full `/api/v1/beacon` path. |
-| `settings` | What that transport takes beyond the above: `pipe_name` for SMB, `zone` and `ttl` for DNS. |
+| `settings` | What that transport takes beyond the above: `pipe_name` for SMB, `zone` and `ttl` for DNS, `cert_file`, `key_file`, `server_header` and `max_body_bytes` for HTTPS. |
+
+**One limit of `relay_url` worth knowing before you set it.** A listener
+carries what it receives with `urllib`, under the default context, so it
+**verifies the certificate chain** of whatever it relays to. On a team
+server started with `--ssl` and no `--cert` -- the self-signed fallback --
+every relay therefore fails, and the only symptom is a beacon that never
+checks in. The same is true of an `https://` relay URL pointing at any
+certificate the listener's host does not trust. Either give the beacon
+socket a certificate that host trusts, or point `relay_url` at something
+that terminates TLS properly in front of it. This is why every shipped
+`relay_url` here is `http://127.0.0.1:8443`: `--ssl` is off by default,
+and the hop is loopback or a container network.
 
 Everything is checked when the file is read, and a **disabled** listener
 is checked exactly as strictly as an enabled one — a typo that waits for
@@ -534,13 +621,88 @@ The encryption key is not on this table and never will be.
 
 ## Running them
 
-### From the panel
+### From the console
 
 The antenna button in the header, between the beacon generator's rocket
-and the loot vault's gem. It lists every configured listener with
-its state, pid, uptime and its own counters, and starts or stops one.
-Where it cannot act it says why rather than offering a button that does
-nothing.
+and the loot vault's gem, opens a view beside the terminal: one row per
+way a beacon can reach this server, with its state, a health dot, its
+uptime and its own counters, and a toolbar that starts, stops, restarts
+and removes one or builds a payload for it.
+
+**Row zero is this server's own beacon socket.** Transport `https`, the
+port `--port` named, no process to start or stop. It is there because an
+inventory that claims to show every way a beacon can arrive has to show
+the way almost every beacon does arrive, and it is marked *built in*
+rather than given controls that could not work.
+
+**The health dot has four states, and each has a word beside it:**
+
+| Dot | When | What it means |
+|---|---|---|
+| green | running, and its control socket answered | serving |
+| yellow | running, control socket silent | the process is alive and cannot be asked; the counters on screen are stale, not low |
+| orange | died | with the exit reason and the child's own stderr tail in the line under the table |
+| grey | stopped, or this deployment does not manage listeners | configured and not serving; nothing is wrong |
+
+A listener with no beacons is the normal state of a listener, so quiet
+counters are never a fault.
+
+**The header carries the same four colours** without the console being
+open: one pill per listener, its counters and reason behind a hover, a
+click opening the console at that row. Past four listeners it collapses to
+one summary pill. Beside it is the next due check-in across the fleet,
+from each agent's `last_seen` and the interval it reported; each agent's
+own number is on its card.
+
+### Creating one in the console
+
+*New listener* asks for two things — a transport and a port — and folds
+everything else away. The name is proposed as `<transport>-<port>`, the
+relay URL is computed from this server's own socket, and a self-signed
+certificate pair can be minted on the spot for an HTTPS listener.
+
+What it accepts, the next start accepts: the form's answer comes from one
+`load_listeners` call over this file's entries, every listener already
+created, and the new one — so a duplicate name, a wildcard bind colliding
+with a specific one, a relay URL on the port being bound, or a setting the
+transport does not take is refused by the same code and in the same words
+as a startup refusal.
+
+Two things are worth knowing about where they live:
+
+- **They are in `data_dir/listeners.json`, not in this file.**
+  `configs/raccoon.yaml` is half documentation and a machine rewrite
+  would return it without a single comment. The console's listeners go
+  beside `state.json` and `replay-floors.json`, readable by their owner
+  only. The `Origin` column says which half a row came from.
+- **They come back serving.** A listener the console had running is
+  started again when the team server starts. One that cannot bind — a
+  port taken at boot is the likeliest — leaves the server running, says
+  so in the startup log, and shows the reason in its own row. This is the
+  one place in this project where something starts a listener for you,
+  and it applies only to the console's own: `enabled: true` in
+  `configs/raccoon.yaml` still binds nothing.
+
+A file that cannot be read, or that a hand edit broke, is a warning and
+an empty list. Nobody should be locked out of their own team server by a
+convenience file.
+
+**Removing** acts only on what the console created. A listener in
+`configs/raccoon.yaml` would come straight back on the next start, so the
+control refuses it and says to take it out of the file instead.
+
+### Building a payload for one
+
+*Payload…* on a selected row opens the Beacon Generator already
+configured for that listener: the DNS zone and the resolver, the SMB pipe
+name and server, the QUIC socket, or the HTTPS callback URL. This is the
+gap the console was built to close — two of those values were in no
+answer this server gave, so the only way to read them was to open this
+file, and nothing checked that what was typed matched what was running.
+
+A wildcard bind never becomes a callback host: `0.0.0.0` is where a
+listener listens, not an address a target can reach, and a payload built
+with it never registers.
 
 ### As processes, by hand
 
