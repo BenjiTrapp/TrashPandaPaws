@@ -135,6 +135,14 @@ class _FakeTunnelSupervisor:
             "shell_port_last": None,
             "shell_transcripts": None,
             "crypto": "openssl" if self.state == "running" else None,
+            # Three more the real `status()` reports and this fake did
+            # not. `sessions` is read by the console's server strip --
+            # relay sessions are the tunnel server's own work, counted
+            # nowhere else -- and a fake without it let the strip draw
+            # `undefined` through a fence that was looking the other way.
+            "address": "0.0.0.0:8446" if self.state == "running" else None,
+            "uptime_seconds": 12.0 if self.state == "running" else None,
+            "sessions": [],
             "endpoints": [dict(row) for row in self.endpoints]
             if self.state == "running" else [],
         }
@@ -173,6 +181,13 @@ def _endpoint(identity="a1b2c3d4e5f6", **over):
         "linked": False,
         "hostname": "WS-1",
         "os": "Windows 10",
+        # Who a shell session on this endpoint would run as, from the
+        # endpoint's own HELLO. The panel's loudest sentence is chosen on
+        # it -- "this is a root shell on the implant host" -- and the
+        # fixture carried no `user` at all until 2026-12-02, so every
+        # test of that block had been reading the third branch, the one
+        # for a build too old to report it.
+        "user": "root",
         "peer": "198.51.100.7:51515",
         "sessions": 2,
         "bytes_in": 4096,
@@ -1488,28 +1503,35 @@ class TestTheTunnelPanel(unittest.TestCase):
     change that breaks the template fails here rather than in a browser.
     """
 
+    # The console's section of the script, by its banner. The end anchor
+    # is the next top-level section by name rather than the next `// --`
+    # line: the console has sub-banners of its own, and a scan for the
+    # punctuation stopped at the first of them and left every "not in the
+    # panel" assertion below holding about a sixth of it.
+    SECTION = "// \u2500\u2500 The tunnel console \u2500\u2500"
+    NEXT_SECTION = "// \u2500\u2500 The header's pills"
+
     @classmethod
     def setUpClass(cls):
         cls.page = _served_page()
-        start = cls.page.index("function showTunnel()")
-        cls.body = cls.page[start:cls.page.index("</script>", start)]
-        assert "pcard" in cls.body, "the tunnel panel's slice is empty"
-        # The card is built in two places: the helpers above the server
-        # block (the label/value pair, the command box, the shell column)
-        # and the per-row loop. Both windows are checked for being the
-        # card and not an empty slice, because an anchor that stops
-        # matching would otherwise turn every "not in the card" assertion
-        # into one about nothing.
-        helpers = cls.body.index("const kv =")
-        cls.shell_half = cls.body[helpers:cls.body.index("let html = head")]
-        loop = cls.body.index("rows.forEach(row")
-        cls.per_row = cls.body[loop:cls.body.index("panel.innerHTML = html;",
-                                                   loop)]
+        start = cls.page.index(cls.SECTION)
+        cls.body = cls.page[start:cls.page.index(cls.NEXT_SECTION, start)]
+        assert "pcard" in cls.body, "the tunnel console's slice is empty"
+        # The card is built in two places: the helpers (the label/value
+        # pair, the command box, the shell column) and the card itself.
+        # Both windows are checked for being the card and not an empty
+        # slice, because an anchor that stops matching would otherwise
+        # turn every "not in the card" assertion into one about nothing.
+        helpers = cls.body.index("function tunnelKv(")
+        card = cls.body.index("function tunnelCard(")
+        cls.shell_half = cls.body[helpers:card]
+        cls.per_row = cls.body[card:cls.body.index(
+            "function tunnelRenderDetail(", card)]
         assert "pcard" in cls.shell_half and "pcard" in cls.per_row
 
     def test_the_header_has_a_tunnel_button_after_the_listener_one(self):
         listeners = self.page.index("showListenerConsole()")
-        tunnel = self.page.index("showTunnel()")
+        tunnel = self.page.index("showTunnelConsole()")
         loot = self.page.index("showLootViewer()")
         self.assertLess(listeners, tunnel)
         self.assertLess(tunnel, loot)
@@ -1538,23 +1560,37 @@ class TestTheTunnelPanel(unittest.TestCase):
 
     def test_a_pending_endpoint_stop_shows_the_expected_time(self):
         # The latency is displayed rather than hidden: a stop that
-        # silently takes five minutes is the anti-goal.
-        self.assertIn("pending until ~", self.body)
-        window = self.body[self.body.index("pending until ~") - 300:
-                           self.body.index("pending until ~") + 300]
-        self.assertIn("esc(row.expected)", window)
-        self.assertIn("disabled", window,
-                      "a pending row still offers the button that did it")
+        # silently takes five minutes is the anti-goal. In the console it
+        # is said twice -- the row carries the time, and the toolbar's
+        # endpoint controls refuse while a task is outstanding -- where
+        # the overlay had one disabled button saying both.
+        self.assertIn("until ~", self.body)
+        at = self.body.index("until ~")
+        window = self.body[at - 400:at + 300]
+        self.assertIn("esc(String(row.expected))", window)
+        self.assertIn("row.pending", window)
+        self.assertIn("pending ", self.body,
+                      "the row never says the state is pending")
+        tools = _js_function(self.page, "tunnelRenderTools")
+        self.assertIn("!row.pending", tools,
+                      "a pending row still offers the control that did it")
 
-    def test_the_two_objects_are_separate_blocks_in_the_panel(self):
-        # One start/stop for the server, its own per-row control for an
-        # endpoint, and the identity of each button is in the attribute
-        # the handler reads -- not in one shared button.
-        self.assertIn("data-tunnel-server", self.body)
-        self.assertIn("data-tunnel-endpoint", self.body)
-        self.assertLess(self.body.index("data-tunnel-server"),
-                        self.body.index("data-tunnel-endpoint"),
-                        "the endpoints are drawn above the server block")
+    def test_the_two_objects_are_separate_controls(self):
+        # One start/stop for the server process and a different pair for
+        # an endpoint, named apart in the toolbar: the server's is
+        # immediate and the endpoint's is a task that takes effect at an
+        # agent's next check-in, and a single shared pair of buttons
+        # could not say which kind the operator had just pressed.
+        view = self.page[self.page.index('<div id="tunnel-view"'):]
+        view = view[:view.index('<div class="lc-table-wrap">')]
+
+        self.assertIn("tunnelAction('start')", view)
+        self.assertIn("tunnelEndpointAction('start')", view)
+        self.assertIn(">Start endpoint<", view,
+                      "the endpoint's control is not named apart from the "
+                      "server's")
+        self.assertIn("next check-in", self.body,
+                      "nothing says that an endpoint's control is a task")
 
     def test_the_row_shows_both_crypto_paths_and_any_refusal(self):
         # Both halves encrypt every relayed byte, so either one bounds
@@ -1591,6 +1627,15 @@ class TestTheTunnelPanel(unittest.TestCase):
         self.assertNotIn('onclick="tunnel', self.body,
                          "a handler body is built as a string")
         self.assertIn("addEventListener", self.body)
+        # The console's toolbar does use `onclick`, in the page's own
+        # static markup, and every argument there is a literal written
+        # here: nothing from a row reaches an attribute.
+        view = self.page[self.page.index('<div id="tunnel-view"'):]
+        view = view[:view.index('<div class="lc-table-wrap">')]
+        for found in re.finditer(r'onclick="([^"]*)"', view):
+            with self.subTest(handler=found.group(1)):
+                self.assertNotIn("+", found.group(1))
+                self.assertNotIn("${", found.group(1))
 
     def test_the_panel_names_the_socks_credential_for_proxychains(self):
         # The port authenticates per RFC 1929, so the operator needs the
@@ -1614,7 +1659,7 @@ class TestTheTunnelPanel(unittest.TestCase):
         self.assertLess(label, flat.index("esc(row.shell_password)"))
         self.assertLess(flat.index("esc(row.shell_password)") - label, 300,
                         "the label is not beside the credential")
-        self.assertIn("refusals(shell)", self.body)
+        self.assertIn("tunnelRefusals(shell)", self.body)
 
     def test_the_panel_shows_the_ssh_forward_before_the_attach_command(self):
         # The port is on the team server and the panel is reached over a
@@ -1698,11 +1743,11 @@ class TestTheTunnelPanel(unittest.TestCase):
         self.assertRegex(
             self.per_row[heading:],
             r"(?s)^shell session</div>'\s*\+\s*\(row\.shell\s*\?\s*"
-            r"shellBlock\(row\)\s*:\s*(?P<reason>.{0,300}?esc\(row\."
+            r"tunnelShellBlock\(row\)\s*:\s*(?P<reason>.{0,300}?esc\(row\."
             r"shell_detail\).{0,200}?)\)\s*\+",
             "the reason is not the else branch of the port, under the heading")
         reason = re.search(
-            r"shellBlock\(row\)\s*:\s*(.{0,300}?esc\(row\.shell_detail\)"
+            r"tunnelShellBlock\(row\)\s*:\s*(.{0,300}?esc\(row\.shell_detail\)"
             r".{0,200}?)\)\s*\+", self.per_row[heading:], re.S).group(1)
         self.assertNotIn("shell.port", reason,
                          "a port is printed beside a reason there is none for")
@@ -1729,27 +1774,23 @@ class TestTheTunnelPanel(unittest.TestCase):
                 self.assertNotIn(banned, text,
                                  "%s names %s, which the card does not use"
                                  % (name, banned))
-        # Not removed from the page: Listeners, Loot and the server block
-        # above still use it.
+        # Not removed from the page: Loot still uses it.
         style = self.page[self.page.index("<style>"):self.page.index("</style>")]
         self.assertIn(".loot-item{", style)
-        self.assertIn('class="loot-item"', self.body,
-                      "the server block lost its row")
-        self.assertIn('id="tunnel-endpoint-rows"', self.body)
-        # And the panel that holds them is the wide one -- only this one.
-        self.assertIn('"loot-panel panel-wide"',
-                      _js_function(self.page, "showTunnel"))
-        # `showListeners` is not on this list since 2026-12-02: the
-        # listeners are a console in `#listener-view` rather than an
-        # overlay, so there is no panel of theirs to be narrow. The
-        # property -- only the tunnel's panel is the wide one -- is held
-        # by the rest of the list, and `showListenerNew`, the console's
-        # own overlay, joins it.
-        for narrow in ("showAvEnumDialog", "showRdpDialog",
-                       "showRelayKingDialog", "showResponderDialog",
-                       "showBeaconGen", "showListenerNew", "showLootViewer"):
-            with self.subTest(panel=narrow):
-                self.assertNotIn("panel-wide", _js_function(self.page, narrow))
+        # The card is the console's detail area, drawn for the selected
+        # row. Where it goes -- `#tc-detail`, under the endpoint table --
+        # is the page's own markup, so a card built for a row nobody
+        # selected has nowhere to be.
+        self.assertIn('id="tc-detail"', self.page)
+        self.assertIn('tunnelCard(row)',
+                      _js_function(self.page, "tunnelRenderDetail"))
+        # And the panel-wide modifier went with the overlay it was made
+        # for on 2026-12-02: the card is as wide as the console now, and
+        # a 900px modifier nothing wears is the dead rule this file
+        # retires rather than keeps.
+        self.assertNotIn("panel-wide", self.page,
+                         "the wide-panel modifier is back without a "
+                         "wearer")
 
     def test_the_card_puts_the_endpoint_s_facts_and_socks_on_the_left(self):
         row = self.per_row
@@ -1758,7 +1799,7 @@ class TestTheTunnelPanel(unittest.TestCase):
         socks = row.index(">socks<")
         order = [heading, row.index("esc(row.peer)"),
                  row.index("esc(String(row.endpoint_crypto"),
-                 row.index("esc(bytes(row.bytes_in))"),
+                 row.index("esc(tunnelBytes(row.bytes_in))"),
                  row.index("row.linked ?"), socks,
                  row.index("esc(String(row.port))"),
                  row.index("esc(row.username)"), row.index("esc(row.password)"),
@@ -1772,7 +1813,7 @@ class TestTheTunnelPanel(unittest.TestCase):
         self.assertEqual(row.count('class="pcard-col-h"'), 3)
         # None of the shell session leaks into the endpoint's column.
         left = row[heading:shell]
-        for shells in ("shell_password", "shellBlock", "shell.port",
+        for shells in ("shell_password", "tunnelShellBlock", "shell.port",
                        "raccoon_shell"):
             self.assertNotIn(shells, left)
 
@@ -1781,8 +1822,8 @@ class TestTheTunnelPanel(unittest.TestCase):
         shell = row.index("shell session")
         socks_credential = row.index("esc(row.password)")
         self.assertLess(socks_credential, shell)
-        self.assertEqual(row.count("shellBlock(row)"), 1)
-        self.assertLess(shell, row.index("shellBlock(row)"))
+        self.assertEqual(row.count("tunnelShellBlock(row)"), 1)
+        self.assertLess(shell, row.index("tunnelShellBlock(row)"))
         # Nothing about the endpoint is drawn after the shell heading.
         right = row[shell:]
         for fact in ("esc(row.peer)", "endpoint_crypto", "bytes(",
@@ -1814,19 +1855,19 @@ class TestTheTunnelPanel(unittest.TestCase):
         half = self.shell_half
         self.assertRegex(
             half,
-            r"""const cmd = \(hint, text, alt\) => '<div class="pcard-hint">'"""
+            r"""function tunnelCmd\(hint, text, alt\)\{\s*return"""
+            r"""\s*'<div class="pcard-hint">'"""
             r"""\s*\+\s*hint\s*\+\s*'</div>'\s*\+\s*'<code class="pcard-cmd'"""
             r"""[^;]*?'</code>';""")
         self.assertEqual(half.count("pcard-cmd"), 2,
                          "a command box is built outside the helper "
                          "(the class and its -alt variant)")
-        calls = [m.start() for m in re.finditer(r"\bcmd\(", half)]
-        self.assertEqual(len(calls), 3,  # three call sites; the arrow
-                         # definition `cmd = (` does not match \bcmd\(
+        calls = [m.start() for m in re.finditer(r"\+ tunnelCmd\(", half)]
+        self.assertEqual(len(calls), 3,
                          "not three commands")
         forward, attach, fallback = calls
         spans = [(forward, attach), (attach, fallback),
-                 (fallback, half.index("};", fallback))]
+                 (fallback, half.index("\n}", fallback))]
         for (start, end), hint, command in zip(
                 spans,
                 ("not on your workstation", "sends your terminal size",
@@ -1844,10 +1885,11 @@ class TestTheTunnelPanel(unittest.TestCase):
                 tail = call[call.index(command) + len(command):]
                 self.assertRegex(tail.strip(), r"^(?:\+ '[^']*')?,?\s*(?:true)?\)")
         # The fallback is the only one in the quieter box.
-        self.assertRegex(half[fallback:half.index("};", fallback)],
+        self.assertRegex(half[fallback:half.index("\n}", fallback)],
                          r",\s*true\)")
         for call_start in (forward, attach):
-            self.assertNotRegex(half[call_start:call_start + 700], r",\s*true\)\s*;?\s*\n?\s*\+\s*cmd")
+            self.assertNotRegex(half[call_start:call_start + 700],
+                                r",\s*true\)\s*;?\s*\n?\s*\+\s*tunnelCmd")
 
     def test_a_disconnected_row_does_not_claim_to_be_connected(self):
         """The pill says what the row's state is; only a connected row is green.
@@ -1870,7 +1912,11 @@ class TestTheTunnelPanel(unittest.TestCase):
         port = row.index("esc(String(row.port))")
         self.assertNotIn("connected", row[ok + len("pcard-pill-ok"):port])
         self.assertNotRegex(row[:port], r"connected\s*&&")
-        self.assertIn("(connected ? 'Stop' : 'Start')", row)
+        # Which of the two endpoint controls is offered is decided on the
+        # state, in the toolbar, where the control now is.
+        tools = _js_function(self.page, "tunnelRenderTools")
+        self.assertIn('row.state !== "connected"', tools)
+        self.assertIn('row.state === "connected"', tools)
 
     def test_a_long_identity_cannot_widen_the_card(self):
         """The cause of the old panel, closed in the places it could recur.
@@ -1892,27 +1938,35 @@ class TestTheTunnelPanel(unittest.TestCase):
         self.assertNotIn("nowrap", self.per_row + self.shell_half)
         self.assertNotIn("white-space", self.per_row + self.shell_half)
 
-    def test_five_rows_render_five_cards(self):
-        """Each row appends a card; none replaces another or is cut off.
+    def test_five_rows_render_five_table_rows_and_one_card(self):
+        """Every row reaches the table; one of them reaches the card.
 
-        **What this does not hold:** the arithmetic of five cards in a
-        panel that scrolls is a browser's, not this test's. What it holds is
-        that the loop appends (`+=`) one `.pcard` per row, nothing indexes
-        into the rows or stops early, and the container the cards go into
-        is a plain block that stacks them.
+        Was "five rows render five cards", when every endpoint was a card
+        of some forty lines and five of them were a page of scrolling.
+        The table is what made them scannable and the card is what makes
+        one of them usable, so the count moved: the table draws all of
+        them, with no index and no early stop, and the card is drawn for
+        the selected row alone.
+
+        **What this does not hold:** the arithmetic of five rows in a box
+        that scrolls is a browser's, not this test's.
         """
-        self.assertRegex(self.per_row, r"^rows\.forEach\(row => \{")
-        self.assertEqual(len(re.findall(r"html \+= '<div class=\"pcard\">'",
-                                        self.per_row)), 1)
-        self.assertNotRegex(self.per_row, r"(?<![\w.])html = ")
-        for cap in ("rows[0]", "slice(", "break", "return", "rows.length >"):
-            self.assertNotIn(cap, self.per_row)
-        self.assertNotIn("rows.slice", self.body)
-        self.assertRegex(self.body,
-                         r"""html \+= '<div id="tunnel-endpoint-rows">';""")
+        draw = _js_function(self.page, "drawTunnelRows")
+        self.assertIn(".map(row => tunnelRowHtml(row, tunnelSelected))",
+                      draw.replace("\n", " ").replace("  ", " "),
+                      "the table is not drawn one row per row")
+        for cap in ("rows[0]", "break", "rows.length >"):
+            with self.subTest(cap=cap):
+                self.assertNotIn(cap, draw)
+        # The card, for the selected row and no other. A detail area that
+        # drew every row would be the overlay again under a new name.
+        detail = _js_function(self.page, "tunnelRenderDetail")
+        self.assertEqual(detail.count("tunnelCard("), 1)
+        self.assertIn("tunnelRow(tunnelSelected)", detail)
+        self.assertNotIn("forEach", detail)
+        self.assertNotIn(".map(", detail)
         style = self.page[self.page.index("<style>"):self.page.index("</style>")]
         card = re.search(r"(?:^|\})\s*\.pcard\s*\{([^}]*)\}", style).group(1)
-        self.assertIn("margin-bottom", card)
         self.assertNotIn("display:flex", card.replace(" ", ""))
 
     def test_one_generic_refusal_reader_serves_both_halves(self):
@@ -1925,13 +1979,14 @@ class TestTheTunnelPanel(unittest.TestCase):
         lists. Asserted as: one definition, one key scan, called with each
         object, and neither half spelling a kind of its own.
         """
-        self.assertEqual(len(re.findall(r"const refusals = ", self.body)), 1)
+        self.assertEqual(
+            len(re.findall(r"function tunnelRefusals\(", self.body)), 1)
         self.assertEqual(self.body.count('indexOf("refused_")'), 1)
         self.assertEqual(self.body.count('"refused_'), 1,
                          "a refusal key is spelled somewhere else")
-        self.assertIn("refusals(socks)", self.per_row)
-        self.assertIn("refusals(shell)", self.shell_half)
-        self.assertEqual(len(re.findall(r"\brefusals\(", self.body)), 3,
+        self.assertIn("tunnelRefusals(socks)", self.per_row)
+        self.assertIn("tunnelRefusals(shell)", self.shell_half)
+        self.assertEqual(len(re.findall(r"\btunnelRefusals\(", self.body)), 3,
                          "one definition and one call per half")
         for kind in ("auth", "capacity", "command", "address", "tunnel",
                      "protocol", "timeout", "pending", "threads"):
@@ -1952,35 +2007,37 @@ class TestTheTunnelPanel(unittest.TestCase):
         empty-endpoints case; what it can hold is that the condition is
         computed before the rows loop and names no `rows` at all.
         """
-        match = re.search(r"const recording = (.*?);", self.body, re.S)
+        strip = _js_function(self.page, "drawTunnelServer")
+        match = re.search(r"const recording = (.*?);", strip, re.S)
         self.assertIsNotNone(match, "no recording condition is computed")
         condition = match.group(1)
-        for key in ("shell_transcripts", "shell_port_first",
-                    "shell_port_last"):
-            self.assertIn("srv.%s" % key, condition)
-        self.assertRegex(condition, r"srv\.shell_port_first\s*!=\s*null")
-        self.assertRegex(condition, r"srv\.shell_port_last\s*!=\s*null")
-        self.assertNotIn("rows", condition,
+        self.assertIn("srv.shell_transcripts", condition)
+        # The range comes in through `hasRange`, which the strip also
+        # needs for the band that says the range is missing. One name for
+        # one fact: two spellings of "is there a shell range" would be
+        # two places for the badge and the band to disagree.
+        self.assertIn("hasRange", condition)
+        ranged = re.search(r"const hasRange = (.*?);", strip, re.S)
+        self.assertIsNotNone(ranged, "nothing decides whether a range is set")
+        both = ranged.group(1)
+        self.assertRegex(both, r"srv\.shell_port_first\s*!=\s*null")
+        self.assertRegex(both, r"srv\.shell_port_last\s*!=\s*null")
+        self.assertNotIn("rows", condition + both,
                          "the condition is derived from the rows")
         self.assertNotIn("rows.some", self.body)
         self.assertNotIn("r.shell_recording", self.body)
-        self.assertLess(match.start(), self.body.index("rows.forEach(row"),
-                        "the condition is computed after the rows loop")
 
-        self.assertRegex(
-            self.body,
-            r'\(recording\s*\?\s*\'<div id="tunnel-recording-badge"')
-        badge = self.body.index("tunnel-recording-badge")
-        rows = self.body.index("rows.forEach(row")
-        self.assertLess(badge, rows,
-                        "the badge is drawn inside the per-row markup")
-        per_row = self.body[rows:self.body.index("panel.innerHTML = html;",
-                                                 rows)]
-        shell_half = self.body[self.body.index("const shellBlock"):
-                               self.body.index("let html = head")]
-        for name, text in (("a row", per_row), ("the shell half", shell_half)):
-            self.assertNotIn("record", text.lower(),
-                             "%s says it is recording" % name)
+        # The badge is in the strip and nowhere else: a row that said
+        # "recording" would be answering for the deployment.
+        self.assertRegex(strip, r"recording\s*\)\s*\{")
+        self.assertIn("tc-rec", strip)
+        for name, text in (("a row", self.per_row),
+                           ("the shell half", self.shell_half),
+                           ("the row builder",
+                            _js_function(self.page, "tunnelRowHtml"))):
+            with self.subTest(where=name):
+                self.assertNotIn("record", text.lower(),
+                                 "%s says it is recording" % name)
 
 
 def _js_function(page, name):
@@ -2034,17 +2091,18 @@ class TestTheCardVocabulary(unittest.TestCase):
         self.assertIsNotNone(match, "no rule for %s" % selector)
         return match.group(1)
 
-    def test_the_wide_panel_is_a_modifier_and_the_narrow_dialogs_keep_their_width(self):
-        self.assertIn("max-width:600px", re.sub(r"\s+", "", self._rule(".loot-panel")))
-        wide = re.sub(r"\s+", "", self._rule(".loot-panel.panel-wide"))
-        self.assertIn("max-width:900px", wide)
-        self.assertNotIn("max-width:600px", wide)
+    def test_the_overlay_panels_keep_their_width_and_their_scrolling(self):
+        """`.loot-panel` alone, since `.panel-wide` lost its only wearer.
 
-    def test_the_wide_panel_keeps_the_panel_s_own_scrolling(self):
-        wide = self._rule(".loot-panel.panel-wide")
-        self.assertNotIn("max-height", wide)
-        self.assertNotIn("overflow", wide)
-        base = self._rule(".loot-panel")
+        The 900px modifier was made for the tunnel overlay on
+        2026-11-12 and retired with it on 2026-12-02: the endpoint cards
+        are the console's detail area now and are as wide as the console.
+        A modifier nothing wears is the dead rule this file retires
+        rather than keeps -- the same judgement the `.loot-item button`
+        rule was held to on the same day.
+        """
+        base = re.sub(r"\s+", "", self._rule(".loot-panel"))
+        self.assertIn("max-width:600px", base)
         self.assertIn("max-height:70vh", base)
         self.assertIn("overflow-y:auto", base)
 

@@ -695,5 +695,359 @@ class TestWhatTheAnswerCarries(_RouteCase):
                 self.assertNotIn("psk", body.lower())
 
 
+# The page helpers the listener console's fences already built. Imported
+# rather than copied: `_page()` serves the operator page from a real
+# server and caches it, and a second copy of that would double the
+# slowest part of both files.
+def _page():
+    from software.tests.test_listener_console import _page as served
+
+    return served()
+
+
+def _script():
+    from software.tests.test_listener_console import _script as script
+
+    return script()
+
+
+def _function(name, source=None):
+    from software.tests.test_listener_console import _function as one
+
+    return one(name, source)
+
+
+def _parent_stack_of(page, element_id):
+    from software.tests.test_listener_console import _parent_stack_of as find
+
+    return find(page, element_id)
+
+
+def _console_source():
+    """The tunnel console's own stretch of the script, by its banner."""
+    script = _script()
+    start = script.index("// \u2500\u2500 The tunnel console \u2500\u2500")
+    rest = script[start + 10:]
+    end = rest.find("\n// \u2500\u2500 ")
+    return rest if end < 0 else rest[:end]
+
+
+class TestWhereTheTunnelConsoleLives(unittest.TestCase):
+    """A sibling of `#content`, for the reason `#listener-view` is one.
+
+    `renderAgentView` assigns `#content.innerHTML` wholesale on every
+    agent click, and `#content` is an empty div until an agent is
+    selected. A console drawn in there would be wiped by selecting an
+    agent and absent before the first one -- and the tunnel panel is read
+    exactly then, because an endpoint without a fleet agent above it is a
+    supported deployment and has no agent to click.
+    """
+
+    def test_the_console_is_under_main_and_outside_content(self):
+        stack = _parent_stack_of(_page(), "tunnel-view")
+
+        self.assertIsNotNone(stack, "the page has no #tunnel-view")
+        classes = [item[2] or "" for item in stack]
+        ids = [item[1] for item in stack]
+        self.assertTrue(any("main" in name.split() for name in classes),
+                        "#tunnel-view is not inside .main: %s" % classes)
+        self.assertNotIn("content", ids,
+                         "#tunnel-view is inside #content, which "
+                         "renderAgentView rewrites on every agent click")
+
+    def test_the_agent_layers_mount_point_is_untouched(self):
+        # `static/agent.js` appends its button to `#content .toolbar` and
+        # inserts its stream after it, by `parentNode ===` identity. The
+        # console's own bar is `.lc-tools` and lives outside `#content`,
+        # so neither of those two facts may change here.
+        page = _page()
+        view = page[page.index('<div id="tunnel-view"'):]
+        view = view[:view.index("</header>") if "</header>" in view[:200]
+                    else view.index('<div class="toast-container"')]
+
+        self.assertNotIn('class="toolbar"', view,
+                         "the tunnel console calls its bar .toolbar, which "
+                         "is the element static/agent.js mounts into")
+
+    def test_the_console_needs_no_selected_agent(self):
+        body = (_function("showTunnelConsole") + _function("drawTunnelRows")
+                + _function("drawTunnelServer"))
+
+        self.assertNotIn("selectedAgent", body,
+                         "the console reads the selected agent, so it "
+                         "would be unusable where it is needed most: an "
+                         "endpoint with no fleet agent above it")
+
+    def test_the_console_touches_content_only_through_display(self):
+        """Review Focus 5, as far as it can be held without a DOM.
+
+        The property: selecting an agent while the console is open, then
+        switching back to Terminal, gives the agent view exactly as
+        `renderAgentView` left it. There is no DOM runner here, so this
+        holds what the property rests on -- nothing in the console writes
+        into `#content` beyond its `display`, which makes
+        `renderAgentView` the only writer and its last write the one that
+        survives.
+        """
+        console = _console_source()
+
+        for writer in ("innerHTML", "remove()", "appendChild",
+                       "replaceWith"):
+            with self.subTest(writer=writer):
+                for line in console.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith(("//", "*", "/*")):
+                        continue
+                    if "content" not in line:
+                        continue
+                    self.assertNotIn(
+                        writer, line,
+                        "the console reaches into #content with %s, so the "
+                        "agent view cannot come back as renderAgentView "
+                        "left it: %s" % (writer, stripped))
+        self.assertIn("content.style.display", _function("showTunnelConsole"))
+        self.assertIn("content.style.display", _function("hideTunnelConsole"))
+
+    def test_the_header_button_opens_the_console(self):
+        page = _page()
+
+        self.assertIn("showTunnelConsole()", page)
+        self.assertNotIn("showTunnel()", page,
+                         "the header still opens the old overlay")
+
+    def test_the_old_overlay_is_gone(self):
+        script = _script()
+
+        for name in ("function showTunnel(", "function drawTunnel("):
+            with self.subTest(name=name):
+                self.assertNotIn(name, script)
+
+    def test_the_switcher_offers_the_terminal_back(self):
+        page = _page()
+        view = page[page.index('<div id="tunnel-view"'):]
+        view = view[:view.index('<div class="lc-table-wrap">')]
+
+        self.assertIn("hideTunnelConsole()", view)
+        self.assertIn(">Terminal<", view)
+
+
+class TestTheServerStrip(unittest.TestCase):
+    """One object with one state, over the table of its endpoints.
+
+    The tunnel is singular -- one implant-facing port, one port table,
+    one key store -- so it is not a row. A table row for it would be
+    mostly empty and would invite a second one.
+    """
+
+    def test_the_strip_uses_the_tables_own_health(self):
+        """Decision 4: `listenerHealth`, not a second copy of it.
+
+        The tunnel supervisor and the listener supervisor were both built
+        on `listeners/child.py` and report the same four states with the
+        same "did not answer" detail. A second mapping would be a second
+        thing to keep in step, and the one that drifted would be this one.
+        """
+        strip = _function("drawTunnelServer")
+
+        self.assertIn("listenerHealth(", strip)
+        for word in ('"died"', '"unmanaged"'):
+            with self.subTest(word=word):
+                self.assertNotIn(word, strip,
+                                 "the strip maps the supervisor states "
+                                 "itself instead of asking "
+                                 "listenerHealth")
+
+    def test_the_strip_says_what_is_missing_without_offering_it(self):
+        """Review Focus 3: the shipped default has no shell range.
+
+        Three claims in one, because they fail together. The strip says
+        the range is missing, says where it goes, and offers no control
+        that could set it -- an input that cannot work is worse than no
+        input, and this one would open a root shell on the implant host
+        if it did work.
+        """
+        strip = _function("drawTunnelServer")
+
+        self.assertIn("shell_port_first", strip,
+                      "nothing reads whether a shell range is configured")
+        self.assertIn("root shell", strip,
+                      "the strip does not say what the missing range is")
+        self.assertIn("raccoon.yaml", strip,
+                      "the strip does not say where the range goes")
+        for control in ("<input", "<select", "contenteditable"):
+            with self.subTest(control=control):
+                self.assertNotIn(control, strip,
+                                 "the server strip offers a field; the "
+                                 "shell range is the one thing on this "
+                                 "screen that is not the console's to "
+                                 "write")
+
+    def test_the_strip_does_not_claim_recording_when_there_is_no_range(self):
+        # Recording needs both a transcript directory and a shell range,
+        # the way the tunnel process decides it: a directory with no range
+        # records nothing, because there is nothing to record.
+        strip = _function("drawTunnelServer")
+        assigned = [line for line in strip.splitlines()
+                    if "recording =" in line]
+        ranged = [line for line in strip.splitlines() if "hasRange =" in line]
+
+        self.assertTrue(assigned,
+                        "nothing decides whether this deployment records")
+        self.assertIn("shell_transcripts", assigned[0])
+        self.assertIn("hasRange", assigned[0],
+                      "recording is decided on the transcript directory "
+                      "alone, which records nothing: %s" % assigned[0])
+        self.assertTrue(ranged, "nothing decides whether a range is set")
+        self.assertIn("shell_port_first", ranged[0])
+        self.assertIn("shell_port_last", ranged[0],
+                      "hasRange is one end of the range, and the "
+                      "validator refuses one end alone: %s" % ranged[0])
+
+    def test_stopping_the_server_still_says_how_many_it_drops(self):
+        # Review Focus 4. The number is counted before the process is
+        # signalled, because afterwards there is nothing left to count,
+        # and it is said in the confirmation rather than after the fact.
+        body = _function("tunnelAction")
+
+        self.assertIn("confirm(", body)
+        at = body.index("confirm(")
+        question = body[at:at + 600]
+        self.assertIn("every endpoint", question)
+        self.assertIn("count", question,
+                      "the confirmation warns in general instead of "
+                      "saying how many are connected now")
+
+    def test_every_field_the_console_reads_is_in_the_answer(self):
+        """No field read off a row or the server block that is not sent.
+
+        The defect this catches is silent: `row.user` reads `undefined`,
+        the card draws a sentence about an unreported user, and nothing
+        fails. It is how the shell block came to claim root for every
+        endpoint.
+        """
+        from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
+        from software.c2.server import ServerCrypto, create_app
+        from software.tests.test_tunnel_gui import _endpoint
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app = create_app(ServerCrypto(b"k" * 32), "t", Path(tmp.name),
+                         tunnel_supervisor=_FakeTunnelSupervisor(
+                             endpoints=[_endpoint()]))
+        body = app.test_client().get(
+            "/api/server/tunnel",
+            headers={"Authorization": "Bearer t"}).get_json()
+        row_keys = set(body["endpoints"][0])
+        server_keys = set(body["server"]) | {"state", "detail"}
+
+        drawn = (_function("tunnelRowHtml") + _function("tunnelCard")
+                 + _function("tunnelShellBlock")
+                 + _function("tunnelEndpointHealth"))
+        for field in sorted(set(re.findall(r"\brow\.([a-z_]+)", drawn))):
+            with self.subTest(field="row." + field):
+                self.assertIn(field, row_keys)
+        strip = _function("drawTunnelServer")
+        for field in sorted(set(re.findall(r"\bsrv\.([a-z_]+)", strip))):
+            with self.subTest(field="server." + field):
+                self.assertIn(field, server_keys)
+
+
+_ROW_FUNCTIONS = ["tunnelBytes", "tunnelRefusals", "tunnelEndpointHealth",
+                  "tunnelRowHtml"]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestWhatAnEndpointRowDraws(unittest.TestCase):
+    """The row builder, run rather than read."""
+
+    def _run(self, call, names=None):
+        import subprocess
+
+        pieces = "".join(_function(name) for name in names or _ROW_FUNCTIONS)
+        script = (
+            "const esc = s => String(s === undefined || s === null ? '' : s)"
+            ".replace(/&/g,'&amp;').replace(/</g,'&lt;')"
+            ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;')"
+            ".replace(/'/g,'&#39;');\n"
+            "const ico = (n, c) => '<svg class=\"ico' + (c ? ' '+c : '')"
+            " + '\" aria-hidden=\"true\"><use href=\"#i-' + n"
+            " + '\"></use></svg>';\n"
+            + pieces
+            + "process.stdout.write(JSON.stringify(%s));\n" % call)
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr)
+        return json.loads(done.stdout)
+
+    def _row(self, **over):
+        from software.tests.test_tunnel_gui import _endpoint
+
+        row = _endpoint()
+        row.update({"agent": "probe-1", "linked": True, "interval": 300,
+                    "pending": False, "pending_action": None,
+                    "expected": None, "expected_seconds": None,
+                    "refusal": "", "detail": "", "user": "root"})
+        row.update(over)
+        return row
+
+    def test_a_connected_row_draws_its_identity_and_ports(self):
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row()))
+
+        self.assertIn("a1b2c3d4e5f6", html)
+        self.assertIn("data-tunnel-row", html)
+        self.assertIn("19050", html, "the SOCKS port is not in the row")
+        self.assertIn("40300", html, "the shell port is not in the row")
+        self.assertIn("probe-1", html, "the fleet agent is not in the row")
+
+    def test_a_disconnected_row_keeps_its_row(self):
+        # An identity that has been seen is a thing an operator looks for
+        # after it goes away: dropping the row would answer "where did it
+        # go" with silence.
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(state="disconnected",
+                                                shell=None,
+                                                shell_password=None)))
+
+        self.assertIn("a1b2c3d4e5f6", html)
+        self.assertIn("disconnected", html)
+
+    def test_an_unlinked_row_says_why_it_cannot_be_tasked(self):
+        detail = ("no fleet agent reported this host, so this endpoint "
+                  "cannot be started or stopped from here")
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(agent=None, linked=False,
+                                                detail=detail)))
+
+        self.assertIn("unlinked", html)
+
+    def test_a_pending_row_shows_the_expected_time(self):
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(pending=True,
+                                                pending_action="stop",
+                                                expected="14:05:10")))
+
+        self.assertIn("14:05:10", html)
+        self.assertIn("pending", html)
+
+    def test_a_hostile_hostname_stays_text(self):
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(
+                             hostname="<img src=x onerror=alert(1)>")))
+
+        self.assertNotIn("<img", html)
+        self.assertIn("&lt;img", html)
+
+    def test_the_selected_row_is_marked(self):
+        row = self._row()
+        plain = self._run("tunnelRowHtml(%s, null)" % json.dumps(row))
+        chosen = self._run('tunnelRowHtml(%s, "a1b2c3d4e5f6")'
+                           % json.dumps(row))
+
+        self.assertNotIn('class="on"', plain)
+        self.assertIn("on", chosen)
+
+
 if __name__ == "__main__":
     unittest.main()

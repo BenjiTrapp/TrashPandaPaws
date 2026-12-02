@@ -6526,32 +6526,6 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .loot-item:hover{background:var(--bg3);border-color:var(--hair)}
 .loot-ico{font-size:17px;color:var(--text2)}
-/* A row's own action button, and only one that has no class of its own.
-   The Listeners panel and the tunnel's server block build their
-   Stop/Start into this row bare, and nothing reached them: measured in
-   the browser on 2026-12-01 with getComputedStyle over every button on
-   the page, three rendered the browser's default WHITE box and all three
-   were these. Every other unclassed button in the page is reached by its
-   container's rule -- .nxc-menu button, .log-controls button,
-   .pivot-controls button, .srvlog-controls button, .fb-path button,
-   .side-panel-header button and the rest -- so this is the container
-   rule that was missing, not a new vocabulary.
-
-   `:not([class])` and not a bare `.loot-item button`, because this row
-   is shared: the loot vault's own download control is a `.loot-dl` in
-   it, and a descendant selector (0,1,1) OUTRANKS that class (0,1,0). The
-   first version of this rule therefore put a box and a border round the
-   vault's bare green arrow -- unintended, and it would have made
-   docs/screenshots/19_loot_vault.png wrong. */
-.loot-item button:not([class]){
-  padding:4px 12px;border-radius:5px;cursor:pointer;
-  background:var(--surface2);color:var(--text);border:1px solid var(--hair);
-  font-family:var(--sans);font-size:11px;transition:all 0.15s;
-}
-.loot-item button:not([class]):hover:not(:disabled){
-  background:rgba(255,26,26,0.14);border-color:var(--red-dim);color:var(--red);
-}
-.loot-item button:not([class]):disabled{opacity:0.45;cursor:not-allowed}
 .loot-info{flex:1;min-width:0}
 .loot-name{display:block;color:var(--green);font-size:12px;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .loot-name:hover{text-decoration:underline}
@@ -6562,7 +6536,6 @@ header .info{font-size:11px;color:var(--text2)}
   display:inline-flex;align-items:center;transition:all 0.15s;
 }
 .loot-dl:hover{color:var(--text);border-color:var(--green-dim);background:rgba(51,255,51,0.08)}
-.loot-panel.panel-wide{max-width:900px}
 .pcard{
   border:1px solid var(--border);background:var(--surface2);border-radius:7px;
   backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
@@ -7534,6 +7507,37 @@ header .info{font-size:11px;color:var(--text2)}
 .lc-pill.due{color:var(--olive);border-color:var(--olive-dim)}
 .lc-pill.overdue{color:var(--yellow);border-color:rgba(255,204,0,0.45)}
 .lc-pills{display:inline-flex;gap:5px;align-items:center}
+/* The tunnel console's server strip, above the endpoint table. The
+   tunnel is one object per deployment -- one implant-facing port, one
+   port table, one key store -- so it is not a row in that table: a row
+   for it would be mostly empty and would invite a second one. It borrows
+   the console's own vocabulary for everything it can and adds three
+   bands of its own, for the three things only this object has to say:
+   what is missing, why it did not come up, and whether shell sessions
+   are being written down. */
+.tc-strip{
+  margin:8px 12px 0;padding:9px 11px;border:1px solid var(--hair);
+  border-radius:6px;background:var(--surface2);
+  font-family:var(--mono);font-size:11px;color:var(--text2);
+}
+.tc-strip b{color:var(--text)}
+.tc-facts{display:flex;flex-wrap:wrap;gap:3px 14px;align-items:baseline}
+.tc-facts>span{white-space:nowrap}
+/* A setting this console deliberately does not offer. The shell port
+   range opens a root shell on the implant host and is switched on by
+   writing it into raccoon.yaml and nowhere else, so its absence is
+   reported in the colour of a warning rather than as an empty field. */
+.tc-miss{
+  margin-top:7px;padding-left:8px;border-left:2px solid var(--yellow);
+  color:var(--text2);
+}
+.tc-miss b{color:var(--yellow)}
+.tc-fail{
+  margin-top:7px;padding-left:8px;border-left:2px solid var(--red);
+  color:var(--red);
+}
+.tc-rec{color:var(--red)}
+.tc-detail{padding:0 12px 12px;overflow:auto}
 .oc-late{color:var(--yellow);margin-left:4px}
 </style>
 <link rel="stylesheet" href="/static/agent.css">
@@ -7630,7 +7634,7 @@ header .info{font-size:11px;color:var(--text2)}
     <span id="listener-due" class="lc-pills"></span>
     <button class="topbar-ico-btn" onclick="showBeaconGen()" title="Beacon Generator"><svg class="ico" aria-hidden="true"><use href="#i-rocket"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showListenerConsole()" title="Listeners"><svg class="ico" aria-hidden="true"><use href="#i-antenna"></use></svg></button>
-    <button class="topbar-ico-btn" onclick="showTunnel()" title="Tunnel"><svg class="ico" aria-hidden="true"><use href="#i-plug"></use></svg></button>
+    <button class="topbar-ico-btn" onclick="showTunnelConsole()" title="Tunnel"><svg class="ico" aria-hidden="true"><use href="#i-plug"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showOperatorShell()" title="Operator Shell"><span class="opshell-glyph">&gt;<span class="opshell-cursor">_</span></span></button>
     <button class="topbar-ico-btn" onclick="showLootViewer()" title="Loot"><svg class="ico" aria-hidden="true"><use href="#i-gem"></use></svg></button>
     <button class="topbar-ico-btn" onclick="showServerLog()" title="Server Log"><svg class="ico" aria-hidden="true"><use href="#i-log"></use></svg></button>
@@ -7708,6 +7712,52 @@ header .info{font-size:11px;color:var(--text2)}
         </table>
       </div>
       <div class="lc-detail" id="lc-detail"></div>
+    </div>
+    <!-- The tunnel console, beside the listeners' and for the same
+         reason: a sibling of #content, because renderAgentView rewrites
+         that element on every agent click and it is empty until an agent
+         is selected. The tunnel panel is read exactly then -- an
+         endpoint started from a systemd unit has no fleet agent above it
+         and no agent to click, and that is a supported deployment. -->
+    <div id="tunnel-view" class="lc-view" hidden>
+      <div class="lc-head">
+        <div class="lc-switch">
+          <button type="button" class="lc-tab" onclick="hideTunnelConsole()">Terminal</button>
+          <button type="button" class="lc-tab on" aria-pressed="true">Tunnel</button>
+        </div>
+        <span class="lc-count" id="tc-count"></span>
+        <span class="lc-grow"></span>
+        <span class="lc-auto" id="tc-auto"></span>
+      </div>
+      <div class="tc-strip" id="tc-server"></div>
+      <div class="lc-tools">
+        <button type="button" onclick="tunnelAction('start')">Start</button>
+        <button type="button" onclick="tunnelAction('stop')">Stop</button>
+        <button type="button" onclick="tunnelRemove()">Remove</button>
+        <button type="button" onclick="tunnelEndpointAction('start')">Start endpoint</button>
+        <button type="button" onclick="tunnelEndpointAction('stop')">Stop endpoint</button>
+      </div>
+      <div class="lc-table-wrap">
+        <table class="lc-table">
+          <thead><tr>
+            <th data-tc-sort="identity">Endpoint</th>
+            <th data-tc-sort="state">State</th>
+            <th data-tc-sort="host">Host</th>
+            <th data-tc-sort="port">SOCKS</th>
+            <th data-tc-sort="shell">Shell</th>
+            <th>Traffic</th>
+            <th data-tc-sort="sessions">Sessions</th>
+            <th data-tc-sort="agent">Fleet</th>
+          </tr></thead>
+          <tbody id="tc-rows"></tbody>
+        </table>
+      </div>
+      <!-- The selected endpoint's card, unchanged from the overlay this
+           replaced. It holds the SOCKS credential, the shell password
+           and three attach commands, which is why it is a card and not
+           a wider row: a table cell cannot hold a command an operator
+           clicks to select. -->
+      <div class="tc-detail" id="tc-detail"></div>
     </div>
   </div>
 </div>
@@ -11424,6 +11474,623 @@ function listenerPayload(){
   showBeaconGen(beaconGenPrefillFrom(row));
 }
 
+// ── The tunnel console ──
+//
+// One tunnel server and its endpoints, beside the listener console and
+// built the same way. The two are not alike underneath: there is exactly
+// one tunnel server per deployment -- one implant-facing port, one port
+// table, one key store -- so this console is a server strip over an
+// endpoint table rather than a table of servers.
+//
+// It lives in `#tunnel-view`, a sibling of `#content`, for the reason
+// `#listener-view` is one: `renderAgentView` assigns `#content.innerHTML`
+// wholesale on every agent click and `#content` is empty until an agent
+// is selected. Here that matters twice over -- an endpoint started from
+// a systemd unit has no fleet agent above it, so there is no agent to
+// click and never was.
+//
+// What it will not do is set the shell port range. That range opens a
+// root shell on the implant host, its absence is the whole switch, and
+// `docs/TUNNEL.md` promises a missing one is reported as the reason
+// rather than fixed behind the operator's back. The strip says it is
+// missing and where it goes, and offers no field for it.
+
+let tunnelSelected = null;
+let tunnelRowsCache = [];
+let tunnelServerCache = {};
+let tunnelDataCache = {};
+let tunnelSort = {key: "identity", down: false};
+
+function tunnelBytes(n){
+  const v = Number(n || 0);
+  if(v >= 1048576) return (v/1048576).toFixed(1) + " MB";
+  if(v >= 1024) return (v/1024).toFixed(1) + " KB";
+  return v + " B";
+}
+
+function tunnelRefusals(s){
+  // Every refusal kind that is not zero, read off the keys rather than
+  // from a list written here. `refused` is the sum over nine kinds, and
+  // naming three of them turned "5 refused (auth 0, capacity 0, tunnel
+  // 0)" into something a reader takes for a broken panel instead of a
+  // refusal for one of the six that were not shown.
+  return Object.keys(s || {})
+    .filter(k => k.indexOf("refused_") === 0 && s[k])
+    .map(k => esc(k.slice(8).replace(/_/g," ")) + " " + esc(String(s[k])))
+    .join(", ");
+}
+
+function tunnelEndpointHealth(row){
+  // An endpoint's own three states, which are not the supervisor's four:
+  // a tunnel is connected, it is away, or an agent has been tasked and
+  // has not checked in yet. The server strip asks `listenerHealth` for
+  // its own four -- same words, same child, one mapping.
+  if(row.pending){
+    return {tone: "quiet",
+            label: "pending " + String(row.pending_action || "")};
+  }
+  if(row.state === "connected") return {tone: "up", label: "connected"};
+  return {tone: "idle", label: String(row.state || "unknown")};
+}
+
+function tunnelRowHtml(row, selected){
+  const health = tunnelEndpointHealth(row);
+  const socks = row.socks;
+  const shell = row.shell;
+  const classes = [];
+  if(selected === row.identity) classes.push("on");
+  return '<tr data-tunnel-row="' + esc(String(row.identity)) + '"'
+    + (classes.length ? ' class="' + classes.join(" ") + '"' : '') + '>'
+    + '<td><strong>' + esc(String(row.identity)) + '</strong>'
+    + (row.peer ? '<span class="lc-sub">' + esc(String(row.peer)) + '</span>' : '')
+    + '</td>'
+    + '<td><span class="lc-dot ' + health.tone + '"></span>' + esc(health.label)
+    // The latency, in the cell that claims the state. A row that said
+    // "stop" with no "until when" is the button that silently takes five
+    // minutes, which this panel was built to stop being.
+    + (row.pending && row.expected
+       ? '<span class="lc-sub">until ~' + esc(String(row.expected)) + '</span>'
+       : '')
+    + '</td>'
+    + '<td>' + esc(String(row.hostname || "—"))
+    + (row.user ? '<span class="lc-sub">' + esc(String(row.user)) + '</span>'
+                : (row.os ? '<span class="lc-sub">' + esc(String(row.os)) + '</span>' : ''))
+    + '</td>'
+    + '<td>' + (row.port ? '127.0.0.1:' + esc(String(row.port)) : '—')
+    + (socks && socks.refused
+       ? '<span class="lc-sub">' + esc(String(socks.refused)) + ' refused</span>'
+       : '')
+    + '</td>'
+    + '<td>' + (shell ? '127.0.0.1:' + esc(String(shell.port)) : '—')
+    + (!shell && row.shell_detail
+       ? '<span class="lc-sub">' + esc(String(row.shell_detail)) + '</span>'
+       : '')
+    + '</td>'
+    + '<td>' + esc(tunnelBytes(row.bytes_in)) + ' in'
+    + '<span class="lc-sub">' + esc(tunnelBytes(row.bytes_out)) + ' out</span>'
+    + '</td>'
+    + '<td>' + esc(String(row.sessions === undefined ? 0 : row.sessions))
+    + (socks && socks.max_sessions ? ' / ' + esc(String(socks.max_sessions)) : '')
+    + '</td>'
+    // Unlinked is a state, not a blank: a Pi started from a systemd unit
+    // has no fleet member above it and is a supported deployment, so the
+    // cell says what it is rather than leaving the reason to the card.
+    + '<td>' + (row.linked ? esc(String(row.agent)) : 'unlinked')
+    + (row.linked && row.interval
+       ? '<span class="lc-sub">every ' + esc(String(row.interval)) + 's</span>'
+       : '')
+    + '</td>'
+    + '</tr>';
+}
+
+function tunnelSortValue(row, key){
+  if(key === "host") return String(row.hostname || "");
+  if(key === "port") return Number(row.port || 0);
+  if(key === "shell") return Number((row.shell || {}).port || 0);
+  if(key === "sessions") return Number(row.sessions || 0);
+  if(key === "agent") return String(row.agent || "");
+  if(key === "state") return tunnelEndpointHealth(row).label;
+  return String(row[key] === undefined ? "" : row[key]);
+}
+
+// ── The server strip: one object, one state, and what is missing ──
+
+function drawTunnelServer(srv, rows, data){
+  const box = document.getElementById("tc-server");
+  if(!box) return;
+  if(srv.state === "unconfigured" || !srv.state){
+    box.innerHTML = '<div class="tc-facts"><span><b>No tunnel server</b></span></div>'
+      + '<div class="tc-note">' + esc(String(data.detail || "")) + '</div>';
+    return;
+  }
+  // The same mapping the listener table reads, asked rather than copied:
+  // both supervisors were built on `listeners/child.py` and report the
+  // same states with the same "did not answer" detail, and a second copy
+  // of that would be a second thing to keep in step.
+  const health = listenerHealth(srv);
+  const running = srv.state === "running";
+  const hasRange = srv.shell_port_first != null && srv.shell_port_last != null;
+  // Recording is a fact about the deployment and needs both halves, the
+  // way the tunnel process decides it: a transcript directory with no
+  // shell range records nothing, because there is nothing to record.
+  const recording = !!(srv.shell_transcripts && hasRange);
+  const facts = [
+    '<span><span class="lc-dot ' + health.tone + '"></span><b>'
+      + esc(health.label) + '</b></span>',
+    '<span>' + esc(String(srv.bind_host || "?")) + ':'
+      + '<b>' + esc(String(srv.bind_port || "?")) + '</b></span>',
+    '<span>SOCKS ' + esc(String(srv.socks_port_first || "?")) + '&ndash;'
+      + esc(String(srv.socks_port_last || "?")) + '</span>',
+    '<span>' + esc(String(rows.length)) + ' endpoint'
+      + (rows.length === 1 ? '' : 's') + '</span>',
+    '<span>' + esc(String((srv.sessions || []).length))
+      + ' relay session(s)</span>'
+  ];
+  if(srv.pid) facts.push('<span>pid ' + esc(String(srv.pid)) + '</span>');
+  if(srv.crypto) facts.push('<span>crypto ' + esc(String(srv.crypto)) + '</span>');
+  if(hasRange){
+    facts.push('<span>shell ' + esc(String(srv.shell_port_first)) + '&ndash;'
+      + esc(String(srv.shell_port_last)) + '</span>');
+  }
+  facts.push('<span>origin ' + esc(String(data.origin || "unknown")) + '</span>');
+  if(recording){
+    facts.push('<span class="tc-rec">' + ico("rec") + ' recording</span>');
+  }
+  let html = '<div class="tc-facts">' + facts.join("") + '</div>';
+  if(srv.detail){
+    html += '<div class="tc-note">' + esc(String(srv.detail)) + '</div>';
+  }
+  if(running && rows.length){
+    html += '<div class="tc-note">Stopping it drops every endpoint at once '
+      + '&mdash; ' + esc(String(rows.length)) + ' connected now.</div>';
+  }
+  // The one setting this console will not write, said in the one place
+  // an operator looks for it. No field, because a field that cannot work
+  // is worse than none -- and this one would open a root shell on the
+  // implant host if it did.
+  if(!hasRange){
+    html += '<div class="tc-miss"><b>no shell port range</b> &mdash; this '
+      + 'tunnel server opens SOCKS ports only. A shell port is a <b>root '
+      + 'shell on the implant host</b>, so it is switched on by writing '
+      + 'shell_port_first and shell_port_last into the c2.tunnel_server '
+      + 'block of raccoon.yaml and restarting the team server. It is not '
+      + 'set from here.</div>';
+  } else if(!srv.shell_transcripts){
+    html += '<div class="tc-miss"><b>shell sessions are not recorded</b> '
+      + '&mdash; add shell_transcript_dir to the c2.tunnel_server block '
+      + 'of raccoon.yaml to write a transcript of every session.</div>';
+  }
+  if(data.boot_failure){
+    html += '<div class="tc-fail">' + esc(String(data.boot_failure)) + '</div>';
+  }
+  box.innerHTML = html;
+}
+
+// ── The endpoint table ──
+
+function drawTunnelRows(rows){
+  tunnelRowsCache = rows.slice();
+  const body = document.getElementById("tc-rows");
+  if(!body) return;
+  const key = tunnelSort.key;
+  const ordered = rows.slice();
+  ordered.sort((a, b) => {
+    const left = tunnelSortValue(a, key), right = tunnelSortValue(b, key);
+    const order = left < right ? -1 : left > right ? 1 : 0;
+    return tunnelSort.down ? -order : order;
+  });
+  if(tunnelSelected && !ordered.some(r => r.identity === tunnelSelected)){
+    tunnelSelected = null;
+  }
+  if(!ordered.length){
+    const srv = tunnelServerCache || {};
+    body.innerHTML = '<tr><td colspan="8" class="lc-empty">'
+      + (srv.state === "running"
+         ? 'No endpoint has dialled in yet. An endpoint is one agent\'s '
+           + 'tunnel: task an agent `tunnel start` and its row appears at '
+           + 'that agent\'s next check-in.'
+         : 'No endpoints. They dial in to a running tunnel server.')
+      + '</td></tr>';
+  } else {
+    body.innerHTML = ordered
+      .map(row => tunnelRowHtml(row, tunnelSelected)).join("");
+    body.querySelectorAll("tr[data-tunnel-row]").forEach(tr => {
+      tr.addEventListener("click", () => {
+        tunnelSelect(tr.getAttribute("data-tunnel-row"));
+      });
+    });
+  }
+  const count = document.getElementById("tc-count");
+  if(count){
+    const live = rows.filter(r => r.state === "connected").length;
+    count.textContent = live + " of " + rows.length + " connected";
+  }
+  tunnelRenderDetail();
+  tunnelRenderTools();
+}
+
+function tunnelSelect(identity){
+  tunnelSelected = identity;
+  const body = document.getElementById("tc-rows");
+  if(body){
+    body.querySelectorAll("tr[data-tunnel-row]").forEach(tr => {
+      tr.classList.toggle("on",
+        tr.getAttribute("data-tunnel-row") === identity);
+    });
+  }
+  tunnelRenderDetail();
+  tunnelRenderTools();
+}
+
+function tunnelRow(identity){
+  return tunnelRowsCache.filter(r => r.identity === identity)[0] || null;
+}
+
+function tunnelSortBy(key){
+  if(tunnelSort.key === key){
+    tunnelSort.down = !tunnelSort.down;
+  } else {
+    tunnelSort = {key: key, down: false};
+  }
+  drawTunnelRows(tunnelRowsCache);
+}
+
+function tunnelBindSortHeaders(){
+  // Bound once, where the view is first shown: the header cells are in
+  // the page's own markup rather than drawn by `drawTunnelRows`, so
+  // binding them on every poll would stack a listener per tick.
+  const table = document.querySelector("#tunnel-view .lc-table");
+  if(!table || table.dataset.sortBound) return;
+  table.dataset.sortBound = "1";
+  table.querySelectorAll("th[data-tc-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      tunnelSortBy(th.getAttribute("data-tc-sort"));
+    });
+  });
+}
+
+// ── The selected endpoint's card ──
+//
+// Moved out of the overlay this console replaced, unchanged in what it
+// says. It is a card and not a wider table row because of what it holds:
+// a SOCKS credential, a shell password, and three commands an operator
+// clicks to select. A table cell cannot hold those.
+
+// A label/value pair for a `.pcard-kv` grid. The grid styles its children
+// by odd/even position, so a pair is always a label div then a value div
+// and nothing between them. Labels are short -- the label column is 52px
+// -- so a long value wraps under its own label rather than shoving it
+// aside.
+function tunnelKv(label, value){
+  return '<div>' + label + '</div><div>' + value + '</div>';
+}
+
+// One hint-and-command pair. The hint prose is written first and the bare
+// command second, so the box a click selects is the command and only the
+// command; `alt` puts the quieter fallback in the dimmer box.
+function tunnelCmd(hint, text, alt){
+  return '<div class="pcard-hint">' + hint + '</div>'
+    + '<code class="pcard-cmd' + (alt ? ' pcard-cmd-alt' : '') + '">'
+    + text + '</code>';
+}
+
+function tunnelShellBlock(row){
+  // The shell session column. The port large and green with its live
+  // session count, then the credential -- the shell port's own, which is
+  // not the SOCKS one, so the label says as much because the two sit a
+  // few lines apart and a reader who pasted the wrong one would be
+  // refused with nothing to say why. Then the root-shell warning band,
+  // then the three commands: the port is on the team server's loopback
+  // and the panel is routinely reached over an SSH forward, so the
+  // forward is written first and the attach command second, the socat
+  // line last as a fallback. Its refusals go through the same reader the
+  // SOCKS half uses.
+  const shell = row.shell;
+  const port = esc(String(shell.port));
+  const refusedShell = tunnelRefusals(shell);
+  return '<div class="pcard-port">127.0.0.1:' + port
+    + '<small>' + esc(String(shell.sessions)) + ' live session(s)'
+    + (shell.max_sessions ? ' / ' + esc(String(shell.max_sessions)) : '')
+    + '</small>'
+    + '<small>password (this port only &mdash; not the SOCKS5 password; '
+    + 'enter it at the password prompt): ' + esc(row.shell_password)
+    + '</small></div>'
+    + '<div class="pcard-warn">'
+    // A session has the endpoint process's rights, and this panel used to
+    // state root for every row. It is a HELLO field now, so the sentence
+    // is chosen: the unreported case is an older build, and guessing
+    // there is the overclaim the field removes.
+    + (row.user === 'root'
+         ? 'This is a root shell on the implant host.'
+         : row.user
+             ? 'This shell runs as ' + esc(row.user) + ' on the implant '
+               + 'host, with that account\'s rights and not root\'s.'
+             : 'This shell has the endpoint\'s own rights on the implant '
+               + 'host; this build does not report which user that is.')
+    + ' Forwarding the port to '
+    + 'your workstation extends its reach to whatever can reach that '
+    + 'workstation\'s loopback.</div>'
+    + tunnelCmd('The port is on the team server, not on your workstation. '
+          + 'From your workstation, forward it:',
+          'ssh -L ' + port + ':127.0.0.1:' + port
+          + ' &lt;user&gt;@&lt;team-server&gt;')
+    + tunnelCmd('then attach (this client sends your terminal size, and has '
+          + 'no escape key: end the far shell to leave):',
+          'python3 tools/raccoon_shell.py 127.0.0.1 ' + port)
+    + tunnelCmd('Fallback if the client is not to hand &mdash; '
+          + 'socat cannot send a terminal size, and Ctrl-] leaves the '
+          + 'session:',
+          'socat -,raw,echo=0,escape=0x1d TCP:127.0.0.1:' + port, true)
+    + (shell.refused
+       ? '<div class="pcard-hint">'
+         + esc(String(shell.refused)) + ' refused on the shell port'
+         + (refusedShell ? ' &mdash; ' + refusedShell : '')
+         + '</div>'
+       : '');
+}
+
+function tunnelCard(row){
+  const connected = row.state === "connected";
+  const socks = row.socks;
+  const refused = socks ? tunnelRefusals(socks) : "";
+  return '<div class="pcard">'
+    + '<div class="pcard-head"><b>' + esc(row.identity) + '</b>'
+    + '<span class="pcard-pill' + (connected ? ' pcard-pill-ok' : '') + '">'
+    + esc(row.state) + '</span>'
+    + (row.hostname ? '<span>' + esc(row.hostname) + '</span>' : '')
+    + (row.os ? '<span>' + esc(row.os) + '</span>' : '')
+    + '</div>'
+    + '<div class="pcard-two">'
+    // Left: facts about the endpoint, then the SOCKS pivot.
+    + '<div>'
+    + '<div class="pcard-col-h">the endpoint</div>'
+    + '<div class="pcard-kv">'
+    + tunnelKv('peer', row.peer ? esc(row.peer) : '&mdash;')
+    // The crypto path of both halves. A tunnel on the pure-Python cipher
+    // moves roughly 50-200 KB/s, and an operator who cannot see that
+    // spends the afternoon looking for a network fault that is not
+    // there. Two values because they are two processes on two hosts and
+    // either one bounds the throughput: `endpoint_crypto` comes from the
+    // endpoint's own HELLO and is the one an `allow_slow_crypto` build is
+    // about, `server_crypto` is this team server, which encrypts every
+    // relayed byte as well.
+    + tunnelKv('crypto', esc(String(row.endpoint_crypto || "unreported"))
+         + (row.endpoint_crypto === "pure-python"
+            ? ' &mdash; the endpoint is on pure-python AES-GCM, roughly '
+              + '50-200 KB/s: a scan through this tunnel is slow because '
+              + 'of the cipher, not the network'
+            : ''))
+    + tunnelKv('server', esc(String(row.server_crypto || "unknown"))
+         + (row.server_crypto === "pure-python"
+            ? ' &mdash; this team server is on pure-python AES-GCM, '
+              + 'roughly 50-200 KB/s: it encrypts every relayed byte, so '
+              + 'the tunnel is slow because of the cipher, not the network'
+            : ''))
+    + tunnelKv('in', esc(tunnelBytes(row.bytes_in)))
+    + tunnelKv('out', esc(tunnelBytes(row.bytes_out)))
+    + tunnelKv('fleet', row.linked ? 'agent ' + esc(row.agent) : 'unlinked')
+    + '</div>'
+    + '<div class="pcard-col-h" style="opacity:0.65;font-size:9px;'
+    + 'margin:10px 0 4px 2px">socks</div>'
+    + '<div class="pcard-port">127.0.0.1:' + esc(String(row.port))
+    + '<small>' + esc(String(row.sessions)) + ' live session(s)'
+    + (socks ? ' / ' + esc(String(socks.max_sessions)) : '') + '</small></div>'
+    + (row.username
+       ? '<div class="pcard-kv" style="margin-top:6px">'
+         + tunnelKv('user', esc(row.username))
+         + tunnelKv('pass', esc(row.password))
+         + '</div>'
+       : '')
+    + (socks && socks.refused
+       ? '<div class="pcard-hint">'
+         + esc(String(socks.refused)) + ' refused on the SOCKS port'
+         + (refused ? ' &mdash; ' + refused : '') + '</div>'
+       : '')
+    + (row.socks_detail
+       ? '<div class="pcard-hint">' + esc(row.socks_detail) + '</div>'
+       : '')
+    + '</div>'
+    // Right: the live session, or, with no port, the reason why --
+    // under the same heading, so the column is never empty or silent.
+    + '<div>'
+    + '<div class="pcard-col-h">shell session</div>'
+    + (row.shell
+       ? tunnelShellBlock(row)
+       : (row.shell_detail
+          ? '<div class="pcard-hint">' + esc(row.shell_detail) + '</div>'
+          : '<div class="pcard-hint">no shell port is open for this '
+            + 'endpoint</div>'))
+    + '</div>'
+    + '</div>'
+    // Why a tunnel refused to start. The endpoint child's stderr is
+    // closed, so this sentence reaches an operator here or nowhere.
+    + (row.refusal
+       ? '<div class="pcard-warn" style="color:var(--red);'
+         + 'border-left-color:var(--red);background:rgba(255,26,26,0.07)">'
+         + esc(row.refusal) + '</div>'
+       : '')
+    + (row.detail
+       ? '<div class="pcard-hint">' + esc(row.detail) + '</div>'
+       : '')
+    + '</div>';
+}
+
+function tunnelRenderDetail(){
+  const box = document.getElementById("tc-detail");
+  if(!box) return;
+  const row = tunnelSelected ? tunnelRow(tunnelSelected) : null;
+  if(!row){
+    box.innerHTML = '<div class="lc-detail">An <strong>endpoint</strong> is '
+      + 'one agent\'s tunnel, so starting or stopping one is a task that '
+      + 'takes effect at that agent\'s next check-in, not now. Select a row '
+      + 'for its SOCKS credential, its shell password and the commands to '
+      + 'attach.</div>';
+    return;
+  }
+  box.innerHTML = tunnelCard(row);
+}
+
+function tunnelRenderTools(){
+  const srv = tunnelServerCache || {};
+  const data = tunnelDataCache || {};
+  const row = tunnelSelected ? tunnelRow(tunnelSelected) : null;
+  const exists = !!srv.state && srv.state !== "unconfigured";
+  const running = srv.state === "running";
+  const can = !!data.managed;
+  document.querySelectorAll("#tunnel-view .lc-tools button").forEach(btn => {
+    const label = (btn.textContent || "").trim();
+    if(label.indexOf("New") === 0){ btn.disabled = exists; return; }
+    if(label === "Start"){ btn.disabled = !exists || !can || running; return; }
+    if(label === "Stop"){ btn.disabled = !exists || !can || !running; return; }
+    // Remove acts on the store, so it is offered only for the half the
+    // console owns: a `c2.tunnel_server` block would come straight back
+    // on the next start, and a control that appeared to remove it would
+    // have lied about what it did.
+    if(label === "Remove"){
+      btn.disabled = !(data.stored && !running);
+      return;
+    }
+    if(label === "Start endpoint"){
+      btn.disabled = !(row && row.linked && !row.pending
+                       && row.state !== "connected");
+      return;
+    }
+    if(label === "Stop endpoint"){
+      btn.disabled = !(row && row.linked && !row.pending
+                       && row.state === "connected");
+      return;
+    }
+  });
+}
+
+async function refreshTunnel(){
+  if(!storedToken()) return;
+  let data;
+  try {
+    data = await api("/api/server/tunnel");
+  } catch(e) {
+    const body = document.getElementById("tc-rows");
+    if(body) body.innerHTML = '<tr><td colspan="8" class="lc-empty">'
+      + esc(String(e.message || e)) + '</td></tr>';
+    return;
+  }
+  tunnelDataCache = data;
+  tunnelServerCache = data.server || {};
+  drawTunnelServer(tunnelServerCache, data.endpoints || [], data);
+  drawTunnelRows(data.endpoints || []);
+  tunnelDrawPill(tunnelServerCache, data.endpoints || [], data);
+}
+
+function showTunnelConsole(identity){
+  const content = document.querySelector("#content");
+  const view = document.getElementById("tunnel-view");
+  if(!content || !view){
+    console.warn("the page has no #tunnel-view, so there is nowhere to "
+      + "draw the console");
+    return;
+  }
+  // The other console first, because both hide `#content` and two views
+  // shown at once would stack.
+  const other = document.getElementById("listener-view");
+  if(other) other.hidden = true;
+  // Hidden, not emptied: those children are what `renderAgentView` wrote
+  // and they are what comes back.
+  content.style.display = "none";
+  view.hidden = false;
+  tunnelBindSortHeaders();
+  if(identity) tunnelSelected = identity;
+  startListenerPoll();
+  refreshTunnel();
+}
+
+function hideTunnelConsole(){
+  const content = document.querySelector("#content");
+  const view = document.getElementById("tunnel-view");
+  if(view) view.hidden = true;
+  if(content) content.style.display = "";
+  startListenerPoll();
+}
+
+function tunnelConsoleOpen(){
+  const view = document.getElementById("tunnel-view");
+  return !!(view && !view.hidden);
+}
+
+// ── The two controls, and the latency each one has ──
+//
+// The server is one process and its button is immediate. An endpoint is
+// one agent's tunnel, so its button queues a task that takes effect at
+// that agent's next check-in. A stop that silently takes five minutes is
+// the cousin of a start that silently does nothing, so each control says
+// which kind it is.
+
+async function tunnelAction(action){
+  const srv = tunnelServerCache || {};
+  if(!srv.state || srv.state === "unconfigured") return;
+  const count = (tunnelRowsCache || []).length;
+  // Asked before anything is sent: this is the one control here that
+  // takes something away from every operator at once, and the number is
+  // what makes the warning true for this deployment rather than general.
+  if(action === "stop" && count && !confirm(
+       "Stopping the tunnel server drops every endpoint at once: "
+       + count + " connected now. Each one has to be tasked "
+       + "'tunnel start' again, which takes effect at that agent's "
+       + "next check-in. Stop it?")) return;
+  try {
+    const r = await fetch("/api/server/tunnel/" + action,
+                          {method: "POST", headers: H()});
+    const body = await r.json();
+    if(!r.ok){
+      toast("error", "Tunnel server " + action,
+            esc(body.error || "refused"), 9000);
+    } else if(body.detail){
+      toast("ok", "Tunnel server " + action, esc(body.detail), 7000);
+    }
+  } catch(e) {
+    toast("error", "Tunnel server " + action,
+          esc(String(e.message || e)), 8000);
+  }
+  await refreshTunnel();
+}
+
+async function tunnelEndpointAction(action){
+  const row = tunnelSelected ? tunnelRow(tunnelSelected) : null;
+  if(!row || !row.linked) return;
+  try {
+    const r = await fetch("/api/server/tunnel/endpoint/"
+                          + encodeURIComponent(row.identity) + "/" + action,
+                          {method: "POST", headers: H()});
+    const body = await r.json();
+    if(!r.ok){
+      toast("error", "Endpoint " + action, esc(body.error || "refused"), 9000);
+    } else if(body.detail){
+      toast("ok", "Endpoint " + action, esc(body.detail), 9000);
+    }
+  } catch(e) {
+    toast("error", "Endpoint " + action, esc(String(e.message || e)), 8000);
+  }
+  await refreshTunnel();
+}
+
+async function tunnelRemove(){
+  const data = tunnelDataCache || {};
+  if(!data.stored) return;
+  if(!confirm("Remove this tunnel server? It is taken out of this "
+      + "server's inventory and will not come back on the next start. "
+      + "The Noise key and the port table under the data directory are "
+      + "left alone.")) return;
+  try {
+    const r = await fetch("/api/server/tunnel",
+                          {method: "DELETE", headers: H()});
+    const body = await r.json();
+    if(!r.ok) toast("error", "Remove", esc(body.error || "refused"), 9000);
+    else tunnelSelected = null;
+  } catch(e) {
+    toast("error", "Remove", esc(String(e.message || e)), 8000);
+  }
+  await refreshTunnel();
+}
+
 // ── The header's pills, and the one poll that feeds them ──
 //
 // The pills are the only part of this console an operator sees without
@@ -13023,345 +13690,6 @@ async function opshellAttach(state){
   }
   if(opshellTerm) opshellTerm.writeln("\r\n\x1b[2m-- session ended --\x1b[0m");
   await opshellEndSession();
-}
-
-async function showTunnel(){
-  const overlay = document.createElement("div");
-  overlay.className = "loot-overlay";
-  overlay.onclick = e => { if(e.target===overlay) overlay.remove(); };
-  const panel = document.createElement("div");
-  panel.className = "loot-panel panel-wide";
-  overlay.appendChild(panel);
-  document.body.appendChild(overlay);
-  await drawTunnel(panel);
-}
-
-async function drawTunnel(panel){
-  const head = '<h2>'+ico("plug")+' Tunnel</h2>'
-    + '<button class="loot-close" title="Close" onclick="this.closest(\'.loot-overlay\').remove()">'+ico("close")+'</button>';
-  panel.innerHTML = head + '<div class="loot-loading">Loading...</div>';
-  let data;
-  try {
-    data = await api("/api/server/tunnel");
-  } catch(e) {
-    panel.innerHTML = head + '<p class="loot-empty">' + esc(String(e.message||e)) + '</p>';
-    return;
-  }
-
-  const srv = data.server || {};
-  const rows = data.endpoints || [];
-  const running = srv.state === "running";
-  // Whether this deployment records shell sessions, read off the server
-  // block. It needs both a shell range and a transcript directory, the
-  // way the tunnel process decides `recording`: a directory with no
-  // range records nothing, because there is nothing to record.
-  const recording = !!(srv.shell_transcripts
-                       && srv.shell_port_first != null
-                       && srv.shell_port_last != null);
-  const bytes = n => n >= 1048576 ? (n/1048576).toFixed(1)+" MB"
-                   : n >= 1024 ? (n/1024).toFixed(1)+" KB" : (n||0)+" B";
-  // Every refusal kind that is not zero, read off the keys rather than
-  // from a list written here. `refused` is the sum over nine kinds, and
-  // naming three of them turned "5 refused (auth 0, capacity 0, tunnel
-  // 0)" into something a reader takes for a broken panel instead of a
-  // refusal for one of the six that were not shown.
-  const refusals = function refusals(s){ return Object.keys(s)
-    .filter(k => k.indexOf("refused_") === 0 && s[k])
-    .map(k => esc(k.slice(8).replace(/_/g," ")) + " " + esc(String(s[k])))
-    .join(", "); };
-
-  // A label/value pair for a `.pcard-kv` grid. The grid styles its
-  // children by odd/even position, so a pair is always a label div then a
-  // value div and nothing between them. Labels are short -- the label
-  // column is 52px -- so a long value wraps under its own label rather
-  // than shoving it aside.
-  const kv = (label, value) => '<div>' + label + '</div><div>' + value + '</div>';
-
-  // One hint-and-command pair. The hint prose is written first and the
-  // bare command second, so the box a click selects is the command and
-  // only the command; `alt` puts the quieter fallback in the dimmer box.
-  const cmd = (hint, text, alt) => '<div class="pcard-hint">' + hint + '</div>'
-    + '<code class="pcard-cmd' + (alt ? ' pcard-cmd-alt' : '') + '">'
-    + text + '</code>';
-
-  // The shell session column. The port large and green with its live
-  // session count, then the credential -- the shell port's own, which is
-  // not the SOCKS one, so the label says as much because the two sit a
-  // few lines apart and a reader who pasted the wrong one would be refused
-  // with nothing to say why. Then the root-shell warning band, then the
-  // three commands: the port is on the team server's loopback and the
-  // panel is routinely reached over an SSH forward, so the forward is
-  // written first and the attach command second, the socat line last as a
-  // fallback. Its refusals go through the same reader the SOCKS half uses.
-  const shellBlock = row => {
-    const shell = row.shell;
-    const port = esc(String(shell.port));
-    const refusedShell = refusals(shell);
-    return '<div class="pcard-port">127.0.0.1:' + port
-      + '<small>' + esc(String(shell.sessions)) + ' live session(s)'
-      + (shell.max_sessions ? ' / ' + esc(String(shell.max_sessions)) : '')
-      + '</small>'
-      // The credential on the line below the port, which is what
-      // `.pcard-port` was built for. It is the shell port's own and not
-      // the SOCKS one; the label says so, because a reader who pasted the
-      // wrong one would be refused with nothing to say why.
-      + '<small>password (this port only &mdash; not the SOCKS5 password; '
-      + 'enter it at the password prompt): ' + esc(row.shell_password)
-      + '</small></div>'
-      + '<div class="pcard-warn">'
-      // A session has the endpoint process's rights, and this panel used
-      // to state root for every row. It is a HELLO field now, so the
-      // sentence is chosen: the unreported case is an older build, and
-      // guessing there is the overclaim the field removes.
-      + (row.user === 'root'
-           ? 'This is a root shell on the implant host.'
-           : row.user
-               ? 'This shell runs as ' + esc(row.user) + ' on the implant '
-                 + 'host, with that account\'s rights and not root\'s.'
-               : 'This shell has the endpoint\'s own rights on the implant '
-                 + 'host; this build does not report which user that is.')
-      + ' Forwarding the port to '
-      + 'your workstation extends its reach to whatever can reach that '
-      + 'workstation\'s loopback.</div>'
-      + cmd('The port is on the team server, not on your workstation. From '
-            + 'your workstation, forward it:',
-            'ssh -L ' + port + ':127.0.0.1:' + port
-            + ' &lt;user&gt;@&lt;team-server&gt;')
-      + cmd('then attach (this client sends your terminal size, and has '
-            + 'no escape key: end the far shell to leave):',
-            'python3 tools/raccoon_shell.py 127.0.0.1 ' + port)
-      + cmd('Fallback if the client is not to hand &mdash; '
-            + 'socat cannot send a terminal size, and Ctrl-] leaves the '
-            + 'session:',
-            'socat -,raw,echo=0,escape=0x1d TCP:127.0.0.1:' + port, true)
-      + (shell.refused
-         ? '<div class="pcard-hint">'
-           + esc(String(shell.refused)) + ' refused on the shell port'
-           + (refusedShell ? ' &mdash; ' + refusedShell : '')
-           + '</div>'
-         : '');
-  };
-  // The two objects, named here because the panel cannot otherwise show
-  // why one button is immediate and the other is not. A stop that
-  // silently takes five minutes is the cousin of a start button that
-  // silently does nothing, so the latency is written down rather than
-  // left for the operator to discover.
-  let html = head
-    + '<p style="font-size:12px;color:var(--dim);margin:0 0 10px">'
-    + 'The tunnel <strong>server</strong> is a separate process: endpoints '
-    + 'dial in to it and it opens one loopback SOCKS port for each. It '
-    + 'holds the Noise static key and every build\'s pre-shared key, which '
-    + 'is why it is not a listener. <strong>Stopping it drops every '
-    + 'endpoint at once.</strong> An <strong>endpoint</strong> is one '
-    + 'agent\'s tunnel, so starting or stopping one is a task that takes '
-    + 'effect at that agent\'s next check-in, not now.</p>';
-
-  // ── The server: one process, one button, immediate ──
-  html += '<div class="loot-list" id="tunnel-server-block"><div class="loot-item">'
-    + '<div><strong>Tunnel server</strong> <span style="color:var(--dim)">'
-    + esc(String(srv.bind_host||"?")) + ':' + esc(String(srv.bind_port||"?"))
-    + ' &middot; SOCKS ports ' + esc(String(srv.socks_port_first||"?"))
-    + '-' + esc(String(srv.socks_port_last||"?")) + '</span></div>'
-    + '<div style="font-size:12px">state <strong>' + esc(String(srv.state||"unknown")) + '</strong>'
-    + (srv.pid ? ' &middot; pid ' + esc(String(srv.pid)) : '')
-    + (srv.crypto ? ' &middot; crypto ' + esc(String(srv.crypto)) : '')
-    + ' &middot; ' + esc(String((srv.sessions||[]).length)) + ' relay session(s)'
-    + (srv.detail ? ' &mdash; ' + esc(String(srv.detail)) : '')
-    + '</div>'
-    + '<div style="margin-top:6px">'
-    + '<button data-tunnel-server="' + (running ? 'stop' : 'start') + '"'
-    + ' data-endpoint-count="' + esc(String(rows.length)) + '"'
-    + (data.managed ? '' : ' disabled title="' + esc(String(data.detail||srv.detail||"")) + '"')
-    + '>' + (running ? 'Stop' : 'Start') + '</button>'
-    + (running
-       ? '<span style="font-size:11px;color:var(--yellow,#d7ba7d);margin-left:8px">'
-         + 'Stopping drops every endpoint at once &mdash; '
-         + esc(String(rows.length)) + ' connected now.</span>'
-       : '')
-    + (data.managed ? '' :
-       '<span style="font-size:11px;color:var(--dim);margin-left:8px">'
-       + esc(String(data.detail||srv.detail||"")) + '</span>')
-    + '</div>'
-    // Recording is a fact about the deployment, not about a row: a
-    // transcript directory and a shell range are configured. A row's
-    // `shell_recording` is that same fact copied onto it, so reading it
-    // back off the rows would be a round trip through the wrong object,
-    // and one that loses exactly the cases with no row: no endpoint yet,
-    // the server stopped, unmanaged or died. The status block carries the
-    // range and the directory in every one of those states, so the badge
-    // comes from there, once, and no row says "recording": a row's own
-    // story is its `shell` and its `shell_detail`.
-    + (recording
-       ? '<div id="tunnel-recording-badge" style="font-size:11px;margin-top:6px">'
-         + '<span style="color:var(--red,#ff1a1a)">'+ico("rec")+' recording</span> '
-         + '<span style="color:var(--dim)">shell sessions on this server '
-         + 'are written to a transcript</span></div>'
-       : '')
-    + '</div></div>';
-
-  // ── The endpoints: one row per identity, each one a task away ──
-  html += '<h3 style="font-size:13px;margin:12px 0 6px">Endpoints</h3>';
-  if(!rows.length){
-    html += '<p class="loot-empty">'
-      + esc(data.detail || "No endpoint has connected to this tunnel server yet.")
-      + '</p>';
-  }
-  html += '<div id="tunnel-endpoint-rows">';
-  rows.forEach(row => {
-    const connected = row.state === "connected";
-    const socks = row.socks;
-    const refused = socks ? refusals(socks) : "";
-    // Computed once, up here, so the head can read them without writing
-    // the word "connected" or "row.linked" between the state pill and the
-    // ports below -- the ports belong to the identity and survive its
-    // state, and nothing about them is behind it.
-    const endAction = connected ? 'stop' : 'start';
-    const endLabel = (connected ? 'Stop' : 'Start');
-    const linked = row.linked;
-    html += '<div class="pcard">'
-      // ── Head: who the endpoint is, its state, and the one button ──
-      + '<div class="pcard-head"><b>' + esc(row.identity) + '</b>'
-      + '<span class="pcard-pill' + (connected ? ' pcard-pill-ok' : '') + '">'
-      + esc(row.state) + '</span>'
-      + (row.hostname ? '<span>' + esc(row.hostname) + '</span>' : '')
-      + (row.os ? '<span>' + esc(row.os) + '</span>' : '')
-      + (row.pending
-         ? '<button disabled>pending until ~' + esc(row.expected) + '</button>'
-         : '<button data-tunnel-endpoint="' + esc(row.identity) + '"'
-           + ' data-endpoint-action="' + endAction + '"'
-           + (linked ? '' : ' disabled title="' + esc(row.detail) + '"')
-           + '>' + endLabel + '</button>')
-      + '</div>'
-      // ── The two columns ──
-      + '<div class="pcard-two">'
-      // Left: facts about the endpoint, then the SOCKS pivot.
-      + '<div>'
-      + '<div class="pcard-col-h">the endpoint</div>'
-      + '<div class="pcard-kv">'
-      + kv('peer', row.peer ? esc(row.peer) : '&mdash;')
-      // The crypto path of both halves. A tunnel on the pure-Python cipher
-      // moves roughly 50-200 KB/s, and an operator who cannot see that
-      // spends the afternoon looking for a network fault that is not
-      // there. Two values because they are two processes on two hosts and
-      // either one bounds the throughput: `endpoint_crypto` comes from the
-      // endpoint's own HELLO and is the one an `allow_slow_crypto` build is
-      // about, `server_crypto` is this team server, which encrypts every
-      // relayed byte as well.
-      + kv('crypto', esc(String(row.endpoint_crypto || "unreported"))
-           + (row.endpoint_crypto === "pure-python"
-              ? ' &mdash; the endpoint is on pure-python AES-GCM, roughly '
-                + '50-200 KB/s: a scan through this tunnel is slow because '
-                + 'of the cipher, not the network'
-              : ''))
-      + kv('server', esc(String(row.server_crypto || "unknown"))
-           + (row.server_crypto === "pure-python"
-              ? ' &mdash; this team server is on pure-python AES-GCM, '
-                + 'roughly 50-200 KB/s: it encrypts every relayed byte, so '
-                + 'the tunnel is slow because of the cipher, not the network'
-              : ''))
-      + kv('in', esc(bytes(row.bytes_in)))
-      + kv('out', esc(bytes(row.bytes_out)))
-      + kv('fleet', row.linked ? 'agent ' + esc(row.agent) : 'unlinked')
-      + '</div>'
-      + '<div class="pcard-col-h" style="opacity:0.65;font-size:9px;'
-      + 'margin:10px 0 4px 2px">socks</div>'
-      + '<div class="pcard-port">127.0.0.1:' + esc(String(row.port))
-      + '<small>' + esc(String(row.sessions)) + ' live session(s)'
-      + (socks ? ' / ' + esc(String(socks.max_sessions)) : '') + '</small></div>'
-      + (row.username
-         ? '<div class="pcard-kv" style="margin-top:6px">'
-           + kv('user', esc(row.username))
-           + kv('pass', esc(row.password))
-           + '</div>'
-         : '')
-      + (socks && socks.refused
-         ? '<div class="pcard-hint">'
-           + esc(String(socks.refused)) + ' refused on the SOCKS port'
-           + (refused ? ' &mdash; ' + refused : '') + '</div>'
-         : '')
-      + (row.socks_detail
-         ? '<div class="pcard-hint">' + esc(row.socks_detail) + '</div>'
-         : '')
-      + '</div>'
-      // Right: the live session, or, with no port, the reason why --
-      // under the same heading, so the column is never empty or silent.
-      + '<div>'
-      + '<div class="pcard-col-h">shell session</div>'
-      + (row.shell
-         ? shellBlock(row)
-         : (row.shell_detail
-            ? '<div class="pcard-hint">' + esc(row.shell_detail) + '</div>'
-            : '<div class="pcard-hint">no shell port is open for this '
-              + 'endpoint</div>'))
-      + '</div>'
-      + '</div>'
-      // Why a tunnel refused to start. The endpoint child's stderr is
-      // closed, so this sentence reaches an operator here or nowhere.
-      + (row.refusal
-         ? '<div class="pcard-warn" style="color:var(--red);'
-           + 'border-left-color:var(--red);background:rgba(255,26,26,0.07)">'
-           + esc(row.refusal) + '</div>'
-         : '')
-      + (row.detail && !row.pending
-         ? '<div class="pcard-hint">' + esc(row.detail) + '</div>'
-         : '')
-      + '</div>';
-  });
-  html += '</div>';
-  panel.innerHTML = html;
-
-  // Handlers attached here rather than written into an onclick
-  // attribute. An identity, a hostname and a refusal all come from
-  // outside this process, and a handler body built as a string is the
-  // defect class the hardening pass of November 2026 removed from this
-  // file.
-  panel.querySelectorAll('button[data-tunnel-server]').forEach(btn => {
-    if(btn.disabled) return;
-    btn.addEventListener("click", async () => {
-      const action = btn.getAttribute("data-tunnel-server");
-      const count = btn.getAttribute("data-endpoint-count");
-      // Asked before anything is sent: this is the one control here that
-      // takes something away from every operator at once.
-      if(action === "stop" && !confirm(
-           "Stopping the tunnel server drops every endpoint at once: "
-           + count + " connected now. Each one has to be tasked "
-           + "'tunnel start' again, which takes effect at that agent's "
-           + "next check-in. Stop it?")) return;
-      btn.disabled = true;
-      btn.textContent = action === "start" ? "Starting..." : "Stopping...";
-      try {
-        const r = await fetch("/api/server/tunnel/" + action,
-                              {method:"POST", headers:H()});
-        const body = await r.json();
-        if(!r.ok) alert(body.error || ("tunnel server " + action + " failed"));
-        else if(body.detail) alert(body.detail);
-      } catch(e) {
-        alert(String(e.message||e));
-      }
-      await drawTunnel(panel);
-    });
-  });
-
-  panel.querySelectorAll('button[data-tunnel-endpoint]').forEach(btn => {
-    if(btn.disabled) return;
-    btn.addEventListener("click", async () => {
-      const identity = btn.getAttribute("data-tunnel-endpoint");
-      const action = btn.getAttribute("data-endpoint-action");
-      btn.disabled = true;
-      btn.textContent = "Queueing...";
-      try {
-        const r = await fetch("/api/server/tunnel/endpoint/"
-                              + encodeURIComponent(identity) + "/" + action,
-                              {method:"POST", headers:H()});
-        const body = await r.json();
-        if(!r.ok) alert(body.error || ("tunnel " + action + " failed"));
-        else if(body.detail) alert(body.detail);
-      } catch(e) {
-        alert(String(e.message||e));
-      }
-      await drawTunnel(panel);
-    });
-  });
 }
 
 async function showLootViewer(){

@@ -282,46 +282,36 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
             self.assertNotRegex(AGENT_CSS, re.escape(inherited) + r"\s*:",
                                 "%s is redefined in agent.css" % inherited)
 
-    def test_a_rows_own_button_is_reached_by_a_rule(self):
-        # The Listeners panel builds its Stop/Start into `.loot-item` with
-        # no class of its own. Nothing reached it, so it rendered the
-        # browser's default white box in a black dialog -- measured on
-        # 2026-12-01 by walking `getComputedStyle` over every button on
-        # the page with the listeners, the tunnel and the beacon config
-        # all open: three were bright, and all three were these.
-        #
-        # Pinned as the container rule it is, the way every other
-        # unclassed button in the page is reached.
-        body = _rule(STYLE, ".loot-item button:not([class])")
-        self.assertEqual(len(body), 1,
-                         "the row's bare button has no rule")
-        flat = re.sub(r"\s+", "", body[0])
-        self.assertRegex(flat, r"background:var\(--surface2\)")
-        self.assertIn("border:1pxsolidvar(--hair)", flat)
-        self.assertTrue(_rule(STYLE, ".loot-item button:not([class]):disabled"),
-                        "a listener that cannot be controlled renders a "
-                        "button that looks exactly like one that can")
-        # Scoped, and that scope is the point: `.loot-item button` is a
-        # descendant selector (0,1,1) and outranks `.loot-dl` (0,1,0), so
-        # an unscoped rule boxed the loot vault's bare green arrow and
-        # made 19_loot_vault.png wrong.
+    def test_a_bare_button_in_a_row_has_no_rule_and_no_wearer(self):
+        """Retired with its last wearer, on 2026-12-02.
+
+        `.loot-item button:not([class])` was written on 2026-12-01 for
+        three buttons that rendered the browser's default white box in a
+        black dialog -- the Listeners panel's Stop/Start and the tunnel
+        server block's. Both became consoles with their own `.lc-tools`
+        bar, and the comment on the rule said what to do when that
+        happened: a rule with no wearer goes with it.
+
+        What is pinned now is the absence of both halves, so that a new
+        bare button in a row is a visible gap rather than something a
+        stale rule half-covers.
+        """
+        self.assertEqual(_rule(STYLE, ".loot-item button:not([class])"), [],
+                         "the rule is back; so is a bare button in a row, "
+                         "or the rule has no wearer again")
         self.assertEqual(_rule(STYLE, ".loot-item button"), [],
-                         "the rule reaches every button in the row again, "
-                         "including the loot vault's .loot-dl")
+                         "a descendant selector (0,1,1) reaches every "
+                         "button in the row, including the loot vault's "
+                         "own .loot-dl (0,1,0)")
         self.assertTrue(_rule(STYLE, ".loot-dl"), ".loot-dl lost its rule")
-        # And something still puts a bare button in that row, which is
-        # what makes the rule worth having. The Listeners overlay was that
-        # wearer until 2026-12-02, when it became a console with a table;
-        # the tunnel's server block is the remaining one, and the rule was
-        # measured against it too -- `getComputedStyle` found three bare
-        # buttons rendering the browser's default white box and the
-        # tunnel's were among them.
-        wearer = re.search(r'<div class="loot-list" id="tunnel-server-block">'
-                           r'<div class="loot-item">', PAGE)
-        self.assertIsNotNone(wearer,
-                             "nothing puts a bare button in a .loot-item "
-                             "row any more, so this rule has no wearer "
-                             "and should go with it")
+        for found in re.finditer(r'class="loot-item"', PAGE):
+            window = PAGE[found.start():found.start() + 900]
+            bare = re.search(r"<button(?![^>]*class=)", window)
+            with self.subTest(at=found.start()):
+                self.assertIsNone(
+                    bare, "a button with no class of its own is back in a "
+                    ".loot-item row and nothing reaches it: %s"
+                    % window[bare.start():bare.start() + 80] if bare else "")
 
     def test_the_overlay_scrims_blur_the_page_behind_the_dialog(self):
         for selector in (".loot-overlay", ".c2pe-overlay", ".burp-overlay",
