@@ -71,19 +71,34 @@ for key, value in (("campaign_interval", 3), ("restore_interval", 3)):
     out, n = re.subn(r"(\n\s*%s:\s*)\d+" % key, r"\g<1>%d" % value, out, count=1)
     assert n == 1, key
 
-# A fallback link, so the status panel has a chain to show. `local` needs no
-# key, which is also the honest example: a model on the box itself cannot be
-# rate-limited and cannot have its key revoked, which makes it the sensible
-# last link. It is never reached here -- the scripted primary always answers.
-out, n = re.subn(r"(\n    provider: )",
-                 "\n    fallbacks:\n"
-                 "      - provider: local\n"
-                 "        model: qwen2.5-coder\n"
-                 "        base_url: http://127.0.0.1:11434/v1\n"
-                 r"\g<1>", out, count=1)
-assert n == 1, "fallbacks"
+# No fallback chain, and this is the one place that has to say why.
+#
+# This block used to inject `local / qwen2.5-coder` as a last link, so the
+# service panel would have a chain to show. Measured on 2026-12-01, that
+# cost the agent capture its two most important frames:
+#
+#   agent.log, line 2 of every run
+#   "fallback 1 (local / qwen2.5-coder) is 'reduced' on its own, so this
+#    run's highest phase is 4 and not 5"
+#
+# `config.phase_tier` takes the phase ceiling from the WEAKEST link the
+# chain can reach, because phase 5 is exploitation and that is a boundary
+# rather than a budget (software/agent/config.py:182). A `local` provider
+# never reaches "full" on its model name alone, by design
+# (llm/provider.py:443) -- so any chain this script can configure without
+# an API key holds the run to phase 4, `set_phase(5)` is refused, the
+# scripted exploitation is never proposed, and `agent_run.json` times out
+# at the frame of the knock card: "timed out waiting for .ai-knock".
+# Reproduced on this branch and on main at 2e228b1, five minutes each.
+#
+# `phase_tier`'s own docstring names the two honest levers -- "take the
+# link out of the chain, or give it a model the tier system trusts". The
+# second needs a key this capture does not have and must not invent, so
+# the link comes out. The storyboard's service-panel frame says what the
+# panel then shows instead, and nothing claims a chain that is not there.
 pathlib.Path(sys.argv[1]).write_text(out)
-print("  config: sliver off, intervals 3s -> %s" % sys.argv[1])
+print("  config: sliver off, intervals 3s, no fallback chain -> %s"
+      % sys.argv[1])
 PY
 
 wait_for_http() {   # url, what

@@ -336,7 +336,7 @@ that is simply hostile.
 
 ### Running a carrier
 
-From the 📡 panel, beside the listeners. Its row reports *no socket* where a
+From the Listeners panel, beside the listeners. Its row reports *no socket* where a
 listener reports bind host and port, and a pid where it has one; there is one
 row per configured implant.
 
@@ -536,7 +536,8 @@ The encryption key is not on this table and never will be.
 
 ### From the panel
 
-The 📡 button between 🚀 and 💎. It lists every configured listener with
+The antenna button in the header, between the beacon generator's rocket
+and the loot vault's gem. It lists every configured listener with
 its state, pid, uptime and its own counters, and starts or stops one.
 Where it cannot act it says why rather than offering a button that does
 nothing.

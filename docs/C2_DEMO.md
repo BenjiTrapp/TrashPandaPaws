@@ -32,6 +32,18 @@ And the Automated Attack mode, from the empty form to a refused knock:
 They loop, so they start again on their own. The sections below are the same
 screens, still, with the detail the captions cannot carry.
 
+Twenty-two of the 36 stills come out of `tools/capture_figures.sh stills`,
+which walks `tools/storyboards/c2_tour.json`, so they are re-shot whenever
+the interface changes and they are never older than the code. The other
+fourteen -- `02b`, `02c`, `03`, `14_profile_verification`, `21`, and `30`
+through `37` -- were taken by hand, for screens no storyboard reaches
+(a GitHub Gist delivery, a Mermaid diagram, the agent drawer mid-campaign,
+the operator-shell window). They still show the interface as it looked
+**before** the 2026-12-01 re-skin: emoji where the page now draws its own
+icons, and opaque panels where it is now glass over the wallpaper. Nothing
+they say about *behaviour* has changed, but they do not show the current
+drawing, and a storyboard step for each is what would fix it.
+
 ---
 
 ## Table of Contents
@@ -83,9 +95,9 @@ The main view after login. All connected agents are listed in the left sidebar w
 
 The top bar shows the Raccoon C2 logo with a green server status dot, plus quick-access buttons for Beacon Generator, Listeners, Tunnel, Operator Shell, Loot Vault, Server Log, Notifications, and Server Settings. Everything is one click away.
 
-The **Listeners** panel (📡) lists the processes that terminate the beacon's non-HTTPS transports — SMB, QUIC and DNS — with their state, pid and traffic counters, and starts or stops one. Where it cannot act it says why instead of offering a button that does nothing. See [`docs/LISTENERS.md`](LISTENERS.md).
+The **Listeners** panel (the antenna icon) lists the processes that terminate the beacon's non-HTTPS transports — SMB, QUIC and DNS — with their state, pid and traffic counters, and starts or stops one. Where it cannot act it says why instead of offering a button that does nothing. See [`docs/LISTENERS.md`](LISTENERS.md).
 
-The **Tunnel** panel (🔌) holds two objects and keeps them visually apart, because their buttons do not mean the same thing. The tunnel **server** is a supervised process: it takes the endpoints' connections and opens one loopback SOCKS port for each, and stopping it is immediate and drops every endpoint at once — the panel says so, with the count, before it acts. An **endpoint** is one agent's own tunnel, so starting or stopping one queues a task that takes effect at that agent's next check-in; until the agent confirms, the row's button reads `pending until ~HH:MM`. Each row carries the fixed SOCKS port and its RFC 1929 credential, the sessions and bytes each way, whether the tunnel is linked to a fleet agent or unlinked, the crypto path — a tunnel on the pure-Python cipher moves roughly 50–200 KB/s, which is otherwise diagnosed as a network fault — and the reason the endpoint refused to start, if it did.
+The **Tunnel** panel (the plug icon) holds two objects and keeps them visually apart, because their buttons do not mean the same thing. The tunnel **server** is a supervised process: it takes the endpoints' connections and opens one loopback SOCKS port for each, and stopping it is immediate and drops every endpoint at once — the panel says so, with the count, before it acts. An **endpoint** is one agent's own tunnel, so starting or stopping one queues a task that takes effect at that agent's next check-in; until the agent confirms, the row's button reads `pending until ~HH:MM`. Each row carries the fixed SOCKS port and its RFC 1929 credential, the sessions and bytes each way, whether the tunnel is linked to a fleet agent or unlinked, the crypto path — a tunnel on the pure-Python cipher moves roughly 50–200 KB/s, which is otherwise diagnosed as a network fault — and the reason the endpoint refused to start, if it did.
 
 The **Operator Shell** panel (`>_`) is one terminal onto the operator's own hardware implant, and it is deliberately not a per-agent feature: lateral movement keeps the task-based `shell` command, and this exists for the device that carries the arsenal. It opens nothing on its own. Pressing **Open a shell** raises the channel with a `tunnel start` task, so the view then shows the expected check-in **as a number** — a spinner would invite someone to help it along, and the beacon's interval is never changed to make the wait shorter. When the channel comes up the terminal attaches by itself, and the strip above it carries the host, the user the shell runs as, a `root` marker only when that is what the endpoint reported, the geometry that was actually sent, whether the session is being recorded, and the channel's state. It is a **card in the content column** rather than a modal — the agent list stays visible beside it, though an agent clicked while the card is open draws its console behind the card, so park it with `_` to read that console — and its header carries `_` and `✕`. `✕` ends the session and queues the shutdown, so the strip reads **closing** — not closed — until the agent confirms it at its next check-in; once it has, the card says how long the session lasted and, when it was recorded, where its transcript is. `_` minimises it instead: the card is hidden, a small entry appears under the agent list, and the shell keeps running behind it — holding a worker thread on the team server, the connection to the shell port, a pty on the device and one of that port's four session slots — until it is restored or ended. A reload no longer ends the session, and the card comes back the way it was left, open or parked; what it attaches to is a **new shell**, because the team server's connection to the shell port *is* the shell, so the previous one's directory, variables and processes are gone and the terminal says so in its opening lines. The shell is the endpoint user's own login shell where that is bash or zsh, so their prompt and colours apply, and the terminal's first line says whether history is **off** or only **not guaranteed off** (with the endpoint's reason beside it, where it gave one), and nothing about history when the team server has no row for the channel to read it from. A closed tab does not end it at once either: the claim goes silent, and the channel is retired up to 240 seconds plus one check-in later. A channel this page can see but is not holding — in a second tab, raised from the tunnel panel, or after a reload that could not pick the session back up — offers **Attach** and **End the session** rather than a terminal nobody can type into. The build must carry a tunnel (the generator's "Carry a tunnel" checkbox); without one the view names that as the reason instead of waiting. The terminal's geometry is fixed when the session opens, because the wire sends it once and cannot renegotiate it; it is measured from the room the card has, and a session that attached while the card was hidden keeps the 120×40 fallback and says so. See [`docs/TUNNEL.md`](TUNNEL.md).
 
@@ -104,25 +116,40 @@ Clicking an agent reveals a detailed header strip:
 | **Proxy Status** | Green tag if the agent is routing through a SOCKS proxy |
 | **C2 Profile** | Purple tag when a Malleable C2 profile is active, gray for default |
 
-### 14-Button Toolbar
+### Action Bar: four groups, sixteen actions
 
-| Button | Function |
-|--------|----------|
-| Files | File Browser panel |
-| Upload | Upload file to agent |
-| Download | Download file from agent |
-| whoami | Current user identity |
-| id | User/group IDs |
-| sysinfo | OS and kernel info |
-| procs | Process listing + AV/EDR detection |
-| AV/EDR | Remote AV/EDR enumeration via SMB |
-| netstat | Network connections |
-| Beacon | Beacon config (sleep, persist, profile, kill) |
-| Pivot Map | Interactive network topology |
-| Impacket | Impacket tools dropdown (16 tools) |
-| Loot | Loot Vault viewer |
-| Agent Log | Per-agent event log |
-| Help | Command reference |
+The sixteen things that can be done to the selected host sit in four
+group menus rather than in one wrapping row of flat buttons. Every entry
+says what it does under its own label and carries a keyboard shortcut
+that works; the shortcuts are `Alt` chords, so nothing changes about
+typing a command. The agent layer's **Automated Attack** button keeps the
+right-hand end of the same bar.
+
+A chord does nothing when no agent is selected, and the page cancels the
+browser's own default for it. What it cannot cancel is a chord the browser
+never delivers: on Windows and Linux, `Alt` plus a letter is how both
+Firefox and Chrome reach their own menu bar, and `Alt+D` is the address
+bar in Firefox. Where the browser keeps the chord, the menu entry is still
+one click away — the shortcut is an accelerator, never the only route.
+
+| Group | Entry | What it does | Key |
+|-------|-------|--------------|-----|
+| **Files** | Browse host | Walk the filesystem, download, send to loot | `Alt+F` |
+| | Upload a file | Push a file from this machine onto the host | `Alt+U` |
+| | Download a path | Pull a file off the host by its path | `Alt+D` |
+| **Recon** | whoami | The user the beacon process runs as | `Alt+W` |
+| | id | Groups and privileges behind that user | `Alt+I` |
+| | sysinfo | Kernel, architecture and release | `Alt+S` |
+| | Processes | The process list, security tooling flagged | `Alt+P` |
+| | AV / EDR | Which endpoint defences are present | `Alt+E` |
+| | Netstat | Connections and listening ports, assessed | `Alt+N` |
+| **Lateral** | Pivot map | Beacons, routes and discovered hosts as a graph | `Alt+M` |
+| | Impacket | secretsdump, psexec, wmiexec and the rest | `Alt+K` |
+| | RDP / VNC | Open a desktop session on a discovered host | `Alt+R` |
+| **Beacon** | Beacon config | Sleep, jitter, profile and persistence | `Alt+B` |
+| | Loot vault | Everything collected, per beacon | `Alt+L` |
+| | Agent log | This beacon's own task log, newest last | `Alt+G` |
+| | Command reference | Every beacon verb, with its syntax | `Alt+H` |
 
 ---
 
@@ -345,9 +372,10 @@ The main terminal area provides a full interactive command interface to the sele
 | **Task animations** | Spinner animation while waiting for beacon results |
 | **Auto-polling** | Results are fetched every 2.5 seconds until the task completes |
 
-### Quick Info Buttons
+### Quick Info (the Recon group)
 
-One-click reconnaissance commands for immediate situational awareness:
+One-click reconnaissance commands for immediate situational awareness,
+each with its own `Alt` chord:
 
 ```
 $ whoami
@@ -394,13 +422,13 @@ The panel is split into two regions. The **tree view** on the left shows a colla
 
 ### Upload
 
-Click the "Upload" button or drag files directly onto the drop zone. The operator is prompted for a remote destination path on the target. The file is transferred as base64-encoded task data within the encrypted C2 channel.
+Pick **Files → Upload a file** (`Alt+U`) or drag files directly onto the drop zone. The operator is prompted for a remote destination path on the target. The file is transferred as base64-encoded task data within the encrypted C2 channel.
 
 ---
 
 ## 5. Process Viewer & AV/EDR Detection
 
-### Local Process Viewer (`procs` button)
+### Local Process Viewer (Recon → Processes)
 
 Lists all running processes on the agent with automatic AV/EDR product detection. The beacon runs `ps aux` (Linux/macOS) or `tasklist /v` (Windows) and cross-references every process name against a built-in detection database.
 
@@ -417,7 +445,7 @@ Lists all running processes on the agent with automatic AV/EDR product detection
 
 Detected products are highlighted with severity badges: **HIGH** (red) for EDR solutions that actively block, **MED** (yellow) for products that alert but don't prevent, and **LOW** (green) for monitoring-only tools. The beacon's own PID is also highlighted for easy identification.
 
-### Remote AV/EDR Enumeration (`AV/EDR` button)
+### Remote AV/EDR Enumeration (Recon → AV / EDR)
 
 Server-side remote enumeration via Impacket SMB — no beacon interaction needed. This runs from the C2 server directly against a target host.
 
@@ -522,6 +550,11 @@ Full-featured editor for creating and managing Malleable C2 profiles that make b
 | **Syntax Highlighting** | Keywords (`set`, `http-get`, `http-post`, `client`, `server`, `metadata`), strings, and comments are color-coded |
 | **Line Numbers** | Synced scrolling between line numbers and the code area |
 | **Real-Time Linting** | Validates structure, required blocks, and field values — returns errors, warnings, and info messages |
+
+The linter runs before a profile ever reaches a beacon, and says so in
+the bar under the editor:
+
+![Profile linter](screenshots/14_profile_lint.png)
 
 ### Top Bar Actions
 
@@ -787,6 +820,16 @@ Server-side tool execution — these tools run on the C2 server, not on the beac
 | **Custom** | Run any Impacket command |
 
 Each tool prompts for: target IP, domain, username, password/hash.
+
+### RDP and VNC sessions
+
+**Lateral → RDP / VNC** (`Alt+R`) opens a desktop session against a
+discovered host from the team server itself — xfreerdp with
+Pass-the-Hash, or a VNC viewer. The dialog takes the target, the port,
+the domain and either a password or an NTLM hash, and it is the one
+place that says which of the two binaries it will run.
+
+![RDP and VNC](screenshots/22_rdp_vnc.png)
 
 ### NetExec (NXC) Scans
 

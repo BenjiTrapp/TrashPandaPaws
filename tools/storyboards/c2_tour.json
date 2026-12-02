@@ -37,16 +37,24 @@
     "js": "document.querySelectorAll('.loot-overlay, .burp-overlay, .c2pe-overlay, .c2pe-lib-overlay').forEach(e => e.remove()); true"
   },
   {
-    "hold": 3.0,
+    "note": "Setup, not a frame. selectAgent renders asynchronously, so the group menu the next frame shows cannot be opened in the same step: there is no toolbar to hang it on yet.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.6,
     "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); selectAgent('{{BEACON_ID}}')",
-    "caption": "A beacon selected — interactive terminal and quick actions",
-    "wait": "#terminal",
+    "wait": "#terminal"
+  },
+  {
+    "hold": 3.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); showActionGroup('recon')",
+    "caption": "A beacon selected — interactive terminal and grouped actions",
+    "wait": "#act-menu",
     "settle": 1.6,
     "name": "04_terminal"
   },
   {
     "hold": 4.0,
-    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); showProcs()",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); actClose(); showProcs()",
     "caption": "Process list from the host, with security tooling flagged",
     "wait": "document.querySelector('.side-panel.open') && !document.querySelector('.side-panel .t-pending')",
     "settle": 1.4,
@@ -109,7 +117,7 @@
   },
   {
     "hold": 3.5,
-    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelectorAll('.nxc-menu').forEach(e => e.remove()); closePanel(); showImpacketMenu(document.querySelector('[onclick*=\"showImpacketMenu\"]'))",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelectorAll('.nxc-menu').forEach(e => e.remove()); closePanel(); showImpacketMenu(actAnchor('lateral'))",
     "caption": "Impacket — secretsdump, psexec, wmiexec and the rest",
     "wait": ".nxc-menu",
     "settle": 1.3,

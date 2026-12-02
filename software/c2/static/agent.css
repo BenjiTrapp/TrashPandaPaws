@@ -8,7 +8,7 @@
 /* Toolbar button. Injected by agent.js; absent if that file is. */
 .toolbar button.ai-btn{
   margin-left:auto;color:var(--ai);border-color:rgba(255,102,0,0.45);
-  background:rgba(255,102,0,0.08);font-weight:600;
+  background:rgba(255,102,0,0.10);font-weight:600;
 }
 .toolbar button.ai-btn:hover{background:rgba(255,102,0,0.2);border-color:var(--ai);color:var(--ai)}
 .toolbar button.ai-btn.live{border-color:var(--ai);box-shadow:0 0 8px rgba(255,102,0,0.35)}
@@ -25,7 +25,8 @@
 /* ① Stream */
 .ai-pane{
   display:flex;flex-direction:column;flex-shrink:0;height:var(--ai-pane-h,190px);min-height:34px;
-  margin-top:6px;background:rgba(0,0,0,0.6);border:1px solid rgba(255,102,0,0.35);
+  margin-top:6px;background:var(--sunken);border:1px solid rgba(255,102,0,0.35);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-radius:8px;overflow:hidden;
 }
 .ai-pane-head{
@@ -76,6 +77,7 @@
 .ai-drawer{
   width:270px;min-width:230px;flex-shrink:0;overflow-y:auto;padding:12px 14px;
   background:var(--surface);border-left:1px solid rgba(255,102,0,0.3);
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   font-size:12px;display:flex;flex-direction:column;gap:12px;
 }
 .ai-drawer::-webkit-scrollbar{width:6px}
@@ -94,7 +96,7 @@
 .ai-rows dd.warn{color:#ff6666}
 .ai-knock button,.ai-lost button,.ai-btn-inline{
   flex:1;padding:5px 8px;border-radius:5px;cursor:pointer;font-size:12px;font-family:var(--sans);
-  background:rgba(255,255,255,0.04);color:var(--text);border:1px solid rgba(255,255,255,0.12);
+  background:var(--surface2);color:var(--text);border:1px solid var(--hair);
 }
 .ai-lost button:hover,.ai-btn-inline:hover{border-color:var(--ai);color:var(--ai)}
 .ai-btn-inline{flex:none!important;margin-left:6px;padding:1px 8px!important}
@@ -109,7 +111,8 @@
 
 /* Anklopfen: pinned, never scrolls away. */
 .ai-knock{
-  border:1px solid var(--ai);background:rgba(255,102,0,0.08);border-radius:6px;padding:9px 10px;
+  border:1px solid var(--ai);background:rgba(255,102,0,0.10);border-radius:7px;padding:9px 10px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 0 10px rgba(255,102,0,0.2);display:flex;flex-direction:column;gap:6px;
 }
 .ai-knock .ai-knock-head{display:flex;justify-content:space-between;color:var(--ai);font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:0.05em}
@@ -129,7 +132,8 @@
 
 /* Poll failure: said once, with a way back. */
 .ai-lost{
-  border:1px solid #cc3333;background:rgba(255,26,26,0.08);border-radius:6px;padding:8px 10px;
+  border:1px solid #cc3333;background:rgba(255,26,26,0.08);border-radius:7px;padding:8px 10px;
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   color:#ff9999;font-size:11px;line-height:1.45;display:flex;flex-direction:column;gap:6px;
 }
 .ai-lost.retrying{border-color:var(--yellow);background:rgba(255,204,0,0.06);color:var(--yellow)}
@@ -147,8 +151,9 @@
    so a colour changed there follows through. */
 
 .ai-form{display:flex;flex-direction:column;gap:14px;font-size:12px}
-.ai-sec{border:1px solid var(--border);border-radius:6px;padding:10px 12px;
-        background:var(--surface2)}
+.ai-sec{border:1px solid var(--border);border-radius:7px;padding:10px 12px;
+        background:var(--surface2);
+        backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass)}
 .ai-sec h4{margin:0 0 6px;font-size:11px;text-transform:uppercase;
            letter-spacing:0.06em;color:var(--orange)}
 .ai-note{margin:4px 0 0;color:var(--text2);font-size:11px;line-height:1.45}
@@ -163,7 +168,7 @@
 
 .ai-tags{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:4px 0}
 .ai-tags-label{color:var(--text2);font-size:11px;min-width:120px}
-.ai-tags input[type="text"]{flex:1;min-width:140px;background:var(--bg);
+.ai-tags input[type="text"]{flex:1;min-width:140px;background:var(--sunken);
   color:var(--text);border:1px solid var(--border);border-radius:4px;
   padding:4px 7px;font-family:var(--mono);font-size:11px}
 .ai-tag{display:inline-flex;align-items:center;gap:5px;padding:2px 7px;
@@ -183,7 +188,7 @@
 .ai-nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .ai-num{display:flex;flex-direction:column;gap:3px}
 .ai-num span{color:var(--text2);font-size:11px}
-.ai-num input{background:var(--bg);color:var(--text);border:1px solid var(--border);
+.ai-num input{background:var(--sunken);color:var(--text);border:1px solid var(--border);
   border-radius:4px;padding:4px 7px;font-family:var(--mono);font-size:11px}
 .ai-num.touched input{border-color:var(--orange)}
 
