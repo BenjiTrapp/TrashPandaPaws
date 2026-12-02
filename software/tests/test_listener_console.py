@@ -456,5 +456,1060 @@ class TestComingBackAfterARestart(unittest.TestCase):
         self.assertIn("boot-logged", said)
 
 
+class _ConsoleEnv:
+    """A team server on two sockets, a data directory you can read, and
+    optionally a supervisor that is already holding something."""
+
+    def __init__(self, data_dir, *, yaml_entries=(), supervisor=None):
+        self.data_dir = data_dir
+        self.yaml_entries = list(yaml_entries)
+        self.supervisor = supervisor
+        self.env = None
+
+    def start(self):
+        import logging
+
+        from software.tests.test_listeners import _TaskingServer, _key_pair
+
+        self._quiet = logging.getLogger("werkzeug")
+        self._previous = self._quiet.level
+        self._quiet.setLevel(logging.ERROR)
+        raw, _b64 = _key_pair()
+        self.env = _TaskingServer(raw, "listener-token-for-tests",
+                                  supervisor=self.supervisor,
+                                  data_dir=self.data_dir)
+        self.env.start()
+        return self
+
+    def stop(self):
+        if self.env is not None:
+            self.env.stop()
+        self._quiet.setLevel(self._previous)
+
+    # ── talking to it ──
+
+    def call(self, path, *, method="GET", body=None, port=None,
+             token="operator-token-for-tests"):
+        import urllib.error
+        import urllib.request
+
+        url = "http://127.0.0.1:%d%s" % (port or self.env.operator_port, path)
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(url, data=data, method=method)
+        if token is not None:
+            request.add_header("Authorization", "Bearer %s" % token)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            try:
+                return exc.code, json.loads(raw or b"{}")
+            except ValueError:
+                return exc.code, {"raw": raw.decode("utf-8", "replace")}
+
+    def rows(self):
+        status, body = self.call("/api/server/listeners")
+        assert status == 200, (status, body)
+        return {row["name"]: row for row in body["listeners"]}
+
+
+class TestCreatingAListenerFromTheConsole(unittest.TestCase):
+    """`POST /api/server/listeners`, and the refusals that matter.
+
+    The promise this route makes is that what it accepts, the next start
+    accepts -- so every refusal here is the registry's own sentence,
+    unchanged, rather than a second opinion written in the route.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        server_mod.listener_boot_failures.clear()
+        from software.c2.listeners.supervisor import Supervisor
+        spec = ListenerSpec(name="from-yaml", transport="quic", enabled=False,
+                            bind_host="127.0.0.1", bind_port=_free_port(),
+                            relay_url="http://127.0.0.1:1/api/v1/beacon")
+        self.yaml_entry = {
+            "name": spec.name, "transport": spec.transport, "enabled": False,
+            "bind_host": spec.bind_host, "bind_port": spec.bind_port,
+            "relay_url": spec.relay_url,
+        }
+        self.supervisor = Supervisor([spec],
+                                     listener_token="listener-token-for-tests",
+                                     server_header=server_mod.server_banner())
+        self.addCleanup(self.supervisor.stop_all)
+        server_mod.specs_from(_yaml_config(self.yaml_entry), [])
+        self.c2 = _ConsoleEnv(self.dir, supervisor=self.supervisor).start()
+        self.addCleanup(self.c2.stop)
+
+    def _create(self, **overrides):
+        body = {"name": "made-https", "transport": "https",
+                "bind_host": "127.0.0.1", "bind_port": _free_port()}
+        body.update(overrides)
+        return self.c2.call("/api/server/listeners", method="POST", body=body)
+
+    def test_a_created_listener_appears_and_is_stored(self):
+        status, body = self._create()
+
+        self.assertEqual(status, 201, body)
+        self.assertEqual(body["listener"]["name"], "made-https")
+        self.assertEqual(body["listener"]["origin"], "console")
+        self.assertIn("made-https", self.c2.rows())
+        stored = server_mod.load_stored_listeners(self.dir)
+        self.assertEqual([entry["name"] for entry in stored], ["made-https"])
+
+    def test_the_relay_url_is_computed_when_it_is_not_given(self):
+        _status, body = self._create()
+
+        relay = body["listener"]["relay_url"]
+        self.assertIn("/api/v1/beacon", relay)
+        self.assertIn(str(self.c2.env.agent_port), relay)
+
+    def test_a_dns_listener_gets_the_socket_root_not_the_beacon_path(self):
+        # The asymmetry docs/LISTENERS.md records: the DNS listener reads
+        # tasking from a route it appends itself.
+        _status, body = self._create(name="made-dns", transport="dns",
+                                     settings={"zone": "c2.test"})
+
+        self.assertNotIn("/api/v1/beacon", body["listener"]["relay_url"])
+
+    def test_create_and_start_starts_it(self):
+        status, body = self._create(start=True)
+
+        self.assertEqual(status, 201, body)
+        self.assertEqual(body["listener"]["state"], "running")
+        self.assertTrue(server_mod.load_stored_listeners(self.dir)[0]["enabled"],
+                        "a listener that was started is not recorded as one "
+                        "that should come back")
+
+    def test_the_validators_sentence_comes_back_unchanged(self):
+        status, body = self._create(name="from-yaml")
+
+        self.assertEqual(status, 400, body)
+        self.assertIn("from-yaml", body["error"])
+        self.assertIn("called", body["error"],
+                      "the message is not the registry's own")
+        self.assertEqual(server_mod.load_stored_listeners(self.dir), [],
+                         "a refused listener was stored anyway")
+
+    def test_a_wildcard_colliding_with_a_specific_bind_is_refused(self):
+        taken = self.yaml_entry["bind_port"]
+        status, body = self._create(bind_host="0.0.0.0", bind_port=taken)
+
+        self.assertEqual(status, 400, body)
+        self.assertIn(str(taken), body["error"])
+
+    def test_create_and_start_on_a_taken_port_keeps_the_entry(self):
+        held = socket.socket()
+        self.addCleanup(held.close)
+        held.bind(("127.0.0.1", 0))
+        held.listen(1)
+
+        status, body = self._create(bind_port=held.getsockname()[1],
+                                    start=True)
+
+        # Created, not started, and both facts are in the answer: a
+        # listener on a privileged port may need its socket unit first,
+        # and failing to start is not failing to create.
+        self.assertEqual(status, 201, body)
+        self.assertIn("made-https", self.c2.rows())
+        self.assertNotEqual(body["listener"]["state"], "running")
+        self.assertTrue(body.get("start_refused"),
+                        "nothing in the answer says the start failed")
+        self.assertIn("made-https", body["start_refused"])
+
+    def test_a_dns_listener_is_refused_without_the_token(self):
+        # The server under test has a listener token, so this asks the
+        # shared refusal directly for the tokenless case; the route's own
+        # path is the same sentence.
+        from software.c2.listeners.registry import ListenerSpec as Spec
+
+        specs = [Spec(name="x", transport="dns", enabled=True,
+                      bind_host="127.0.0.1", bind_port=1,
+                      relay_url="http://127.0.0.1:8443",
+                      settings={"zone": "c2.test"})]
+        self.assertIn("RACCOON_LISTENER_TOKEN",
+                      server_mod.refuse_dns_without_token(specs, None))
+
+    def test_the_reserved_name_is_refused(self):
+        status, body = self._create(name=server_mod.BEACON_SOCKET_ROW)
+
+        self.assertEqual(status, 400, body)
+        self.assertIn(server_mod.BEACON_SOCKET_ROW, body["error"])
+
+    def test_a_body_that_is_not_an_object_is_a_400(self):
+        status, body = self.c2.call("/api/server/listeners", method="POST",
+                                    body=["not", "an", "object"])
+
+        self.assertEqual(status, 400, body)
+        self.assertIn("error", body)
+
+    def test_a_missing_field_is_a_400_naming_it(self):
+        status, body = self.c2.call("/api/server/listeners", method="POST",
+                                    body={"transport": "https"})
+
+        self.assertEqual(status, 400, body)
+        self.assertIn("name", body["error"])
+
+
+class TestRemovingAListener(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        from software.c2.listeners.supervisor import Supervisor
+        self.yaml_entry = _entry("kept-by-yaml", transport="quic")
+        specs = server_mod.specs_from(_yaml_config(self.yaml_entry), [])
+        self.supervisor = Supervisor(specs,
+                                     listener_token="listener-token-for-tests")
+        self.addCleanup(self.supervisor.stop_all)
+        self.c2 = _ConsoleEnv(self.dir, supervisor=self.supervisor).start()
+        self.addCleanup(self.c2.stop)
+
+    def _make(self, **overrides):
+        body = {"name": "removable", "transport": "https",
+                "bind_host": "127.0.0.1", "bind_port": _free_port()}
+        body.update(overrides)
+        status, answer = self.c2.call("/api/server/listeners", method="POST",
+                                      body=body)
+        assert status == 201, (status, answer)
+        return answer["listener"]
+
+    def test_delete_takes_it_from_the_table_and_the_file(self):
+        self._make()
+
+        status, body = self.c2.call("/api/server/listeners/removable",
+                                    method="DELETE")
+
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("removable", self.c2.rows())
+        self.assertEqual(server_mod.load_stored_listeners(self.dir), [])
+
+    def test_delete_while_running_is_refused(self):
+        self._make(start=True)
+
+        status, body = self.c2.call("/api/server/listeners/removable",
+                                    method="DELETE")
+
+        self.assertEqual(status, 409, body)
+        self.assertIn("stop", body["error"])
+        self.assertIn("removable", self.c2.rows())
+
+    def test_a_yaml_listener_cannot_be_removed_from_the_console(self):
+        # It would come straight back on the next start, and the console
+        # would have lied about what it did.
+        status, body = self.c2.call("/api/server/listeners/kept-by-yaml",
+                                    method="DELETE")
+
+        self.assertEqual(status, 409, body)
+        self.assertIn("raccoon.yaml", body["error"])
+        self.assertIn("kept-by-yaml", self.c2.rows())
+
+    def test_delete_of_an_unknown_name_is_404(self):
+        status, body = self.c2.call("/api/server/listeners/never-made",
+                                    method="DELETE")
+
+        self.assertEqual(status, 404, body)
+        self.assertIn("never-made", body["error"])
+
+
+class TestWhatTheRowsSay(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        from software.c2.listeners.supervisor import Supervisor
+        self.yaml_entry = _entry("rows-dns", transport="dns",
+                                 zone="c2.example.com")
+        specs = server_mod.specs_from(_yaml_config(self.yaml_entry), [])
+        self.supervisor = Supervisor(specs,
+                                     listener_token="listener-token-for-tests")
+        self.addCleanup(self.supervisor.stop_all)
+        self.c2 = _ConsoleEnv(self.dir, supervisor=self.supervisor).start()
+        self.addCleanup(self.c2.stop)
+
+    def test_a_row_carries_the_settings_the_payload_form_needs(self):
+        # The gap this whole round started from: the DNS zone and the SMB
+        # pipe name are what the Beacon Generator asks an operator to
+        # type, and they were in no answer this server gave.
+        row = self.c2.rows()["rows-dns"]
+
+        self.assertEqual(row["settings"]["zone"], "c2.example.com")
+        self.assertIn("/api/v1/dns", row["relay_url"] + "/api/v1/dns")
+        self.assertEqual(row["origin"], "yaml")
+
+    def test_row_zero_is_the_servers_own_socket(self):
+        rows = self.c2.rows()
+
+        self.assertIn(server_mod.BEACON_SOCKET_ROW, rows)
+        row = rows[server_mod.BEACON_SOCKET_ROW]
+        self.assertEqual(row["transport"], "https")
+        self.assertEqual(row["state"], "running")
+        self.assertEqual(row["bind_port"], self.c2.env.agent_port)
+        self.assertTrue(row["builtin"])
+        self.assertFalse(row["can_control"],
+                         "a row that cannot be started or stopped must not "
+                         "look like one that can")
+        self.assertEqual(row["origin"], "launch flag")
+
+    def test_row_zero_is_first(self):
+        _status, body = self.c2.call("/api/server/listeners")
+
+        self.assertEqual(body["listeners"][0]["name"],
+                         server_mod.BEACON_SOCKET_ROW)
+
+    def test_a_boot_failure_is_in_the_row(self):
+        server_mod.listener_boot_failures["rows-dns"] = "a port was taken"
+        self.addCleanup(server_mod.listener_boot_failures.clear)
+
+        row = self.c2.rows()["rows-dns"]
+
+        self.assertIn("a port was taken", row["detail"])
+
+
+class TestACreateOnAServerWithoutAConfig(unittest.TestCase):
+    """The commonest deployment: no `--config`, so no supervisor at all.
+
+    `_build_supervisor` answered `None` there, and `create_app` was handed
+    that, so the console's New would have had nothing to act on. The route
+    builds one on demand -- which keeps the lazy-import promise literally
+    true, because an operator pressing New is a deployment asking to
+    manage listeners.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        self.c2 = _ConsoleEnv(self.dir, supervisor=None).start()
+        self.addCleanup(self.c2.stop)
+
+    def test_the_panel_starts_out_saying_nothing_is_configured(self):
+        _status, body = self.c2.call("/api/server/listeners")
+
+        names = [row["name"] for row in body["listeners"]]
+        self.assertEqual(names, [server_mod.BEACON_SOCKET_ROW],
+                         "a server with no listeners should show only its "
+                         "own socket")
+        self.assertIn("raccoon.yaml", body["detail"])
+
+    def test_a_create_builds_the_supervisor_and_works(self):
+        status, body = self.c2.call(
+            "/api/server/listeners", method="POST",
+            body={"name": "first-ever", "transport": "https",
+                  "bind_host": "127.0.0.1", "bind_port": _free_port()})
+
+        self.assertEqual(status, 201, body)
+        self.assertIn("first-ever", self.c2.rows())
+        self.assertEqual(server_mod.load_stored_listeners(self.dir)[0]["name"],
+                         "first-ever")
+
+    def test_starting_it_afterwards_works_too(self):
+        self.c2.call("/api/server/listeners", method="POST",
+                     body={"name": "second-ever", "transport": "https",
+                           "bind_host": "127.0.0.1",
+                           "bind_port": _free_port()})
+
+        status, body = self.c2.call(
+            "/api/server/listeners/second-ever/start", method="POST")
+
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.c2.rows()["second-ever"]["state"], "running")
+        self.addCleanup(lambda: self.c2.call(
+            "/api/server/listeners/second-ever/stop", method="POST"))
+
+
+class TestTheCertificateRoute(unittest.TestCase):
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        self.c2 = _ConsoleEnv(self.dir, supervisor=None).start()
+        self.addCleanup(self.c2.stop)
+
+    def test_it_answers_two_paths_and_no_key_material(self):
+        status, body = self.c2.call("/api/server/listeners/certificate",
+                                    method="POST")
+
+        self.assertEqual(status, 200, body)
+        cert, key = Path(body["cert_file"]), Path(body["key_file"])
+        self.assertTrue(cert.is_file() and key.is_file())
+        said = json.dumps(body)
+        self.assertNotIn("BEGIN", said,
+                         "key material came back in the answer")
+        self.assertNotIn("PRIVATE", said)
+
+    def test_both_files_are_owner_only(self):
+        _status, body = self.c2.call("/api/server/listeners/certificate",
+                                     method="POST")
+
+        for which in ("cert_file", "key_file"):
+            with self.subTest(file=which):
+                mode = os.stat(body[which]).st_mode & 0o777
+                self.assertEqual(mode, 0o600)
+
+    def test_the_pair_serves_tls(self):
+        from software.c2.listeners.https import HttpsListener
+
+        _status, body = self.c2.call("/api/server/listeners/certificate",
+                                     method="POST")
+        listener = HttpsListener("127.0.0.1", 0,
+                                 relay_url="http://127.0.0.1:1/api/v1/beacon",
+                                 cert_file=body["cert_file"],
+                                 key_file=body["key_file"])
+        self.addCleanup(listener.shutdown)
+        listener.start()
+        self.assertTrue(listener.address[1])
+
+
+class TestTheNewRoutesAreOperatorSocketOnly(unittest.TestCase):
+    """The property a new route erodes first.
+
+    The agent socket serves the beacon endpoint and the DNS tasking route
+    and nothing else; everything else there gets the cover answer. That
+    matters more for these three than for most, because they start
+    processes and write files.
+    """
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+        self.c2 = _ConsoleEnv(self.dir, supervisor=None).start()
+        self.addCleanup(self.c2.stop)
+
+    def test_the_agent_socket_answers_cover_to_all_of_them(self):
+        cases = [("/api/server/listeners", "GET"),
+                 ("/api/server/listeners", "POST"),
+                 ("/api/server/listeners/x", "DELETE"),
+                 ("/api/server/listeners/certificate", "POST")]
+        for path, method in cases:
+            with self.subTest(path=path, method=method):
+                status, body = self.c2.call(path, method=method,
+                                            port=self.c2.env.agent_port,
+                                            body={} if method == "POST"
+                                            else None)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, {"status": "ok", "version": "2.1.0"},
+                                 "the agent socket answered something other "
+                                 "than the cover answer")
+
+    def test_without_a_token_they_refuse(self):
+        for path, method in [("/api/server/listeners", "POST"),
+                             ("/api/server/listeners/x", "DELETE"),
+                             ("/api/server/listeners/certificate", "POST")]:
+            with self.subTest(path=path, method=method):
+                status, _body = self.c2.call(path, method=method, token=None,
+                                             body={} if method == "POST"
+                                             else None)
+                self.assertIn(status, (401, 403, 429))
+
+
+# ── The view ──
+#
+# The page is read as the server serves it, and its pure functions are run
+# in node where one is available: a claim about what a row draws is worth
+# more when the row is drawn.
+
+_PAGE = None
+
+
+def _page():
+    global _PAGE
+    if _PAGE is None:
+        from software.tests.test_listeners import _served_page
+        _PAGE = _served_page()
+    return _PAGE
+
+
+def _script():
+    page = _page()
+    at = page.index("\n<script>\n") + len("\n<script>\n")
+    return page[at:page.index("</script>", at)]
+
+
+def _function(name, source=None):
+    """One function out of the page, by name, with its body."""
+    import re
+
+    text = source if source is not None else _script()
+    found = re.search(r"\n(?:async )?function %s\(.*?\n\}\n" % name,
+                      text, re.S)
+    if found is None:
+        raise AssertionError("the page has no function %s" % name)
+    return found.group(0)
+
+
+def _parent_stack_of(page, element_id):
+    """The open-tag stack above the element with that id, outermost first.
+
+    A real parse and not a regex: "is this element inside that one" is a
+    question about structure, and the structure is the whole claim here.
+    """
+    from html.parser import HTMLParser
+
+    class _Finder(HTMLParser):
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.stack = []
+            self.found = None
+
+        def handle_starttag(self, tag, attrs):
+            attributes = dict(attrs)
+            if attributes.get("id") == element_id and self.found is None:
+                self.found = list(self.stack)
+            if tag not in ("br", "img", "input", "meta", "link", "hr",
+                           "use", "path", "circle", "rect", "line",
+                           "polyline", "polygon", "ellipse", "stop"):
+                self.stack.append((tag, attributes.get("id"),
+                                   attributes.get("class")))
+
+        def handle_endtag(self, tag):
+            for index in range(len(self.stack) - 1, -1, -1):
+                if self.stack[index][0] == tag:
+                    del self.stack[index:]
+                    break
+
+    finder = _Finder()
+    finder.feed(page)
+    return finder.found
+
+
+class TestWhereTheConsoleLives(unittest.TestCase):
+    """A sibling of `#content`, not a child of it.
+
+    `renderAgentView` assigns `#content.innerHTML` wholesale on every
+    agent click -- that assignment is where the agent header, the action
+    toolbar, the terminal and the input bar come from -- and `#content` is
+    an empty div until an agent is selected. So a console drawn inside it
+    would be wiped by selecting an agent and would not exist at all before
+    the first one is selected, which is exactly when an operator needs to
+    create a listener.
+
+    The operator shell met this first and solved it the same way: its own
+    element under `.main`, shown by hiding `#content`.
+    """
+
+    def test_the_console_is_under_main_and_outside_content(self):
+        stack = _parent_stack_of(_page(), "listener-view")
+
+        self.assertIsNotNone(stack, "the page has no #listener-view")
+        classes = [item[2] or "" for item in stack]
+        ids = [item[1] for item in stack]
+        self.assertTrue(any("main" in name.split() for name in classes),
+                        "#listener-view is not inside .main: %s" % classes)
+        self.assertNotIn("content", ids,
+                         "#listener-view is inside #content, which "
+                         "renderAgentView rewrites on every agent click")
+
+    def test_content_is_hidden_rather_than_emptied(self):
+        body = _function("showListenerConsole")
+
+        self.assertIn("style.display", body)
+        self.assertNotIn("innerHTML = \"\"", body)
+        self.assertNotIn("remove()", body,
+                         "the agent view is taken apart rather than hidden, "
+                         "so it cannot come back as renderAgentView left it")
+
+    def test_the_console_needs_no_selected_agent(self):
+        body = _function("showListenerConsole") + _function("drawListenerRows")
+
+        self.assertNotIn("selectedAgent", body,
+                         "the console reads the selected agent, so it would "
+                         "be unusable on the server where an operator most "
+                         "needs it: one with nothing checked in yet")
+
+    def test_the_header_button_opens_the_console(self):
+        page = _page()
+
+        self.assertIn("showListenerConsole()", page)
+        self.assertNotIn("showListeners()", page,
+                         "the header still opens the old overlay")
+
+    def test_the_old_overlay_is_gone(self):
+        script = _script()
+
+        for name in ("function showListeners(", "function drawListeners("):
+            with self.subTest(name=name):
+                self.assertNotIn(name, script)
+
+
+# Everything `listenerRowHtml` calls, so a row can be drawn in node.
+_ROW_FUNCTIONS = ["listenerHealth", "listenerWhere", "listenerDetailOf",
+                  "listenerUptime", "listenerRowHtml"]
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestWhatARowDraws(unittest.TestCase):
+    """The row builders, run.
+
+    These are the functions an operator reads the table through, so the
+    claims about them are made by running them rather than by reading
+    them.
+    """
+
+    def _run(self, names, call):
+        import subprocess
+
+        pieces = "".join(_function(name) for name in names)
+        script = (
+            "const esc = s => String(s === undefined || s === null ? '' : s)"
+            ".replace(/&/g,'&amp;').replace(/</g,'&lt;')"
+            ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;')"
+            ".replace(/'/g,'&#39;');\n"
+            "const ico = (n, c) => '<svg class=\"ico' + (c ? ' '+c : '')"
+            " + '\" aria-hidden=\"true\"><use href=\"#i-' + n"
+            " + '\"></use></svg>';\n"
+            "const timeSince = () => 'just now';\n"
+            + pieces
+            + "process.stdout.write(JSON.stringify(%s));\n" % call)
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        if done.returncode != 0:
+            raise AssertionError(done.stderr)
+        return json.loads(done.stdout)
+
+    def _row(self, **overrides):
+        row = {"name": "https-443", "transport": "https",
+               "bind_host": "0.0.0.0", "bind_port": 443, "state": "running",
+               "pid": 4242, "detail": "up for 12s",
+               "counters": {"requests_seen": 7, "exchanges_completed": 3},
+               "can_control": True, "builtin": False, "origin": "console",
+               "relay_url": "http://127.0.0.1:8443/api/v1/beacon",
+               "settings": {}}
+        row.update(overrides)
+        return row
+
+    def test_a_controllable_row_draws_its_controls(self):
+        html = self._run(_ROW_FUNCTIONS,
+                         "listenerRowHtml(%s, null)" % json.dumps(self._row()))
+
+        self.assertIn("https-443", html)
+        self.assertIn("data-listener-row", html)
+
+    def test_row_zero_draws_no_control(self):
+        builtin = self._row(name="this-server", builtin=True,
+                            can_control=False, origin="launch flag")
+        html = self._run(_ROW_FUNCTIONS,
+                         "listenerRowHtml(%s, null)" % json.dumps(builtin))
+
+        self.assertNotIn("<button", html,
+                         "the built-in row offers a control that cannot "
+                         "work, which is worse than offering none")
+        self.assertIn("built in", html.lower())
+
+    def test_the_transport_cell_carries_the_value_a_payload_needs(self):
+        dns = self._row(name="dns-53", transport="dns",
+                        settings={"zone": "c2.example.com"})
+        html = self._run(_ROW_FUNCTIONS,
+                         "listenerRowHtml(%s, null)" % json.dumps(dns))
+
+        self.assertIn("c2.example.com", html,
+                      "the zone is what the Beacon Generator asks for and "
+                      "the reason this round started")
+
+    def test_the_four_health_states(self):
+        cases = {
+            "running-answering": self._row(state="running",
+                                           detail="up for 9s"),
+            "running-silent": self._row(
+                state="running",
+                detail="running, but its control socket did not answer"),
+            "died": self._row(state="died", detail="exit code 1"),
+            "stopped": self._row(state="stopped",
+                                 detail="configured, not started"),
+            "unmanaged": self._row(state="unmanaged", can_control=False),
+        }
+        got = self._run(_ROW_FUNCTIONS, "[%s]" % ", ".join(
+            "listenerHealth(%s)" % json.dumps(row)
+            for row in cases.values()))
+
+        tones = [item["tone"] for item in got]
+        self.assertEqual(tones, ["up", "quiet", "down", "idle", "idle"],
+                         dict(zip(cases, tones)))
+        for item in got:
+            with self.subTest(tone=item["tone"]):
+                self.assertTrue(item["label"],
+                                "a colour with no word beside it is a "
+                                "colour an operator has to learn")
+
+    def test_a_hostile_name_stays_text(self):
+        # A listener's name comes from a configuration file and its detail
+        # from a child process. Same rule as the file browser: there is no
+        # context in which either is markup.
+        row = self._row(name="<img src=x onerror=alert(1)>",
+                        detail="</td><script>alert(2)</script>")
+        html = self._run(_ROW_FUNCTIONS,
+                         "listenerRowHtml(%s, null)" % json.dumps(row))
+
+        self.assertNotIn("<img", html)
+        self.assertNotIn("<script", html)
+        self.assertIn("&lt;img", html)
+
+
+class TestTheTableReadsWhatTheApiAnswers(unittest.TestCase):
+    """No column backed by a field that is not in the answer.
+
+    The first draft of this console had two: `BEACONS` and `NEXT`, for
+    which the server records nothing. A column with no data behind it is
+    worse than a missing one, so this reads the fields the page asks for
+    and the fields a live answer carries, and compares them.
+    """
+
+    def test_every_field_the_row_builder_reads_is_in_the_answer(self):
+        import re
+
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(directory), True)
+        from software.c2.listeners.supervisor import Supervisor
+        entry = _entry("reads-dns", transport="dns", zone="c2.test")
+        specs = server_mod.specs_from(_yaml_config(entry), [])
+        supervisor = Supervisor(specs, listener_token="t")
+        self.addCleanup(supervisor.stop_all)
+        c2 = _ConsoleEnv(directory, supervisor=supervisor).start()
+        self.addCleanup(c2.stop)
+        answered = set()
+        for row in c2.call("/api/server/listeners")[1]["listeners"]:
+            answered |= set(row)
+
+        body = "".join(_function(name) for name in _ROW_FUNCTIONS)
+        read = set(re.findall(r"\brow\.([a-zA-Z_]+)", body))
+
+        self.assertTrue(read, "the row builder reads no field at all")
+        self.assertEqual(read - answered, set(),
+                         "the table draws %s, which no answer carries"
+                         % sorted(read - answered))
+
+
+class TestTheConsolesControls(unittest.TestCase):
+
+    def test_restart_is_a_stop_then_a_start(self):
+        body = _function("listenerRestart")
+
+        # By the calls and not by the words: `listenerRestart` has
+        # "start" inside its own name, which is how the first version of
+        # this test passed on the wrong thing.
+        stop_at = body.index('listenerAction("stop")')
+        start_at = body.index('listenerAction("start")')
+        self.assertLess(stop_at, start_at,
+                        "restart starts before it stops")
+        self.assertNotIn("restart\"", body,
+                         "the page asks the route for a verb it does not "
+                         "have: the route takes start and stop, and the "
+                         "comment there says why a third would cost more "
+                         "than it is worth")
+
+    def test_the_new_form_asks_for_two_things_outside_the_fold(self):
+        body = _function("showListenerNew")
+
+        fold = body.index("<details")
+        self.assertIn("lc-new-port", body[:fold],
+                      "the port is behind the fold, so quick setup is not "
+                      "quick")
+        self.assertIn("lc-new-transport", body[:fold])
+        for folded in ("lc-new-host", "lc-new-relay", "lc-new-cap"):
+            with self.subTest(field=folded):
+                self.assertGreater(body.index(folded), fold,
+                                   "%s is outside the fold" % folded)
+
+    def test_the_form_proposes_a_name(self):
+        body = _function("listenerProposedName")
+
+        self.assertIn("transport", body)
+        self.assertIn("port", body)
+
+    def test_the_form_says_what_it_cannot_fix_on_an_ssl_server(self):
+        # The form is the two functions together: one draws it, the other
+        # fills it in whenever a field changes.
+        body = (_function("showListenerNew")
+                + _function("listenerNewChanged"))
+
+        self.assertIn("cfg.ssl", body)
+        self.assertIn("verif", body.lower(),
+                      "the form does not mention that the relay verifies "
+                      "the chain, so an --ssl deployment gets a listener "
+                      "whose every relay fails")
+
+    def test_create_and_create_and_start_are_two_buttons(self):
+        body = _function("showListenerNew")
+
+        self.assertIn("listenerCreate(false)", body)
+        self.assertIn("listenerCreate(true)", body)
+
+
+class TestTheHeaderSaysWhatIsUp(unittest.TestCase):
+    """One pill per listener, and the next check-in.
+
+    The pills are the only part of this console an operator sees without
+    opening it, so they carry the health dot and the detail behind a
+    hover. The countdown is not a listener's: check-ins belong to agents,
+    and the server records no transport on an agent -- so it goes where
+    its data is, which is the fleet.
+    """
+
+    def test_one_pill_per_listener_with_a_health_dot(self):
+        body = _function("listenerDrawPills")
+
+        self.assertIn("lc-pill", body)
+        self.assertIn("lc-dot", body)
+        self.assertIn("listenerHealth", body,
+                      "the pill invents its own colours instead of using "
+                      "the four the table uses")
+
+    def test_a_pill_carries_its_counters_and_reason(self):
+        body = _function("listenerPillTitle")
+
+        for field in ("counters", "detail"):
+            with self.subTest(field=field):
+                self.assertIn(field, body)
+
+    def test_clicking_a_pill_opens_the_console_at_that_row(self):
+        body = _function("listenerDrawPills")
+
+        self.assertIn("showListenerConsole(", body)
+
+    def test_the_builtin_row_gets_no_pill(self):
+        # It is always up as long as the page is loaded at all, so a pill
+        # for it would be a light that can never go out.
+        body = _function("listenerDrawPills")
+
+        self.assertIn("builtin", body)
+
+    def test_the_pills_collapse_past_a_few(self):
+        body = _function("listenerDrawPills")
+
+        self.assertIn("PILL_LIMIT", body)
+        self.assertIn("PILL_LIMIT", _script().split("function listenerDrawPills")[0],
+                      "the limit is not declared where it can be read")
+
+    def test_the_countdown_is_the_next_due_check_in(self):
+        body = _function("nextCheckIn")
+
+        self.assertIn("last_seen", body)
+        self.assertIn("interval", body)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_countdown_runs(self):
+        import subprocess
+
+        script = (_function("nextCheckIn")
+                  + "const now = Date.parse('2026-12-02T12:00:00Z');\n"
+                    "const out = nextCheckIn([\n"
+                    "  {last_seen: '2026-12-02T11:59:30Z', interval: 60},\n"
+                    "  {last_seen: '2026-12-02T11:58:00Z', interval: 300}\n"
+                    "], now);\n"
+                    "const none = nextCheckIn([], now);\n"
+                    "const late = nextCheckIn("
+                    "[{last_seen: '2026-12-02T11:00:00Z', interval: 60}], now);\n"
+                    "process.stdout.write(JSON.stringify("
+                    "{out: out, none: none, late: late}));\n")
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+
+        # The soonest of the two: one is due in 30 s, the other in 300.
+        self.assertEqual(got["out"]["seconds"], 30)
+        self.assertFalse(got["out"]["overdue"])
+        self.assertIsNone(got["none"])
+        # Overdue is said, not shown as a negative number.
+        self.assertTrue(got["late"]["overdue"])
+        self.assertEqual(got["late"]["seconds"], 0)
+
+    def test_an_agent_card_carries_its_own_countdown(self):
+        card = _function("refreshAgents")
+        label = _function("agentDueLabel")
+
+        self.assertIn("agentDueLabel(", card,
+                      "the fleet list does not say when each agent is due, "
+                      "which is where that number belongs")
+        self.assertIn("nextCheckIn(", label)
+
+
+class TestOnePollServesBoth(unittest.TestCase):
+    """One timer, two readers, and a cache in front of the supervisor.
+
+    `Supervisor.status()` asks each child's control socket with a five
+    second timeout while holding the supervisor's lock, so a console
+    polling every two seconds and a header polling beside it would queue
+    against each other and against Start.
+    """
+
+    def test_there_is_one_timer_and_it_knows_both_rates(self):
+        body = _function("startListenerPoll")
+
+        self.assertIn("clearInterval", body,
+                      "a second open would leave a timer behind")
+        self.assertIn("2000", body)
+        self.assertIn("5000", body)
+
+    def test_the_poll_stops_while_the_tab_is_hidden(self):
+        script = _script()
+
+        self.assertIn("visibilitychange", script)
+        self.assertIn("document.hidden", script)
+
+    def test_the_route_caches_status_for_a_second(self):
+        source = (Path(__file__).resolve().parents[1]
+                  / "c2" / "server.py").read_text()
+        found = source.index("def api_listeners(")
+        route = source[found:source.index("def api_listener", found + 20)]
+        helper = source[source.index("def _listener_rows("):]
+
+        self.assertIn("_listener_rows()", route,
+                      "the route asks every supervisor directly, so two "
+                      "readers a moment apart ask every child twice")
+        self.assertIn("_LISTENER_CACHE_SECONDS", helper[:1200])
+
+    def test_two_requests_in_a_second_ask_the_supervisor_once(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(directory), True)
+
+        class _Counting:
+            managed = True
+
+            def __init__(self):
+                self.asked = 0
+
+            def status(self):
+                self.asked += 1
+                return [{"name": "counted", "transport": "quic",
+                         "state": "stopped", "pid": None,
+                         "bind_host": "127.0.0.1", "bind_port": 9999,
+                         "detail": "", "counters": {}, "can_control": True}]
+
+            def start(self, name):
+                return {}
+
+            def stop(self, name):
+                return {}
+
+            def stop_all(self):
+                pass
+
+            def add(self, spec):
+                return {}
+
+            def remove(self, name):
+                pass
+
+        counting = _Counting()
+        c2 = _ConsoleEnv(directory, supervisor=counting).start()
+        self.addCleanup(c2.stop)
+
+        c2.call("/api/server/listeners")
+        c2.call("/api/server/listeners")
+
+        self.assertEqual(counting.asked, 1,
+                         "two reads a moment apart asked every child twice")
+
+
+class TestAPayloadThatMatchesTheListener(unittest.TestCase):
+    """The gap this whole round started from.
+
+    The Beacon Generator asks an operator to type a DNS domain, an SMB
+    pipe name, a QUIC socket, an HTTPS callback URL. The matching values
+    live in `configs/raccoon.yaml` as `settings.zone`, `settings.pipe_name`
+    and `bind_host`/`bind_port`. Nothing checked that the two agreed, and
+    two of the four were on no screen at all -- so a mismatch showed up as
+    a beacon that never checked in.
+    """
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def _prefill(self, row):
+        import subprocess
+
+        # The page's own `location`, because a wildcard bind falls back to
+        # the host the operator is already talking to.
+        script = ("const location = {hostname: 'c2.example.com', "
+                  "protocol: 'http:'};\n"
+                  + _function("beaconGenPrefillFrom")
+                  + "process.stdout.write(JSON.stringify("
+                    "beaconGenPrefillFrom(%s)));\n" % json.dumps(row))
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def _row(self, **overrides):
+        row = {"name": "x", "transport": "https", "bind_host": "0.0.0.0",
+               "bind_port": 8444, "settings": {}, "state": "running",
+               "detail": "", "counters": {}, "can_control": True,
+               "builtin": False, "origin": "console", "relay_url": "",
+               "identity": "", "uptime": 1}
+        row.update(overrides)
+        return row
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_an_https_row_fills_the_callback_url(self):
+        got = self._prefill(self._row(bind_port=443))
+
+        self.assertEqual(got["transport"], "https")
+        self.assertIn("/api/v1/beacon", got["callback_url"])
+        self.assertIn("443", got["callback_url"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_wildcard_bind_does_not_become_a_callback_host(self):
+        # `0.0.0.0` is where the listener binds, never an address a target
+        # can reach. A payload built with it never registers and nothing
+        # says why -- the same reasoning `bgDefaultCallbackUrl` already
+        # carries for the server's own socket.
+        got = self._prefill(self._row(bind_host="0.0.0.0"))
+
+        self.assertNotIn("0.0.0.0", got["callback_url"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_dns_row_fills_the_domain_and_the_resolver(self):
+        got = self._prefill(self._row(transport="dns", bind_host="10.0.0.9",
+                                      bind_port=53,
+                                      settings={"zone": "c2.example.com"}))
+
+        self.assertEqual(got["dns_domain"], "c2.example.com")
+        self.assertEqual(got["dns_resolver"], "10.0.0.9")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_an_smb_row_fills_the_pipe_and_the_server(self):
+        got = self._prefill(self._row(transport="smb", bind_host="10.0.0.9",
+                                      bind_port=445,
+                                      settings={"pipe_name": "msrpc_6e2f"}))
+
+        self.assertEqual(got["smb_pipe"], "msrpc_6e2f")
+        self.assertEqual(got["smb_server"], "10.0.0.9")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_quic_row_fills_host_and_port(self):
+        got = self._prefill(self._row(transport="quic", bind_host="10.0.0.9",
+                                      bind_port=4433))
+
+        self.assertEqual(got["quic_server"], "10.0.0.9:4433")
+
+    def test_the_generator_takes_a_prefill_and_is_otherwise_untouched(self):
+        body = _function("showBeaconGen")
+
+        self.assertRegex(body, r"function showBeaconGen\(prefill",
+                         "the generator takes no prefill")
+        # The markup it builds must not depend on the prefill: a generator
+        # opened from the header has to be exactly the generator it was.
+        # From after the signature -- which names the parameter -- to the
+        # moment the form is on the page.
+        markup_start = body.index("{", body.index("showBeaconGen("))
+        markup_end = body.index("document.body.appendChild(overlay)")
+        # The identifier, not the word: the form already carries a note
+        # saying "Not prefilled", and a substring check read that as a
+        # finding.
+        self.assertNotRegex(body[markup_start:markup_end], r"\bprefill\b",
+                            "the prefill reaches the markup, so the form "
+                            "is no longer the same form when opened from "
+                            "the header")
+        self.assertIn("beaconGenApply(prefill)", body[markup_end:])
+
+    def test_the_console_asks_for_it_from_the_selected_row(self):
+        body = _function("listenerPayload")
+
+        self.assertIn("beaconGenPrefillFrom(row)", body)
+        self.assertIn("showBeaconGen(", body)
+
+
 if __name__ == "__main__":
     unittest.main()

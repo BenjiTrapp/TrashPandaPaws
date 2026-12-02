@@ -650,12 +650,34 @@ class TestTheListenerPanelWithCarriers(CarrierFixture):
     carriers and no listeners at all, and that sentence would hide them.
     """
 
+    @staticmethod
+    def _without_builtin(body):
+        """The rows that are listeners or carriers.
+
+        Since 2026-12-02 this route answers with a first row for the team
+        server's own beacon socket -- not a listener, no process to start
+        or stop, marked `builtin`. These tests are about the two
+        supervisors' rows, so they drop it by what it is rather than by
+        its position.
+        """
+        return [row for row in body["listeners"] if not row.get("builtin")]
+
+    def test_the_servers_own_socket_is_the_first_row(self):
+        # The one thing every answer has, whatever is configured: an
+        # inventory that claims to show every way a beacon can arrive has
+        # to show the way almost every beacon does arrive.
+        panel = self.panel(carrier_supervisor=self.supervisor())
+        _status, body = panel.get("/api/server/listeners")
+
+        self.assertTrue(body["listeners"][0]["builtin"])
+        self.assertFalse(body["listeners"][0]["can_control"])
+
     def test_a_carrier_row_reports_no_socket(self):
         panel = self.panel(supervisor=self.listener_supervisor(),
                            carrier_supervisor=self.supervisor())
         status, body = panel.get("/api/server/listeners")
         self.assertEqual(status, 200)
-        rows = {row["name"]: row for row in body["listeners"]}
+        rows = {row["name"]: row for row in self._without_builtin(body)}
         self.assertEqual(sorted(rows), ["panel-quic", "raccoon-01-carrier"])
 
         # Where a listener reports the socket it binds...
@@ -679,7 +701,7 @@ class TestTheListenerPanelWithCarriers(CarrierFixture):
                            carrier_supervisor=self.supervisor())
         status, body = panel.get("/api/server/listeners")
         self.assertEqual(status, 200)
-        self.assertEqual([row["name"] for row in body["listeners"]],
+        self.assertEqual([row["name"] for row in self._without_builtin(body)],
                          ["raccoon-01-carrier"])
         self.assertTrue(body["managed"])
         self.assertNotIn("no listeners are configured", body.get("detail", ""))
@@ -688,7 +710,7 @@ class TestTheListenerPanelWithCarriers(CarrierFixture):
         panel = self.panel()
         status, body = panel.get("/api/server/listeners")
         self.assertEqual(status, 200)
-        self.assertEqual(body["listeners"], [])
+        self.assertEqual(self._without_builtin(body), [])
         for block in ("c2.listeners", "c2.gsocket_carrier"):
             self.assertIn(block, body["detail"],
                           "the empty panel does not say where to configure "
@@ -701,7 +723,8 @@ class TestTheListenerPanelWithCarriers(CarrierFixture):
         ]))
         _status, body = panel.get("/api/server/listeners")
         self.assertEqual(
-            [(row["name"], row["identity"]) for row in body["listeners"]],
+            [(row["name"], row["identity"])
+             for row in self._without_builtin(body)],
             [("raccoon-01-carrier", "raccoon-01"),
              ("raccoon-02-carrier", "raccoon-02")])
 
@@ -770,7 +793,7 @@ class TestTheListenerPanelWithCarriers(CarrierFixture):
         self.assertEqual(status, 200)
         self.assertFalse(body["managed"])
         self.assertTrue(body["detail"])
-        self.assertEqual(len(body["listeners"]), 1,
+        self.assertEqual(len(self._without_builtin(body)), 1,
                          "an unmanaged deployment hides its carriers")
         status, body = panel.post(
             "/api/server/listeners/raccoon-01-carrier/start")
@@ -830,34 +853,47 @@ class TestTheCarrierPanelRow(CarrierFixture):
 
     def setUp(self):
         super().setUp()
+        # The overlay these three were written against became a console on
+        # 2026-12-02: `showListeners` is gone and the row is built by
+        # `listenerRowHtml` and the helpers it calls. The properties are
+        # the same ones -- a carrier shows an identity where a listener
+        # shows a socket, every value a row influences goes through
+        # `esc`, and no handler is built as a string -- so they moved
+        # rather than being deleted.
         self.page = self.panel().page()
-        start = self.page.index("function showListeners()")
+        start = self.page.index("// \u2500\u2500 The listener console \u2500\u2500")
         self.body = self.page[start:self.page.index("</script>", start)]
 
     def test_the_row_renders_no_socket_and_the_identity_instead(self):
-        self.assertIn("socket === null", self.body,
-                      "the panel does not tell a carrier row from a "
+        self.assertIn("if(row.identity)", self.body,
+                      "the console does not tell a carrier row from a "
                       "listener's")
-        self.assertIn("esc(String(entry.identity))", self.body,
+        self.assertIn("esc(String(row.identity))", self.body,
                       "a carrier's identity reaches the page unescaped, or "
                       "not at all")
         self.assertIn("no socket", self.body,
                       "the row does not say that a carrier binds nothing")
 
-    def test_the_row_says_what_a_carrier_is(self):
-        for phrase in ("relay network", "no encryption key"):
-            self.assertIn(phrase, self.body.lower(),
-                          "the panel does not say %r" % phrase)
-
     def test_the_listener_row_is_left_as_it_was(self):
         # The sibling shape still renders its socket, and every value a
         # row influences still goes through esc().
-        self.assertIn("esc(entry.bind_host)", self.body)
-        for field in ("name", "transport", "state", "detail"):
-            self.assertIn("esc(entry.%s)" % field, self.body,
-                          "entry.%s reaches the page unescaped" % field)
-        self.assertNotIn('onclick="listener', self.body,
+        self.assertIn("esc(String(row.bind_host", self.body)
+        for field in ("name", "transport", "state", "origin"):
+            self.assertIn("esc(String(row.%s" % field, self.body,
+                          "row.%s reaches the page unescaped" % field)
+        self.assertIn("esc(String(row.detail", self.body,
+                      "row.detail reaches the page unescaped")
+        self.assertNotIn('onclick="listenerSelect', self.body,
                          "a handler body is built as a string")
+
+    def test_the_console_still_says_what_a_carrier_is(self):
+        # The prose moved out of the row and into the guide and the
+        # detail line; what the page itself must still say is the limit
+        # that changes what an operator does, which is DNS being
+        # tasking-only. The carrier's nature is one hover away in the
+        # detail line and spelled out in docs/LISTENERS.md -- held by
+        # test_docs.
+        self.assertIn("tasking only", self.body.lower())
 
 
 class TestTheCarrierStartupPath(unittest.TestCase):

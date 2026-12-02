@@ -259,6 +259,30 @@ class DemoEnv:
     def stop(self, name):
         return self._delegate("stop", name)
 
+    def add(self, spec):
+        """Take a listener the console created, once there is a supervisor.
+
+        The console builds one on demand when a server has none, but this
+        environment always hands the panel *something* -- so the
+        on-demand path never runs here and the create route calls `add`
+        on this. Without it the one control the console's New button has
+        would answer 500 under the only environment the documentation's
+        figures are shot from, which is the defect this façade already
+        caused once, on 2026-12-01, by not having `specs`.
+        """
+        if self.supervisor is None:
+            # Nothing to add to, and nothing to invent: the listeners in
+            # this environment come from `--with-listeners`.
+            from software.c2.listeners.errors import SupervisorError
+
+            raise SupervisorError(
+                "this demo environment has no listener supervisor; start "
+                "it with --with-listeners and the console can add to that")
+        return self.supervisor.add(spec)
+
+    def remove(self, name):
+        return self._delegate("remove", name)
+
     def _delegate(self, action, name):
         from software.c2.listeners.errors import SupervisorError
 

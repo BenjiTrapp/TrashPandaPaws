@@ -43,6 +43,7 @@ from software.c2.listeners.registry import ListenerSpec, load_listeners
 from software.c2.listeners.supervisor import Supervisor, SupervisorError
 from software.c2.listeners.smb import SmbListener
 from software.c2.listeners.relay import relay
+from software.c2 import server as server_mod
 from software.c2.server import ServerCrypto
 from tools import listener_lab as lab
 
@@ -137,10 +138,15 @@ class _TaskingServer:
 
     operator_token = "operator-token-for-tests"
 
-    def __init__(self, key: bytes, listener_token: str, supervisor=None):
+    def __init__(self, key: bytes, listener_token: str, supervisor=None,
+                 data_dir=None):
         self.key = key
         self.listener_token = listener_token
         self.supervisor = supervisor
+        # Whose data directory this server uses. A caller that wants to
+        # read what the server wrote there -- the console's
+        # `listeners.json`, for one -- passes its own.
+        self.data_dir = data_dir
         self.crypto = ServerCrypto(key)
         self._saved = None
         self.servers = ()
@@ -160,7 +166,7 @@ class _TaskingServer:
         self.agent_port = agent.server_port
         app = server_mod.create_app(
             self.crypto, self.operator_token,
-            pathlib.Path(tempfile.mkdtemp()),
+            pathlib.Path(self.data_dir or tempfile.mkdtemp()),
             server_config={"host": "127.0.0.1", "port": self.agent_port,
                            "operator_host": "127.0.0.1",
                            "operator_port": self.operator_port},
@@ -3822,12 +3828,22 @@ class TestTheListenerPanel(unittest.TestCase):
     # ── the route ──
 
     def test_it_lists_what_is_configured(self):
+        # Row zero comes first and is the team server's own beacon socket,
+        # which is not a listener: an inventory that claims to show every
+        # way a beacon can arrive has to show the way almost every beacon
+        # does arrive, and it has to be unmistakable about which rows are
+        # processes it can control. Added 2026-12-02 with the console.
         status, body = self._get("/api/server/listeners")
         self.assertEqual(status, 200)
-        self.assertEqual([entry["name"] for entry in body["listeners"]],
+        rows = body["listeners"]
+        self.assertEqual(rows[0]["name"], server_mod.BEACON_SOCKET_ROW)
+        self.assertTrue(rows[0]["builtin"])
+        self.assertFalse(rows[0]["can_control"])
+        self.assertEqual([entry["name"] for entry in rows[1:]],
                          ["panel-quic"])
-        self.assertEqual(body["listeners"][0]["state"], "stopped")
-        self.assertTrue(body["listeners"][0]["can_control"])
+        self.assertEqual(rows[1]["state"], "stopped")
+        self.assertTrue(rows[1]["can_control"])
+        self.assertFalse(rows[1]["builtin"])
 
     def test_it_starts_and_stops_through_the_route(self):
         status, body = self._post("/api/server/listeners/panel-quic/start")
@@ -3932,7 +3948,10 @@ class TestTheListenerPanel(unittest.TestCase):
         request.add_header("Authorization", "Bearer %s" % bare.operator_token)
         with urllib.request.urlopen(request, timeout=10) as response:
             body = json.loads(response.read())
-        self.assertEqual(body["listeners"], [])
+        # Its own socket and nothing else: there is no listener here, and
+        # the row that is always there is the one that is not a listener.
+        self.assertEqual([row["name"] for row in body["listeners"]],
+                         [server_mod.BEACON_SOCKET_ROW])
         self.assertIn("detail", body)
         self.assertTrue(body["detail"],
                         "a server with no listeners gives no explanation")
@@ -3952,7 +3971,7 @@ class TestTheListenerPanel(unittest.TestCase):
 
 
 class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):
-    """The route may use the four methods, and nothing else.
+    """The routes may use the six methods, and nothing else.
 
     A supervisor handed to `create_app` is required to have `start`,
     `stop`, `status` and `stop_all`; `Supervisor` and `CarrierSupervisor`
@@ -3970,11 +3989,19 @@ class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):
 
     under the only environment the documentation's figures are shot from,
     and the panel's `alert()` then blocked the page. The stand-in here is
-    that shape: the four methods and no `specs`.
+    that shape: the methods and no `specs`.
+
+    Six on 2026-12-02 and not four: the console can be given a listener
+    and relieved of one, so `add` and `remove` joined the interface. The
+    list grew deliberately; the coupling did not. The same round moved
+    `settings` and `relay_url` into the row a supervisor builds, because
+    the enrichment pass had started reading them off `sup.specs` -- which
+    is this fence's whole subject, found by the fence being widened to
+    cover the new routes.
     """
 
     class _Forwarding:
-        """Four methods, no attributes. What the interface asks for."""
+        """The six methods, no attributes. What the interface asks for."""
 
         def __init__(self, names):
             self._names = list(names)
@@ -4002,6 +4029,13 @@ class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):
 
         def stop_all(self):
             pass
+
+        def add(self, spec):
+            self._names.append(spec.name)
+            return {"name": spec.name, "state": "stopped"}
+
+        def remove(self, name):
+            self._names.remove(name)
 
     def setUp(self):
         self.raw, _b64 = _key_pair()
@@ -4047,21 +4081,72 @@ class TestThePanelActsThroughTheSupervisorInterface(unittest.TestCase):
         self.assertIn("smb-2", body["error"])
         self.assertEqual(self.sup.stopped, [])
 
-    def test_the_route_reads_no_attribute_off_the_supervisor(self):
-        # By source, so the coupling cannot come back by a different name:
-        # the action route may call the four methods and may not reach
-        # into a supervisor's data.
+    def test_no_listener_route_reads_an_attribute_off_the_supervisor(self):
+        # By source, so the coupling cannot come back by a different name,
+        # and over every route that touches a supervisor rather than only
+        # the action one: the console added three more on 2026-12-02, and
+        # a fence that read one function would have said nothing about
+        # them. The enrichment pass had in fact started reading
+        # `sup.specs` for a row's settings; that is why those moved into
+        # the row the supervisor builds.
         source = (Path(__file__).resolve().parents[1]
                   / "c2" / "server.py").read_text()
-        route = re.search(
-            r"\n    def api_listener_action\(.*?\n    # ", source, re.S)
-        self.assertIsNotNone(route, "api_listener_action is gone")
-        body = re.sub(r"#[^\n]*", "", route.group(0))
-        found = re.findall(r"\b(?:sup|owner)\.([a-z_]+)", body)
-        self.assertEqual(
-            sorted(set(found)), ["start", "status", "stop"],
-            "the route touches %s on a supervisor; the interface is "
-            "start, stop, status and stop_all" % sorted(set(found)))
+        # Six methods and one attribute. `managed` is on the list because
+        # widening this fence to the listing route found it there, where
+        # it has been since the panel was written: `all(sup.managed ...)`
+        # is how a deployment that cannot control its listeners says so.
+        # The stand-in has always carried it -- its docstring said "what
+        # the interface asks for" and it was already right -- so this is
+        # the fence catching up with the interface, not a new coupling.
+        allowed = {"start", "stop", "status", "stop_all", "add", "remove",
+                   "managed"}
+        for name in ("api_listener_action", "api_listener_create",
+                     "api_listener_remove", "api_listeners"):
+            with self.subTest(route=name):
+                found = re.search(
+                    r"\n    def %s\(.*?\n    (?:def |@app\.route|# )"
+                    % name, source, re.S)
+                self.assertIsNotNone(found, "%s is gone" % name)
+                body = re.sub(r"#[^\n]*", "", found.group(0))
+                touched = set(re.findall(
+                    r"\b(?:sup|owner|supervisor)\.([a-z_]+)", body))
+                self.assertEqual(
+                    touched - allowed, set(),
+                    "%s touches %s on a supervisor; the interface is %s"
+                    % (name, sorted(touched - allowed), sorted(allowed)))
+
+    def test_the_helpers_the_routes_share_read_nothing_either(self):
+        # A coupling moved into a helper is a coupling that passed the
+        # check above. `_enriched` is where a row is finished, and it is
+        # exactly where this one came back.
+        source = (Path(__file__).resolve().parents[1]
+                  / "c2" / "server.py").read_text()
+        for name in ("_enriched", "_beacon_socket_row"):
+            with self.subTest(helper=name):
+                found = re.search(r"\n    def %s\(.*?\n    (?:def |@app)"
+                                  % name, source, re.S)
+                self.assertIsNotNone(found, "%s is gone" % name)
+                body = re.sub(r"#[^\n]*", "", found.group(0))
+                self.assertNotIn(".specs", body,
+                                 "%s reaches into a supervisor's data" % name)
+                self.assertNotIn("getattr(sup", body)
+
+    def test_a_listener_can_be_created_through_the_forwarding_stand_in(self):
+        # The defect this class was written for, in its new shape: the
+        # create route has to work against something that has the six
+        # methods and nothing else.
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/api/server/listeners"
+            % self.env.operator_port,
+            data=json.dumps({"name": "made-by-route", "transport": "https",
+                             "bind_host": "127.0.0.1",
+                             "bind_port": _free_port()}).encode(),
+            method="POST")
+        request.add_header("Authorization", "Bearer operator-token-for-tests")
+        request.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            self.assertEqual(answer.status, 201)
+        self.assertIn("made-by-route", self.sup._names)
 
 
 class TestThePanelMarkup(unittest.TestCase):

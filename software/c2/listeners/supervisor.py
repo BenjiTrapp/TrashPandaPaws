@@ -211,11 +211,22 @@ class Supervisor:
             "enabled": spec.enabled,
             "bind_host": spec.bind_host,
             "bind_port": spec.bind_port,
+            # What a payload built for this listener has to agree with: a
+            # DNS zone, an SMB pipe name, a QUIC socket. The console shows
+            # them and the Beacon Generator fills itself in from them, and
+            # before 2026-12-02 neither could: the panel's route reached
+            # into `self.specs` for it, which is the one thing the route
+            # is held not to do (`TestThePanelActsThroughTheSupervisor
+            # Interface`). A row is what a supervisor says about a
+            # listener, so it says this too.
+            "settings": dict(spec.settings or {}),
+            "relay_url": spec.relay_url,
             "can_control": self.managed,
             "pid": None,
             "state": "stopped",
             "detail": "",
             "counters": {},
+            "uptime": None,
         }
         if not self.managed:
             entry["state"] = "unmanaged"
@@ -242,6 +253,10 @@ class Supervisor:
                                "answer")
         else:
             entry["counters"] = reported.get("counters", {})
+            # A number as well as a sentence. The console has a column for
+            # it, and a column that parsed "up for 12s" back out of the
+            # detail would break the first time the detail changed.
+            entry["uptime"] = reported.get("uptime_seconds")
             entry["detail"] = "up for %ss" % reported.get("uptime_seconds", "?")
             entry["address"] = reported.get("address")
         return entry
