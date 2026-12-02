@@ -28,6 +28,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import ssl
 import subprocess
 import tempfile
@@ -15097,8 +15098,30 @@ def main():
                for host, port in listeners]
     for extra in servers[1:]:
         threading.Thread(target=extra.serve_forever, daemon=True).start()
+    # SIGTERM, so the teardown below runs at all. It lives in a `finally`
+    # after `serve_forever()`, which unwinds on Ctrl-C and **not** on a
+    # signal: with no handler the interpreter dies where it stands and
+    # every child survives. SIGTERM is not an edge case -- it is what
+    # `systemctl stop`, `docker stop` and `pkill` send, and the listener
+    # units carry `Restart=always`, so the cycle was: stop, children
+    # survive holding their ports, restart, the boot pass fails on every
+    # one of them, and the console reports `stopped` for sockets that are
+    # serving beacons under the previous control token. Measured on
+    # 2026-12-02 against a real server: pid 55085 outlived pid 55081.
+    #
+    # Raised rather than flagged, because the main thread is inside
+    # `serve_forever` and calling `shutdown()` from the handler would
+    # wait for a loop that is blocked in the handler.
+    def _stop_serving(number, _frame):
+        raise KeyboardInterrupt("signal %d" % number)
+
+    signal.signal(signal.SIGTERM, _stop_serving)
     try:
         servers[0].serve_forever()
+    except KeyboardInterrupt:
+        # Ctrl-C or the handler above. Not an error: it is how this
+        # process is asked to stop, and the teardown is the answer.
+        pass
     finally:
         # The tunnel server is a child of this process and holds the
         # implant-facing port and every build's PSK in memory. Left

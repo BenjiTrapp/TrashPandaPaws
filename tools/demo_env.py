@@ -25,6 +25,7 @@ import pathlib
 import sys
 import tempfile
 import threading
+import signal
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
@@ -360,11 +361,23 @@ def main(argv=None):
         print("listener token %s" % args.listener_token)
     print("data %s" % env.data_dir)
     sys.stdout.flush()
+    # The same reasoning as the team server's: this environment spawns
+    # listener children, and `pkill`/SIGTERM is how everybody stops it --
+    # including the capture script and the examples in this project's own
+    # documentation. Without the handler and the teardown, every run left
+    # its listeners behind holding their ports; counted after one
+    # session of demo runs on 2026-12-02: forty-five.
+    def _stop_serving(number, _frame):
+        raise KeyboardInterrupt("signal %d" % number)
+
+    signal.signal(signal.SIGTERM, _stop_serving)
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        return 0
+        pass
+    finally:
+        env.stop_all()
     return 0
 
 

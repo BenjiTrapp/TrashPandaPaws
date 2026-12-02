@@ -318,6 +318,105 @@ class TestNothingIsLeftHoldingAPort(unittest.TestCase):
                       "cannot see")
 
 
+class TestSigtermTakesTheListenersWithIt(unittest.TestCase):
+    """How a service is actually stopped, and what that left behind.
+
+    The teardown added earlier in this round lives in the `finally` after
+    `serve_forever()`. That runs on Ctrl-C and **not** on SIGTERM: with
+    no handler the interpreter dies where it stands, and every listener
+    child survives -- holding its port and still answering beacons under
+    the old control token.
+
+    SIGTERM is not an edge case. It is what `systemctl stop`,
+    `docker stop` and `pkill` send, and
+    `services/raccoon-listener-https.service` carries `Restart=always`,
+    so the cycle was: stop, children survive, restart, the boot pass
+    fails on every port with *address already in use*, and the console
+    reports `stopped` for sockets that are serving.
+
+    Measured on 2026-12-02 after the merge: a server sent SIGTERM left its
+    listener (pid 55085, ppid 55081) running. The property is held here by
+    the thing that bites -- whether the port is still answering -- and not
+    by counting processes: a `ps` without `-A` sees only the current
+    session, and a detached server's children are elsewhere, which is how
+    the first version of this test read zero and looked satisfied.
+    """
+
+    def setUp(self):
+        self.root = str(Path(__file__).resolve().parents[2])
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.dir), True)
+
+    @staticmethod
+    def _answers(port, timeout=1.5):
+        """True if something is still serving HTTP on that port."""
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            conn.request("GET", "/")
+            return conn.getresponse().status == 200
+        except Exception:
+            return False
+        finally:
+            conn.close()
+
+    def test_a_terminated_server_leaves_no_listener_holding_a_port(self):
+        import base64
+        import signal
+        import subprocess
+        import time
+
+        port = _free_port()
+        server_mod.save_stored_listeners(self.dir, [
+            _entry("sigterm-probe", port=port, enabled=True)])
+        environment = dict(os.environ)
+        environment["PYTHONPATH"] = self.root
+        environment["PYTHONUNBUFFERED"] = "1"
+        process = subprocess.Popen(
+            [sys.executable, "-m", "software.c2.server",
+             "--key", base64.b64encode(os.urandom(32)).decode(),
+             "--token", "token-for-this-test",
+             "--host", "127.0.0.1", "--port", str(_free_port()),
+             "--operator-port", str(_free_port()),
+             "--data-dir", str(self.dir)],
+            cwd=self.root, env=environment, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True)
+
+        def teardown():
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=20)
+            # Whatever is left on that port, in case this test is the
+            # thing that failed.
+            subprocess.run(["pkill", "-f", "--bind-port %d" % port],
+                           capture_output=True)
+        self.addCleanup(teardown)
+
+        deadline = time.time() + 45
+        while time.time() < deadline and not self._answers(port):
+            if process.poll() is not None:
+                self.fail("the server exited before its listener came up: %s"
+                          % (process.stderr.read() or "")[-600:])
+            time.sleep(0.3)
+        self.assertTrue(self._answers(port),
+                        "the boot pass never brought the stored listener "
+                        "up, so this test would prove nothing")
+
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=30)
+
+        deadline = time.time() + 20
+        while time.time() < deadline and self._answers(port):
+            time.sleep(0.3)
+        self.assertFalse(
+            self._answers(port),
+            "port %d is still being served after the team server was "
+            "terminated: the listener outlived it, holding the port the "
+            "next start needs and answering beacons under the old control "
+            "token" % port)
+
+
 class TestTheBannerAnHttpsListenerIsGiven(unittest.TestCase):
     """`server_banner()` against what the running server actually sends.
 

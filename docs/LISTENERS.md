@@ -687,6 +687,15 @@ A file that cannot be read, or that a hand edit broke, is a warning and
 an empty list. Nobody should be locked out of their own team server by a
 convenience file.
 
+**And the team server takes its listeners with it when it stops.** Ctrl-C
+and SIGTERM both — which is what `systemctl stop`, `docker stop` and
+`pkill` send. This matters more now that the server starts listeners by
+itself: a child left behind would hold the port the next start needs and
+keep answering beacons under the previous control token, while the
+console reported `stopped` for a socket that was serving. Measured on
+2026-12-02, before it was fixed: a terminated server left its listener
+running.
+
 **Removing** acts only on what the console created. A listener in
 `configs/raccoon.yaml` would come straight back on the next start, so the
 control refuses it and says to take it out of the file instead.
