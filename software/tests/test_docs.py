@@ -767,6 +767,70 @@ _DEFERRED_MERGED = 1
 _DEFERRED_FIXED = 2
 
 
+class TestTheListenerConsoleIsDocumented(unittest.TestCase):
+    """What an operator can do now that they could not, written down.
+
+    Three of these are promises a reader acts on: that a created listener
+    survives a restart *serving*, that a YAML listener still does not,
+    and that an `--ssl` server has a limit the console cannot fix. A
+    guide that left any of them out would send somebody to find it the
+    hard way -- a port that did not come back, or a listener whose every
+    relay fails.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.guide = (root / "docs" / "LISTENERS.md").read_text()
+        cls.demo = (root / "docs" / "C2_DEMO.md").read_text()
+
+    def test_the_guide_names_the_store_and_its_mode(self):
+        self.assertIn("listeners.json", self.guide)
+        self.assertIn("raccoon.yaml", self.guide)
+        self.assertRegex(self.guide, r"owner",
+                         "the guide does not say who can read the store")
+
+    def test_the_guide_says_a_console_listener_comes_back_serving(self):
+        lowered = self.guide.lower()
+        self.assertIn("come back serving", lowered)
+
+    def test_the_guide_says_a_yaml_listener_still_does_not(self):
+        # The behaviour this round deliberately did not change, and the
+        # one a reader is most likely to assume changed with it.
+        self.assertRegex(
+            self.guide,
+            r"`enabled: true` in\s+`?configs/raccoon\.yaml`? still binds "
+            r"nothing",
+            "the guide does not say that a configured listener still "
+            "binds nothing at boot")
+
+    def test_the_guide_states_the_relay_verification_limit(self):
+        self.assertRegex(self.guide, r"verif",
+                         "the guide does not mention that a listener "
+                         "verifies the chain when it relays")
+        self.assertIn("self-signed", self.guide)
+
+    def test_the_guide_describes_the_four_health_states(self):
+        for word in ("green", "yellow", "orange", "grey"):
+            with self.subTest(colour=word):
+                self.assertIn(word, self.guide.lower(),
+                              "the guide does not say what %s means" % word)
+
+    def test_the_demo_shows_the_console_and_names_its_columns(self):
+        self.assertIn("screenshots/25_listener_console.png", self.demo)
+        self.assertIn("screenshots/26_listener_new.png", self.demo)
+        for column in ("Transport", "Health", "Origin", "Counters"):
+            with self.subTest(column=column):
+                self.assertIn(column, self.demo)
+
+    def test_the_demo_says_why_two_columns_are_missing(self):
+        # A column with no data behind it is worse than a missing one,
+        # and the two that were cut are the two a reader of Cobalt
+        # Strike's or Mythic's tables would look for.
+        lowered = self.demo.lower()
+        self.assertIn("no transport on an agent", lowered)
+
+
 class TestTheListenersGuide(_DocCase):
     """What `docs/LISTENERS.md` has to say, and what the README may not.
 

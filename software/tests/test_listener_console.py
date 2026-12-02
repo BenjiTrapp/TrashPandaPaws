@@ -1200,6 +1200,24 @@ class TestTheConsolesControls(unittest.TestCase):
                          "comment there says why a third would cost more "
                          "than it is worth")
 
+    def test_the_sort_headers_do_something(self):
+        # Found by reading the page back: the header cells had
+        # `cursor:pointer` and `data-lc-sort`, `drawListenerRows` sorted
+        # by `listenerSort`, and nothing ever set it. A column that
+        # invites a click and does nothing is worse than one that does
+        # not invite it.
+        script = _script()
+        draw = _function("drawListenerRows")
+        bind = _function("listenerBindSortHeaders")
+
+        self.assertIn("data-lc-sort", bind)
+        self.assertIn("listenerSortBy(", bind)
+        self.assertIn("listenerSort", draw)
+        self.assertIn("listenerBindSortHeaders()",
+                      _function("showListenerConsole"))
+        # Bound once, or every poll would stack a handler per tick.
+        self.assertIn("sortBound", bind)
+
     def test_the_new_form_asks_for_two_things_outside_the_fold(self):
         body = _function("showListenerNew")
 
@@ -1316,6 +1334,37 @@ class TestTheHeaderSaysWhatIsUp(unittest.TestCase):
         # Overdue is said, not shown as a negative number.
         self.assertTrue(got["late"]["overdue"])
         self.assertEqual(got["late"]["seconds"], 0)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_one_overdue_agent_does_not_hide_the_next_check_in(self):
+        """The figure found this one.
+
+        Taking the minimum over every agent meant a single dead agent held
+        the header at "overdue" for as long as it stayed dead -- which is
+        most of the time an agent is dead. Four agents about to check in
+        and one that never would read as "overdue", so the one number an
+        operator reads to decide whether to wait said nothing.
+        """
+        import subprocess
+
+        script = (_function("nextCheckIn")
+                  + "const now = Date.parse('2026-12-02T12:00:00Z');\n"
+                    "const out = nextCheckIn([\n"
+                    "  {last_seen: '2026-12-02T10:00:00Z', interval: 60},\n"
+                    "  {last_seen: '2026-12-02T11:59:45Z', interval: 60}\n"
+                    "], now);\n"
+                    "process.stdout.write(JSON.stringify(out));\n")
+        done = subprocess.run(["node", "-e", script], capture_output=True,
+                              text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+
+        self.assertEqual(got["seconds"], 45,
+                         "the dead agent took the countdown")
+        self.assertFalse(got["overdue"])
+        self.assertEqual(got["late"], 1,
+                         "the overdue agent is not counted, so the header "
+                         "cannot say it at all")
 
     def test_an_agent_card_carries_its_own_countdown(self):
         card = _function("refreshAgents")

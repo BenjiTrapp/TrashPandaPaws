@@ -557,12 +557,12 @@ c2:
 | Field | Meaning |
 |---|---|
 | `name` | What the panel calls it, and what start and stop take. Must be unique. |
-| `transport` | `smb`, `quic` or `dns`. |
-| `enabled` | Ships `false` for all three. A fresh checkout opens no socket. |
+| `transport` | `https`, `smb`, `quic` or `dns`. |
+| `enabled` | Ships `false` for all four. A fresh checkout opens no socket, and a listener in **this file** with `enabled: true` still binds nothing at boot: the panel starts it. (A listener created in the console is different — see below.) |
 | `bind_host` | Interface to bind. Under socket activation this is only what the panel displays. |
 | `bind_port` | Likewise. Must be 1–65535; `0` is refused, because a beacon is configured with a fixed port. |
 | `relay_url` | The team server's **beacon** socket. DNS takes the socket root; the others take the full `/api/v1/beacon` path. |
-| `settings` | What that transport takes beyond the above: `pipe_name` for SMB, `zone` and `ttl` for DNS. |
+| `settings` | What that transport takes beyond the above: `pipe_name` for SMB, `zone` and `ttl` for DNS, `cert_file`, `key_file`, `server_header` and `max_body_bytes` for HTTPS. |
 
 Everything is checked when the file is read, and a **disabled** listener
 is checked exactly as strictly as an enabled one — a typo that waits for
@@ -598,13 +598,88 @@ The encryption key is not on this table and never will be.
 
 ## Running them
 
-### From the panel
+### From the console
 
 The antenna button in the header, between the beacon generator's rocket
-and the loot vault's gem. It lists every configured listener with
-its state, pid, uptime and its own counters, and starts or stops one.
-Where it cannot act it says why rather than offering a button that does
-nothing.
+and the loot vault's gem, opens a view beside the terminal: one row per
+way a beacon can reach this server, with its state, a health dot, its
+uptime and its own counters, and a toolbar that starts, stops, restarts
+and removes one or builds a payload for it.
+
+**Row zero is this server's own beacon socket.** Transport `https`, the
+port `--port` named, no process to start or stop. It is there because an
+inventory that claims to show every way a beacon can arrive has to show
+the way almost every beacon does arrive, and it is marked *built in*
+rather than given controls that could not work.
+
+**The health dot has four states, and each has a word beside it:**
+
+| Dot | When | What it means |
+|---|---|---|
+| green | running, and its control socket answered | serving |
+| yellow | running, control socket silent | the process is alive and cannot be asked; the counters on screen are stale, not low |
+| orange | died | with the exit reason and the child's own stderr tail in the line under the table |
+| grey | stopped, or this deployment does not manage listeners | configured and not serving; nothing is wrong |
+
+A listener with no beacons is the normal state of a listener, so quiet
+counters are never a fault.
+
+**The header carries the same four colours** without the console being
+open: one pill per listener, its counters and reason behind a hover, a
+click opening the console at that row. Past four listeners it collapses to
+one summary pill. Beside it is the next due check-in across the fleet,
+from each agent's `last_seen` and the interval it reported; each agent's
+own number is on its card.
+
+### Creating one in the console
+
+*New listener* asks for two things — a transport and a port — and folds
+everything else away. The name is proposed as `<transport>-<port>`, the
+relay URL is computed from this server's own socket, and a self-signed
+certificate pair can be minted on the spot for an HTTPS listener.
+
+What it accepts, the next start accepts: the form's answer comes from one
+`load_listeners` call over this file's entries, every listener already
+created, and the new one — so a duplicate name, a wildcard bind colliding
+with a specific one, a relay URL on the port being bound, or a setting the
+transport does not take is refused by the same code and in the same words
+as a startup refusal.
+
+Two things are worth knowing about where they live:
+
+- **They are in `data_dir/listeners.json`, not in this file.**
+  `configs/raccoon.yaml` is half documentation and a machine rewrite
+  would return it without a single comment. The console's listeners go
+  beside `state.json` and `replay-floors.json`, readable by their owner
+  only. The `Origin` column says which half a row came from.
+- **They come back serving.** A listener the console had running is
+  started again when the team server starts. One that cannot bind — a
+  port taken at boot is the likeliest — leaves the server running, says
+  so in the startup log, and shows the reason in its own row. This is the
+  one place in this project where something starts a listener for you,
+  and it applies only to the console's own: `enabled: true` in
+  `configs/raccoon.yaml` still binds nothing.
+
+A file that cannot be read, or that a hand edit broke, is a warning and
+an empty list. Nobody should be locked out of their own team server by a
+convenience file.
+
+**Removing** acts only on what the console created. A listener in
+`configs/raccoon.yaml` would come straight back on the next start, so the
+control refuses it and says to take it out of the file instead.
+
+### Building a payload for one
+
+*Payload…* on a selected row opens the Beacon Generator already
+configured for that listener: the DNS zone and the resolver, the SMB pipe
+name and server, the QUIC socket, or the HTTPS callback URL. This is the
+gap the console was built to close — two of those values were in no
+answer this server gave, so the only way to read them was to open this
+file, and nothing checked that what was typed matched what was running.
+
+A wildcard bind never becomes a callback host: `0.0.0.0` is where a
+listener listens, not an address a target can reach, and a payload built
+with it never registers.
 
 ### As processes, by hand
 

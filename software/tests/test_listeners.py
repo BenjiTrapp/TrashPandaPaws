@@ -2344,6 +2344,42 @@ class TestTheHttpsListener(unittest.TestCase):
                 self.assertEqual(headers.get("Content-Length"),
                                  str(len(self.cover_body)))
 
+    def test_a_head_gets_the_headers_and_no_body(self):
+        # `protocol_version` is 1.1, so the connection is kept alive and a
+        # body written after a HEAD would be read as the beginning of the
+        # next response: everything after it on that connection would be
+        # mis-framed. werkzeug strips it for HEAD, so the team server
+        # already behaves this way -- found by reading this file back
+        # against the server it has to be mistaken for, on 2026-12-02.
+        host, port = self.listener.address
+        conn = http.client.HTTPConnection(host, port, timeout=10)
+        try:
+            conn.request("HEAD", "/")
+            response = conn.getresponse()
+            self.assertEqual(response.status, self.cover_status)
+            self.assertEqual(response.read(), b"")
+            self.assertEqual(response.headers["Content-Length"],
+                             str(len(self.cover_body)))
+            # And the connection is still usable, which is the property
+            # the body would have broken.
+            conn.request("GET", "/")
+            again = conn.getresponse()
+            self.assertEqual(again.read(), self.cover_body)
+        finally:
+            conn.close()
+
+    def test_the_team_server_answers_a_head_the_same_way(self):
+        # The claim above rests on this, so it is measured rather than
+        # assumed.
+        conn = http.client.HTTPConnection("127.0.0.1", self.env.agent_port,
+                                          timeout=5)
+        try:
+            conn.request("HEAD", "/nothing/here")
+            response = conn.getresponse()
+            self.assertEqual(response.read(), b"")
+        finally:
+            conn.close()
+
     def test_a_body_over_the_cap_is_refused_and_the_listener_stays_up(self):
         small = HttpsListener("127.0.0.1", 0, relay_url=self.relay_url,
                               max_body_bytes="2048")
@@ -4157,9 +4193,12 @@ class TestThePanelMarkup(unittest.TestCase):
         cls.page = _served_page()
 
     def test_the_header_has_the_button_between_generator_and_loot(self):
+        # The button now opens the console rather than an overlay; its
+        # position in the row and the icon it draws are what this has
+        # always been about.
         generator = self.page.index("showBeaconGen()")
         loot = self.page.index("showLootViewer()")
-        panel = self.page.index("showListeners()")
+        panel = self.page.index("showListenerConsole()")
         self.assertLess(generator, panel,
                         "the listeners button is before the generator")
         self.assertLess(panel, loot,
@@ -4191,8 +4230,16 @@ class TestThePanelMarkup(unittest.TestCase):
         # that silently does nothing is the anti-goal of this branch.
         self.assertIn("can_control", self.page)
         self.assertIn("disabled", self.page)
-        self.assertIn("entry.detail", self.page,
-                      "the panel never renders the reason it was given")
+        # The console draws the reason under the table, where a bind error
+        # and a stderr tail have room, and disables the toolbar's controls
+        # on `can_control` -- `listenerRenderTools`. The overlay rendered
+        # it beside the button; the property is that it is rendered at
+        # all.
+        self.assertIn("row.detail", self.page,
+                      "the console never renders the reason it was given")
+        self.assertIn("row.can_control", self.page,
+                      "nothing disables a control on a row that cannot be "
+                      "controlled")
 
     def test_an_agent_last_reached_over_dns_is_flagged_in_its_header(self):
         self.assertTrue("last_channel === 'dns'" in self.page,
@@ -4208,13 +4255,17 @@ class TestThePanelMarkup(unittest.TestCase):
         # child process. The hardening pass established that each one goes
         # through esc(), and a handler is attached in JavaScript rather
         # than built into an attribute string.
-        start = self.page.index("function showListeners()")
+        #
+        # The overlay became a console on 2026-12-02 and the row is built
+        # by `listenerRowHtml`; the property is the same one, so this
+        # moved rather than being deleted.
+        start = self.page.index("// \u2500\u2500 The listener console \u2500\u2500")
         end = self.page.index("</script>", start)
         body = self.page[start:end]
-        for field in ("name", "transport", "state", "detail"):
-            self.assertIn("esc(entry.%s)" % field, body,
-                          "entry.%s reaches the page unescaped" % field)
-        self.assertNotIn('onclick="listener', body,
+        for field in ("name", "transport", "state", "detail", "origin"):
+            self.assertIn("esc(String(row.%s" % field, body,
+                          "row.%s reaches the page unescaped" % field)
+        self.assertNotIn('onclick="listenerSelect', body,
                          "a handler body is built as a string")
 
 

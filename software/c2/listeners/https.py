@@ -331,7 +331,17 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
         self.server.listener._count_request()
         self._cover()
 
-    do_HEAD = do_GET
+    def do_HEAD(self):            # noqa: N802
+        # Headers and no body. `protocol_version` is 1.1, so connections
+        # are kept alive and a body sent after a HEAD would be read as the
+        # start of the next response -- the client would mis-frame
+        # everything after it. werkzeug strips the body for HEAD itself,
+        # so the team server already behaves this way and this is what
+        # matching it means.
+        self.server.listener._count_request()
+        self.server.listener._count_cover()
+        self._write(_COVER_BODY, body_out=False)
+
     do_PUT = do_GET
     do_DELETE = do_GET
     do_PATCH = do_GET
@@ -363,12 +373,16 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
         self.server.listener._count_cover()
         self._write(_COVER_BODY)
 
-    def _write(self, body: bytes) -> None:
+    def _write(self, body: bytes, *, body_out: bool = True) -> None:
         """Status line, headers and body, in the team server's shape.
 
         Built header by header rather than through `send_response`, which
         would always emit a `Server` header and would emit the standard
         library's own banner when none is configured.
+
+        `body_out=False` writes the headers and stops, which is what a
+        HEAD must answer: the length is still declared, because that is
+        the point of a HEAD.
         """
         try:
             self.send_response_only(200)
@@ -379,7 +393,8 @@ class _BeaconHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", _COVER_TYPE)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if body_out:
+                self.wfile.write(body)
         except OSError:
             # The client went away mid-answer. Nothing to say and nowhere
             # to say it: the next request is unaffected.

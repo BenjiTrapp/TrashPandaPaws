@@ -1472,6 +1472,7 @@ class TestTheTunnelPanel(unittest.TestCase):
         cls.page = _served_page()
         start = cls.page.index("function showTunnel()")
         cls.body = cls.page[start:cls.page.index("</script>", start)]
+        assert "pcard" in cls.body, "the tunnel panel's slice is empty"
         # The card is built in two places: the helpers above the server
         # block (the label/value pair, the command box, the shell column)
         # and the per-row loop. Both windows are checked for being the
@@ -1486,7 +1487,7 @@ class TestTheTunnelPanel(unittest.TestCase):
         assert "pcard" in cls.shell_half and "pcard" in cls.per_row
 
     def test_the_header_has_a_tunnel_button_after_the_listener_one(self):
-        listeners = self.page.index("showListeners()")
+        listeners = self.page.index("showListenerConsole()")
         tunnel = self.page.index("showTunnel()")
         loot = self.page.index("showLootViewer()")
         self.assertLess(listeners, tunnel)
@@ -1717,9 +1718,15 @@ class TestTheTunnelPanel(unittest.TestCase):
         # And the panel that holds them is the wide one -- only this one.
         self.assertIn('"loot-panel panel-wide"',
                       _js_function(self.page, "showTunnel"))
+        # `showListeners` is not on this list since 2026-12-02: the
+        # listeners are a console in `#listener-view` rather than an
+        # overlay, so there is no panel of theirs to be narrow. The
+        # property -- only the tunnel's panel is the wide one -- is held
+        # by the rest of the list, and `showListenerNew`, the console's
+        # own overlay, joins it.
         for narrow in ("showAvEnumDialog", "showRdpDialog",
                        "showRelayKingDialog", "showResponderDialog",
-                       "showBeaconGen", "showListeners", "showLootViewer"):
+                       "showBeaconGen", "showListenerNew", "showLootViewer"):
             with self.subTest(panel=narrow):
                 self.assertNotIn("panel-wide", _js_function(self.page, narrow))
 

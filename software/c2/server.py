@@ -7032,8 +7032,10 @@ header .info{font-size:11px;color:var(--text2)}
   padding:4px 0;list-style:none;
 }
 .lc-new summary::-webkit-details-marker{display:none}
-.lc-new summary:before{content:"\25B8 ";color:var(--olive-dim)}
-.lc-new details[open] summary:before{content:"\25BE "}
+.lc-new summary:before{
+  content:"\25B8";color:var(--olive-dim);margin-right:6px;
+}
+.lc-new details[open] summary:before{content:"\25BE"}
 .lc-note{font-size:10px;color:var(--yellow);margin:6px 0 0}
 .lc-refusal{
   font-family:var(--mono);font-size:11px;color:var(--red);
@@ -7059,6 +7061,7 @@ header .info{font-size:11px;color:var(--text2)}
 .lc-pill.due{color:var(--olive);border-color:var(--olive-dim)}
 .lc-pill.overdue{color:var(--yellow);border-color:rgba(255,204,0,0.45)}
 .lc-pills{display:inline-flex;gap:5px;align-items:center}
+.oc-late{color:var(--yellow);margin-left:4px}
 </style>
 <link rel="stylesheet" href="/static/agent.css">
 </head>
@@ -7209,7 +7212,7 @@ header .info{font-size:11px;color:var(--text2)}
         <span class="lc-auto" id="lc-auto"></span>
       </div>
       <div class="lc-tools">
-        <button type="button" class="lc-primary" onclick="showListenerNew()">${ico('plus')} New listener</button>
+        <button type="button" class="lc-primary" onclick="showListenerNew()"><svg class="ico" aria-hidden="true"><use href="#i-plus"></use></svg> New listener</button>
         <button type="button" onclick="listenerAction('start')">Start</button>
         <button type="button" onclick="listenerAction('stop')">Stop</button>
         <button type="button" onclick="listenerRestart()">Restart</button>
@@ -10852,6 +10855,7 @@ function showListenerConsole(name){
   // and they are what comes back.
   content.style.display = "none";
   view.hidden = false;
+  listenerBindSortHeaders();
   if(name) listenerSelected = name;
   startListenerPoll();
   refreshListeners();
@@ -10863,6 +10867,32 @@ function hideListenerConsole(){
   if(view) view.hidden = true;
   if(content) content.style.display = "";
   startListenerPoll();
+}
+
+function listenerSortBy(key){
+  // Click the same column again to reverse it. Row zero never moves: it
+  // is not a listener, and sorting it into the middle of the list would
+  // hide that.
+  if(listenerSort.key === key){
+    listenerSort.down = !listenerSort.down;
+  } else {
+    listenerSort = {key: key, down: false};
+  }
+  drawListenerRows(listenerRowsCache);
+}
+
+function listenerBindSortHeaders(){
+  // Bound once, where the view is first shown: the header cells are in
+  // the page's own markup rather than drawn by `drawListenerRows`, so
+  // binding them on every poll would stack a listener per tick.
+  const table = document.querySelector("#listener-view .lc-table");
+  if(!table || table.dataset.sortBound) return;
+  table.dataset.sortBound = "1";
+  table.querySelectorAll("th[data-lc-sort]").forEach(th => {
+    th.addEventListener("click", () => {
+      listenerSortBy(th.getAttribute("data-lc-sort"));
+    });
+  });
 }
 
 function listenerConsoleOpen(){
@@ -10987,16 +11017,25 @@ function nextCheckIn(agents, now){
   // An agent already overdue gets 0 seconds and `overdue`, never a
   // negative number: the question this answers is "is it worth waiting",
   // and "it was due four minutes ago" is what the agent's own row says.
-  let soonest = null;
+  let soonest = null;     // the next one still to come
+  let late = 0;           // how many are already past due
   (agents || []).forEach(agent => {
     const seen = Date.parse(agent.last_seen);
     const interval = Number(agent.interval || 300);
     if(!seen || !interval) return;
     const left = Math.round((seen + interval * 1000 - now) / 1000);
+    if(left <= 0){ late++; return; }
     if(soonest === null || left < soonest) soonest = left;
   });
-  if(soonest === null) return null;
-  return {seconds: Math.max(0, soonest), overdue: soonest <= 0};
+  // The soonest **upcoming** one, and not simply the smallest number.
+  // Taking the minimum over everything made one overdue agent hold the
+  // header at "overdue" for as long as it stayed dead, which is most of
+  // the time an agent is dead -- so the one figure an operator reads to
+  // decide whether to wait said nothing about the four agents that were
+  // about to check in. Found on 2026-12-02 by looking at the figure.
+  if(soonest === null && !late) return null;
+  if(soonest === null) return {seconds: 0, overdue: true, late: late};
+  return {seconds: soonest, overdue: false, late: late};
 }
 
 function listenerDrawCountdown(){
@@ -11004,12 +11043,22 @@ function listenerDrawCountdown(){
   if(!box) return;
   const due = nextCheckIn(listenerAgentsCache, Date.now());
   if(!due){ box.innerHTML = ""; return; }
-  const text = due.overdue ? "overdue"
-    : Math.floor(due.seconds / 60) + ":"
-      + String(due.seconds % 60).padStart(2, "0");
-  box.innerHTML = '<span class="lc-pill ' + (due.overdue ? "overdue" : "due")
-    + '" title="The soonest check-in across the fleet, from each agent\'s '
-    + 'own interval">' + ico("refresh") + ' ' + esc(text) + '</span>';
+  const clock = Math.floor(due.seconds / 60) + ":"
+    + String(due.seconds % 60).padStart(2, "0");
+  // An overdue agent is said beside the countdown rather than instead of
+  // it: both facts matter, and one of them hid the other.
+  const text = due.overdue ? "all overdue" : clock;
+  const title = due.overdue
+    ? "Every agent is past its expected check-in"
+    : "The next expected check-in, from each agent's own interval"
+      + (due.late ? " \u2014 " + due.late + " agent"
+                    + (due.late === 1 ? " is" : "s are") + " overdue" : "");
+  box.innerHTML = '<span class="lc-pill '
+    + (due.overdue || due.late ? "overdue" : "due")
+    + '" title="' + esc(title) + '">' + ico("refresh") + ' ' + esc(text)
+    + (due.late && !due.overdue ? ' <span class="oc-late">+'
+        + due.late + ' late</span>' : '')
+    + '</span>';
 }
 
 function startListenerPoll(){
