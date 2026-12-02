@@ -1865,6 +1865,16 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
     def test_the_guide_says_a_console_server_comes_back_serving(self):
         self.present("comes back serving",
                      "what a restart does with a console-created server")
+        # And that Start and Stop are what keep that answer true. Without
+        # them the store recorded only what the create did, so a server
+        # started from the console did not come back and one stopped on
+        # purpose came back anyway.
+        self.present("start* and *stop* in the console each write that "
+                     "answer back",
+                     "what keeps the restart's answer true")
+        self.present("a store left over from before that block was "
+                     "written is ignored",
+                     "what happens to a stale store under a live block")
 
     def test_the_guide_still_promises_not_to_write_the_shell_range(self):
         # The promise this round was built around, word for word. The

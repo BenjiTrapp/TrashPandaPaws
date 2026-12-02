@@ -27,6 +27,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -713,19 +714,35 @@ class TestWhatTheAnswerCarries(_RouteCase):
         """
         from software.tests.test_tunnel_gui import _endpoint
 
+        # Two clients, because the three answers that matter cannot come
+        # from one world: a create needs a server with no supervisor and
+        # a GET of an endpoint row needs one with a supervisor that has
+        # endpoints. Checked by status code, because a 409 and a 404 are
+        # bodies with no secret in them for the dullest of reasons --
+        # which is how the first version of this passed.
         fake = self._fake(endpoints=[_endpoint()])
         fake.control_token = "control-token-not-for-the-panel"
-        client = self.client(fake)
-        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+        looking = self.client(fake)
+        read = looking.get("/api/server/tunnel", headers=self.auth())
+        self.assertEqual(read.status_code, 200)
 
-        for method, path in (("get", "/api/server/tunnel"),
-                             ("post", "/api/server/tunnel"),
-                             ("delete", "/api/server/tunnel")):
-            with self.subTest(path="%s %s" % (method.upper(), path)):
-                body = getattr(client, method)(
-                    path, headers=self.auth()).get_data(as_text=True)
+        making = self.client()
+        made = making.post("/api/server/tunnel", json=_block(),
+                           headers=self.auth())
+        self.assertEqual(made.status_code, 201, made.get_data(as_text=True))
+        gone = making.delete("/api/server/tunnel", headers=self.auth())
+        self.assertEqual(gone.status_code, 200, gone.get_data(as_text=True))
+
+        for what, reply in (("GET", read), ("POST", made),
+                            ("DELETE", gone)):
+            with self.subTest(route=what):
+                body = reply.get_data(as_text=True)
                 self.assertNotIn(fake.control_token, body)
                 self.assertNotIn("psk", body.lower())
+        # And the SOCKS credential the card exists to show IS in the
+        # read, so this test cannot pass by the answer being empty.
+        self.assertIn(_endpoint()["password"],
+                      read.get_data(as_text=True))
 
 
 # The page helpers the listener console's fences already built. Imported
@@ -915,6 +932,33 @@ class TestTheServerStrip(unittest.TestCase):
                                  "screen that is not the console's to "
                                  "write")
 
+    def test_the_strip_offers_the_way_out_of_a_refused_store(self):
+        # Review Focus 2's other half: a file that cannot run is a file
+        # an operator has to be able to get rid of, and the reason has to
+        # be where they are looking.
+        strip = _function("drawTunnelServer")
+        at = strip.index("unconfigured")
+        empty = strip[at:strip.index("return;", at)]
+
+        self.assertIn("store_refusal", empty,
+                      "the strip says 'No tunnel server yet' over a block "
+                      "it refused, and the reason is in the log")
+        self.assertIn("Remove", empty,
+                      "nothing says which control gets out of it")
+
+    def test_the_missing_range_tells_a_console_server_the_whole_truth(self):
+        # "Write the range into raccoon.yaml" is incomplete for a server
+        # this console created: the block needs the rest of its settings
+        # and `enabled: true`, and the file then owns the object.
+        strip = _function("drawTunnelServer")
+        at = strip.index("no shell port range")
+        band = strip[at:at + 1600]
+
+        self.assertIn('origin === "console"', band)
+        self.assertIn("enabled: true", band)
+        self.assertIn("Remove", band,
+                      "nothing says that Remove stops applying")
+
     def test_the_strip_does_not_claim_recording_when_there_is_no_range(self):
         # Recording needs both a transcript directory and a shell range,
         # the way the tunnel process decides it: a directory with no range
@@ -983,6 +1027,25 @@ class TestTheServerStrip(unittest.TestCase):
         for field in sorted(set(re.findall(r"\bsrv\.([a-z_]+)", strip))):
             with self.subTest(field="server." + field):
                 self.assertIn(field, server_keys)
+        # And the fake answered for the real one, so hold it to that. A
+        # key renamed in `TunnelSupervisor.status()` would otherwise
+        # leave every test in this file green while the strip drew
+        # `undefined` -- which is how `sessions` came to be missing from
+        # the fixture. `TestTheRowFixtureMatchesTheRealThing` in
+        # test_tunnel_gui does this for the endpoint rows; the server
+        # block had no equivalent.
+        from software.c2.tunnel.supervisor import TunnelSupervisor
+
+        real = TunnelSupervisor(
+            {"bind_host": "127.0.0.1", "bind_port": 8446,
+             "socks_port_first": 19050, "socks_port_last": 19099,
+             "keepalive_seconds": 30},
+            Path(tmp.name), managed=False).status()
+        for field in sorted(set(re.findall(r"\bsrv\.([a-z_]+)", strip))):
+            with self.subTest(real_field="server." + field):
+                self.assertIn(field, set(real),
+                              "the strip reads a field the real "
+                              "TunnelSupervisor.status() does not report")
 
 
 _ROW_FUNCTIONS = ["tunnelBytes", "tunnelRefusals", "tunnelEndpointHealth",
@@ -1299,6 +1362,350 @@ class TestTheHeaderPillAndTheOnePoll(unittest.TestCase):
 
         self.assertLess(page.index('id="tunnel-pill"'),
                         page.index('id="listener-pills"'))
+
+
+class TestWhatAStartAndStopRemember(_RouteCase):
+    """Decision 2, in the place it was missing.
+
+    The boot pass starts what the store says was serving, so the store
+    has to be told by every control that changes it -- not only by a
+    create that carried `start: true`. That left two holes, and they are
+    the two a reviewer found in the listener console on 2026-12-02 and
+    `_remember_whether_it_should_come_back` closed there: a server the
+    operator started from the console did not come back, and one they
+    deliberately stopped came back anyway, re-opening a port they had
+    closed on purpose.
+    """
+
+    def test_a_start_is_remembered(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+        self.assertFalse(self.stored_block()["enabled"])
+
+        client.post("/api/server/tunnel/start", headers=self.auth())
+
+        self.assertTrue(self.stored_block()["enabled"],
+                        "a server started from the console does not come "
+                        "back after a restart")
+
+    def test_a_stop_is_remembered(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=dict(_block(), start=True),
+                    headers=self.auth())
+        self.assertTrue(self.stored_block()["enabled"])
+
+        client.post("/api/server/tunnel/stop", headers=self.auth())
+
+        self.assertFalse(self.stored_block()["enabled"],
+                         "a port the operator deliberately closed is "
+                         "re-opened by the next restart")
+
+    def test_the_yaml_half_gains_no_copy_in_the_store(self):
+        # Or taking the block out of raccoon.yaml would stop working.
+        block = self.yaml_configures_one()
+        from software.c2.tunnel.supervisor import TunnelSupervisor
+
+        supervisor = TunnelSupervisor(block, self.data_dir)
+        self.addCleanup(supervisor.stop_all)
+        client = self.client(supervisor)
+
+        client.post("/api/server/tunnel/start", headers=self.auth())
+        client.post("/api/server/tunnel/stop", headers=self.auth())
+
+        self.assertEqual(self.stored_block(), {})
+
+
+class TestTheYamlHalfIsNotTheConsolesToTouch(_RouteCase):
+    """A stale store beside a live YAML block, which is a real deployment.
+
+    An operator who created a tunnel server in the console and later
+    wrote a `c2.tunnel_server` block with `enabled: true` has both. The
+    file wins -- that is the stated precedence -- and everything that
+    acts on the store has to notice.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.yaml = self.yaml_configures_one(_block(bind_port=18020))
+        save = server_mod.save_stored_tunnel
+        save(self.data_dir, dict(_block(bind_port=18021), enabled=True))
+
+    def _client(self):
+        from software.c2.tunnel.supervisor import TunnelSupervisor
+
+        supervisor = TunnelSupervisor(self.yaml, self.data_dir)
+        self.addCleanup(supervisor.stop_all)
+        return self.client(supervisor), supervisor
+
+    def test_the_boot_pass_does_not_start_it(self):
+        # A YAML block binds nothing at boot, which is what it has always
+        # done and what `docs/TUNNEL.md` states. The store beside it says
+        # `enabled: true` and must not speak for the file's server.
+        _client, supervisor = self._client()
+
+        refusal = server_mod.start_stored_tunnel(
+            supervisor, server_mod.load_stored_tunnel(self.data_dir))
+
+        self.assertIsNone(refusal)
+        self.assertEqual(supervisor.status()["state"], "stopped",
+                         "the deployment's own tunnel server was started "
+                         "at boot by a leftover file in the data "
+                         "directory")
+
+    def test_remove_is_refused_and_names_the_file(self):
+        client, _supervisor = self._client()
+
+        refused = client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(refused.status_code, 409,
+                         refused.get_data(as_text=True))
+        self.assertIn("raccoon.yaml", refused.get_json()["error"])
+
+    def test_the_answer_does_not_offer_remove(self):
+        client, _supervisor = self._client()
+
+        body = client.get("/api/server/tunnel",
+                          headers=self.auth()).get_json()
+
+        self.assertEqual(body["origin"], "yaml")
+        self.assertFalse(body["stored"],
+                         "the console offers Remove for a server the file "
+                         "owns, and Remove would appear to work")
+
+
+class TestACorruptStoreDoesNotTrapTheOperator(_RouteCase):
+    """Review Focus 2, past the part about booting.
+
+    A store the validator refuses leaves a deployment with no tunnel
+    server -- correctly. What must not happen is what happened: Create
+    refused because a file existed, Remove refused because the answer
+    said no file existed, and the reason in the log only.
+    """
+
+    def setUp(self):
+        import argparse
+
+        super().setUp()
+        self.addCleanup(server_mod.tunnel_store_refusal.clear)
+        server_mod.save_stored_tunnel(self.data_dir,
+                                      _block(bind_port=99999))
+        # Through the boot path, because that is where the store is
+        # validated: `create_app` is handed a supervisor, it does not
+        # build one. A test that skipped this would be asking the route
+        # about a world no deployment is in.
+        args = argparse.Namespace(config=None, no_manage_listeners=False,
+                                  data_dir=str(self.data_dir))
+        with self.assertLogs("raccoon.c2", level="WARNING"):
+            self.assertIsNone(server_mod._build_tunnel_supervisor(
+                args, argparse.ArgumentParser(), self.data_dir))
+
+    def test_the_answer_says_a_file_is_there_and_why_it_is_not_running(self):
+        body = self.client().get("/api/server/tunnel",
+                                 headers=self.auth()).get_json()
+
+        self.assertEqual(body["server"]["state"], "unconfigured")
+        self.assertTrue(body["stored"],
+                        "the console cannot offer Remove, because the "
+                        "answer says there is nothing to remove")
+        self.assertIn("bind_port", body["store_refusal"],
+                      "the reason is in the log and nowhere an operator "
+                      "looks")
+
+    def test_remove_clears_it(self):
+        client = self.client()
+
+        gone = client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(gone.status_code, 200, gone.get_data(as_text=True))
+        self.assertEqual(self.stored_block(), {})
+
+    def test_the_reason_is_not_logged_once_per_poll(self):
+        # A handler rather than `assertLogs`, which fails when nothing is
+        # logged -- and nothing logged is the right answer here.
+        # `assertNoLogs` is 3.10 and this project is 3.9.
+        import logging
+
+        seen = []
+        handler = logging.Handler(level=logging.WARNING)
+        handler.emit = seen.append
+        log = logging.getLogger("raccoon.c2")
+        log.addHandler(handler)
+        self.addCleanup(log.removeHandler, handler)
+        client = self.client()
+
+        for _ in range(5):
+            client.get("/api/server/tunnel", headers=self.auth())
+
+        refusals = [record for record in seen
+                    if server_mod.TUNNEL_STORE_FILE
+                    in str(record.getMessage())]
+        self.assertEqual(
+            refusals, [],
+            "a console left open writes this warning every poll: %d in "
+            "five reads" % len(refusals))
+
+
+class TestWhatConnectedMeans(_RouteCase):
+    """A disconnected endpoint is not one the stop is about to drop.
+
+    The child reports a row for every identity it has ever issued a port
+    to, connected or not -- that is why a disconnected identity keeps its
+    row. Counting them all under the words "connected now" overstates
+    what a stop costs, in the confirmation, in the strip and in the
+    event log.
+    """
+
+    def test_the_dropped_count_is_the_connected_ones(self):
+        from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
+        from software.tests.test_tunnel_gui import _endpoint
+
+        fake = _FakeTunnelSupervisor(endpoints=[
+            _endpoint("here"),
+            _endpoint("gone", port=19051, state="disconnected"),
+            _endpoint("away", port=19052, state="disconnected")])
+        client = self.client(fake)
+
+        body = client.post("/api/server/tunnel/stop",
+                           headers=self.auth()).get_json()
+
+        self.assertEqual(body["dropped"], 1,
+                         "two endpoints that were already gone are "
+                         "counted as dropped")
+        self.assertIn("1 was connected", body["detail"])
+
+    def test_the_page_counts_the_same_way(self):
+        for name in ("tunnelAction", "drawTunnelServer"):
+            with self.subTest(function=name):
+                body = _function(name)
+                self.assertIn('state === "connected"', body,
+                              "%s says 'connected now' about every row the "
+                              "child reports" % name)
+
+
+class TestTheBootFailureGoesAway(_RouteCase):
+    """A reason that outlives the thing it is about is a false alarm.
+
+    The strip drew "serving" and, under it, "did not come up" -- because
+    `tunnel_boot_failure` was cleared only by a boot pass, and there is
+    one of those per process.
+    """
+
+    def test_a_successful_start_clears_it(self):
+        from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
+
+        server_mod.tunnel_boot_failure["detail"] = "port 8446 was taken"
+        client = self.client(_FakeTunnelSupervisor(state="stopped"))
+
+        body = client.post("/api/server/tunnel/start",
+                           headers=self.auth()).get_json()
+
+        self.assertEqual(body["server"]["state"], "running")
+        self.assertEqual(
+            client.get("/api/server/tunnel",
+                       headers=self.auth()).get_json()["boot_failure"], "")
+
+    def test_a_remove_clears_it(self):
+        client = self.client()
+        client.post("/api/server/tunnel", json=_block(), headers=self.auth())
+        server_mod.tunnel_boot_failure["detail"] = "port 8446 was taken"
+
+        client.delete("/api/server/tunnel", headers=self.auth())
+
+        self.assertEqual(
+            client.get("/api/server/tunnel",
+                       headers=self.auth()).get_json()["boot_failure"], "")
+
+
+class TestTheConsoleIsBuiltForThisDeployment(_RouteCase):
+    """`--no-manage-listeners` means this server manages no children.
+
+    A create that spawned one anyway would be the console doing what the
+    launch flag says it cannot, and the next restart would report the
+    same object as `not managed`.
+    """
+
+    def test_a_create_on_an_unmanaged_server_spawns_nothing(self):
+        from software.c2.server import ServerCrypto, create_app
+
+        app = create_app(ServerCrypto(b"k" * 32), self.TOKEN, self.data_dir,
+                         manage_children=False)
+        client = app.test_client()
+        self.app = app
+
+        made = client.post("/api/server/tunnel",
+                           json=dict(_block(), start=True),
+                           headers=self.auth())
+
+        self.assertEqual(made.status_code, 201, made.get_data(as_text=True))
+        body = made.get_json()
+        self.assertEqual(body["server"]["state"], "unmanaged")
+        self.assertFalse(body["managed"])
+        self.assertIsNone(body["server"]["pid"],
+                          "a server told not to manage children spawned "
+                          "one from the console")
+
+
+class TestTheCacheCannotOutliveWhatItIsAbout(_RouteCase):
+    """A read in flight must not put the old state back.
+
+    `_tunnel_status` asks the child while holding nothing, so a GET that
+    started before a Start can finish after it and write the state from
+    before into the cache. The console then reports the opposite of what
+    the operator just did, for up to a second. Found by a reviewer on
+    2026-12-02.
+    """
+
+    def test_a_read_that_started_before_a_start_does_not_win(self):
+        from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
+
+        gate = threading.Event()
+        released = threading.Event()
+
+        class _Slow(_FakeTunnelSupervisor):
+            def status(self):
+                if not gate.is_set():
+                    gate.set()
+                    released.wait(5.0)
+                return super().status()
+
+        fake = _Slow(state="stopped")
+        client = self.client(fake)
+        slow = threading.Thread(
+            target=lambda: client.get("/api/server/tunnel",
+                                      headers=self.auth()))
+        slow.start()
+        self.assertTrue(gate.wait(5.0), "the slow read never started")
+
+        client.post("/api/server/tunnel/start", headers=self.auth())
+        released.set()
+        slow.join(5.0)
+
+        body = client.get("/api/server/tunnel",
+                          headers=self.auth()).get_json()
+        self.assertEqual(body["server"]["state"], "running",
+                         "a read that started before the start wrote the "
+                         "state from before it back into the cache")
+
+    def test_two_creates_at_once_leave_one_supervisor(self):
+        # Both can pass `tunnel_supervisor is None`, and the second
+        # overwrites the first on the app -- whose child then escapes the
+        # teardown holding the implant-facing port.
+        client = self.client()
+        answers = []
+
+        def create():
+            answers.append(client.post(
+                "/api/server/tunnel", json=dict(_block(), start=True),
+                headers=self.auth()).status_code)
+
+        both = [threading.Thread(target=create) for _ in range(2)]
+        for thread in both:
+            thread.start()
+        for thread in both:
+            thread.join(20.0)
+
+        self.assertEqual(sorted(answers), [201, 409],
+                         "two creates both succeeded: %s" % answers)
 
 
 if __name__ == "__main__":

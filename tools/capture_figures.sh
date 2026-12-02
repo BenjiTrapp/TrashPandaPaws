@@ -49,12 +49,15 @@ cleanup() {
   pkill -f "tools/demo_env.py --operator-port $C2_PORT " 2>/dev/null || true
   pkill -f "tools/scripted_model.py --port $MODEL_PORT " 2>/dev/null || true
   pkill -f "software.agent .*--bind-port $AGENT_PORT " 2>/dev/null || true
-  # The tunnel server child, by its own command line. `demo_env` stops it
-  # on SIGTERM, so this is for the run that was killed with -9: its SOCKS
-  # range is the fixed 19050-19099 and an orphan holding 19050 pushes the
-  # next capture's endpoint to 19051, which is a figure that disagrees
-  # with every number in docs/TUNNEL.md.
-  pkill -f "software.c2.tunnel --bind-host" 2>/dev/null || true
+  # The tunnel server child, by the SOCKS range `demo_env --with-tunnel`
+  # gives it and nothing else does. `demo_env` stops it on SIGTERM, so
+  # this is for the run that was killed with -9: an orphan holding 19050
+  # pushes the next capture's endpoint to 19051, which is a figure that
+  # disagrees with every number in docs/TUNNEL.md. Matched on the range
+  # rather than on `--bind-host`, which every tunnel server on this
+  # machine carries -- including a real one belonging to somebody's
+  # engagement.
+  pkill -f "software.c2.tunnel .*--socks-port-first 19050 " 2>/dev/null || true
 }
 trap cleanup EXIT
 cleanup

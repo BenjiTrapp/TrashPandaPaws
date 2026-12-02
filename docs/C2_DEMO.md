@@ -1259,7 +1259,8 @@ Two buttons, because a tunnel server on a privileged port may need
 something freeing first: **Create** and **Create and start**, and a start
 that fails leaves the server created and says why. It lives in
 `data_dir/tunnel-server.json`, owner-readable only, and **comes back
-serving** after a restart.
+serving** after a restart — *Start* and *Stop* write that answer back, so
+a port closed on purpose stays closed.
 
 **No shell port is opened from here, and the form says so before you
 press anything.** A shell port is a **root shell on the implant host**:

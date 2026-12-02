@@ -301,12 +301,17 @@ class TestNothingIsLeftHoldingAPort(unittest.TestCase):
                          "server spawns three kinds of child -- the "
                          "listeners, the tunnel server and the gsocket "
                          "carriers" % teardown.count(".stop_all()"))
+        # Word-ish boundaries, because "supervisor" is a substring of
+        # both of the other two names and a bare `assertIn` for it can
+        # never fail. That is the second way this fence was accidentally
+        # tautological in one day.
         for which in ("tunnel_supervisor", "carrier_supervisor",
                       "supervisor"):
             with self.subTest(supervisor=which):
-                self.assertIn(which, teardown,
-                              "%s is not even mentioned where the team "
-                              "server stops" % which)
+                self.assertRegex(
+                    teardown, r"(?<![A-Za-z_])%s(?![A-Za-z_])" % which,
+                    "%s is not even mentioned where the team server "
+                    "stops" % which)
 
     def test_it_reads_the_supervisor_the_routes_may_have_built(self):
         # `api_listener_create` builds one on demand when a server was

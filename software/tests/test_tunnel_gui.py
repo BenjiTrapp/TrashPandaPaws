@@ -1636,18 +1636,23 @@ class TestTheTunnelPanel(unittest.TestCase):
         # on the attribute.
         view = self.page[self.page.index('<div id="tunnel-view"'):]
         view = view[:view.index('<div class="lc-table-wrap">')]
+        # Every handler in both, not only the ones whose name contains
+        # "tunnel": the first version skipped the rest, so an
+        # interpolated handler under any other name passed.
+        seen = 0
         for where, text in (("the toolbar", view),
                             ("the console's own script", self.body)):
             for found in re.finditer(r"""onclick=\\?["']([^"']*)""", text):
                 handler = found.group(1)
-                if "tunnel" not in handler.lower():
-                    continue
+                seen += 1
                 with self.subTest(where=where, handler=handler):
-                    for interpolation in ("' +", "+ '", "${", "row."):
+                    for interpolation in ("' +", "+ '", "${", "row.",
+                                          "identity"):
                         self.assertNotIn(
                             interpolation, handler,
                             "a handler body is built around a value from "
                             "outside this process")
+        self.assertGreater(seen, 0, "this swept nothing")
 
     def test_the_panel_names_the_socks_credential_for_proxychains(self):
         # The port authenticates per RFC 1929, so the operator needs the

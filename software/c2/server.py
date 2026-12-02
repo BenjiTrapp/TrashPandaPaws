@@ -687,6 +687,13 @@ yaml_tunnel_block = {}
 # started", which is true and says nothing.
 tunnel_boot_failure = {}
 
+# Why the stored block is not running, when there is one and it is not.
+# Logged as well, but a log is not where an operator looks: with this
+# empty the console said "No tunnel server yet" over a file that exists,
+# refused Create because one existed, and refused Remove because the
+# answer said none did. Found by a reviewer on 2026-12-02.
+tunnel_store_refusal = {}
+
 # What the console may not write, and why. The shell port range is a root
 # shell on the implant host: `configs/raccoon.yaml` carries the warning,
 # the absence of the range IS the switch, and `docs/TUNNEL.md` promises
@@ -707,7 +714,7 @@ _TUNNEL_SHELL_REFUSAL = (
     "range is reported as the reason, not fixed behind your back.")
 
 
-def load_stored_tunnel(data_dir) -> dict:
+def load_stored_tunnel(data_dir, warn=True) -> dict:
     """The tunnel server block the console wrote, or `{}`.
 
     Never raises, for the reason `load_stored_listeners` does not: a file
@@ -715,29 +722,38 @@ def load_stored_tunnel(data_dir) -> dict:
     edited by hand all reach this function, and the worst outcome
     available is a team server that will not start because a convenience
     file is malformed.
+
+    `warn=False` for the callers that run on every request. The answer
+    `/api/server/tunnel` builds reports whether a file is there, and a
+    console left open asks that every two seconds -- so an unreadable
+    file wrote one warning per poll per open tab into a log it belongs in
+    once. Found by a reviewer on 2026-12-02.
     """
+    def complain(message, *args):
+        if warn:
+            logger.warning(message, *args)
+
     path = Path(data_dir) / TUNNEL_STORE_FILE
     try:
         raw = path.read_text()
     except FileNotFoundError:
         return {}
     except OSError as exc:
-        logger.warning("%s could not be read (%s); the tunnel server "
-                       "created in the console is not in this server's "
-                       "inventory", TUNNEL_STORE_FILE, exc)
+        complain("%s could not be read (%s); the tunnel server created in "
+                 "the console is not in this server's inventory",
+                 TUNNEL_STORE_FILE, exc)
         return {}
     try:
         block = json.loads(raw)
     except ValueError as exc:
-        logger.warning("%s is not readable as JSON (%s); the tunnel server "
-                       "created in the console is not in this server's "
-                       "inventory", TUNNEL_STORE_FILE, exc)
+        complain("%s is not readable as JSON (%s); the tunnel server "
+                 "created in the console is not in this server's inventory",
+                 TUNNEL_STORE_FILE, exc)
         return {}
     if not isinstance(block, dict):
-        logger.warning("%s holds %s, not a block of settings; the tunnel "
-                       "server created in the console is not in this "
-                       "server's inventory", TUNNEL_STORE_FILE,
-                       type(block).__name__)
+        complain("%s holds %s, not a block of settings; the tunnel server "
+                 "created in the console is not in this server's inventory",
+                 TUNNEL_STORE_FILE, type(block).__name__)
         return {}
     return block
 
@@ -800,9 +816,11 @@ def tunnel_block_from(config, stored, strict=False):
             raise ValueError(refusal)
         logger.warning("%s: %s The stored tunnel server is not in this "
                        "server's inventory", TUNNEL_STORE_FILE, refusal)
+        tunnel_store_refusal["detail"] = refusal
         tunnel_origin["origin"] = ""
         return None
 
+    tunnel_store_refusal.pop("detail", None)
     try:
         # `enabled` forced on, because in the store it does not mean what
         # it means in the YAML. There it is the switch -- a block ships
@@ -820,6 +838,7 @@ def tunnel_block_from(config, stored, strict=False):
         logger.warning("the tunnel server in %s was refused and is not in "
                        "this server's inventory: %s",
                        TUNNEL_STORE_FILE, exc)
+        tunnel_store_refusal["detail"] = str(exc)
         tunnel_origin["origin"] = ""
         return None
     tunnel_origin["origin"] = "console" if block is not None else ""
@@ -844,6 +863,16 @@ def start_stored_tunnel(supervisor, stored):
     if not isinstance(stored, dict) or not stored.get("enabled"):
         return None
     if supervisor is None:
+        return None
+    if tunnel_origin.get("origin") != "console":
+        # The deployment's own block is live, so this supervisor is the
+        # file's and not the store's -- and a YAML block binds nothing at
+        # boot, which is what it has always done and what
+        # `docs/TUNNEL.md` states. An operator who created a tunnel
+        # server in the console and later wrote a `c2.tunnel_server`
+        # block has both halves on disk, and without this check the
+        # leftover file spoke for the file's server. Found by a reviewer
+        # on 2026-12-02.
         return None
     try:
         supervisor.start()
@@ -1965,7 +1994,7 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
                operator_port: Optional[int] = None,
                listener_token: Optional[str] = None,
                supervisor=None, tunnel_supervisor=None,
-               carrier_supervisor=None) -> Flask:
+               carrier_supervisor=None, manage_children=True) -> Flask:
     # The floors a previous process recorded. Here rather than in
     # `_load_state`, because `create_app` is what every entry point goes
     # through -- the CLI, the tests and the lab -- and a floor that only
@@ -2448,6 +2477,13 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     # handed -- a tunnel child left behind holds the implant-facing port
     # and every build's PSK in memory.
     app.raccoon_tunnel_supervisor = tunnel_supervisor
+    # Whether a create route may spawn a process at all. The supervisors
+    # `main()` builds carry this already, from `--no-manage-listeners`;
+    # the ones a create builds did not, so a server whose own help text
+    # says it will "refuse to start or stop" them spawned one anyway --
+    # and reported it as `not managed` after the next restart. Found by a
+    # reviewer on 2026-12-02.
+    manage_children = bool(manage_children)
 
     def _listener_rows():
         now = time.time()
@@ -2712,7 +2748,8 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             from software.c2.listeners.supervisor import Supervisor
 
             supervisor = Supervisor([], listener_token=listener_token,
-                                    server_header=server_banner())
+                                    server_header=server_banner(),
+                                    managed=manage_children)
             # Published on the app, because `main()`'s teardown has to
             # stop the supervisor this server is *using* and not the one
             # it was handed at startup -- which here was None.
@@ -2923,7 +2960,17 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     # shows up on the next tick and long enough that the readers collapse
     # into one ask.
     _TUNNEL_CACHE_SECONDS = 1.0
-    _tunnel_listing = {"at": 0.0, "state": None}
+    # `gen` counts invalidations. A read asks the child while holding
+    # nothing, so a GET that started before a Start can return after it
+    # and write the state from *before* back into the cache -- and the
+    # console then reports the opposite of what the operator just did,
+    # for as long as the cache lives. The generation it started under is
+    # the test for that. Found by a reviewer on 2026-12-02.
+    _tunnel_listing = {"at": 0.0, "state": None, "gen": 0}
+
+    def _tunnel_forget_the_listing():
+        _tunnel_listing["state"] = None
+        _tunnel_listing["gen"] += 1
 
     def _tunnel_status(fresh=False):
         """`status()`, at most once a second. `fresh` right after a change.
@@ -2936,9 +2983,14 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         held = _tunnel_listing["state"]
         if fresh or held is None \
                 or now - _tunnel_listing["at"] >= _TUNNEL_CACHE_SECONDS:
+            generation = _tunnel_listing["gen"]
             held = tunnel_supervisor.status()
-            _tunnel_listing["at"] = now
-            _tunnel_listing["state"] = held
+            if _tunnel_listing["gen"] == generation:
+                # Nothing changed the state while this call was out. The
+                # timestamp is taken now rather than before the call, so
+                # the age of the answer is the age of the answer.
+                _tunnel_listing["at"] = time.time()
+                _tunnel_listing["state"] = held
         # A copy of what the callers mutate -- the top level, which each
         # of them pops `endpoints` off, and that list. The rows inside are
         # read and copied by `_tunnel_row`, never written.
@@ -2946,13 +2998,37 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         out["endpoints"] = [dict(row) for row in held.get("endpoints") or []]
         return out
 
+    # One create at a time. Two tabs pressing Create and start together
+    # could both pass the `tunnel_supervisor is None` check below; the
+    # second supervisor then replaced the first on the app, and the
+    # first's child escaped the teardown holding the implant-facing port
+    # and every build's PSK in memory. Found by a reviewer on
+    # 2026-12-02.
+    _tunnel_create_lock = threading.Lock()
+
+    def _tunnel_is_removable():
+        """Whether *Remove* can act, and therefore whether to offer it.
+
+        A file in the data directory **and** the file half not owning
+        this object. Both halves matter: a `c2.tunnel_server` block comes
+        straight back on the next start, so removing the store under it
+        would appear to work and change nothing; and a stored block the
+        validator refused is still a file an operator has to be able to
+        get rid of, which is the trap this closes -- Create refused
+        because a file existed, Remove was not offered because the answer
+        said none did, and the only way out was `rm`. Found by a reviewer
+        on 2026-12-02.
+        """
+        if yaml_tunnel_block:
+            return False
+        return bool(load_stored_tunnel(data_dir, warn=False))
+
     def _tunnel_answer(state, **extra):
         """The shape every tunnel route answers in.
 
         `origin` and `stored` are what the console's server strip reads
         to know which half configured this object and therefore which of
-        its controls can work: Remove acts on the store only, and a
-        deployment whose file owns the tunnel server has no Remove.
+        its controls can work.
         """
         rows = [_tunnel_row(row) for row in state.pop("endpoints", None) or []]
         answer = {
@@ -2960,8 +3036,9 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             "endpoints": rows,
             "managed": bool(state.get("can_control")),
             "origin": tunnel_origin.get("origin", ""),
-            "stored": bool(load_stored_tunnel(data_dir)),
+            "stored": _tunnel_is_removable(),
             "boot_failure": tunnel_boot_failure.get("detail", ""),
+            "store_refusal": tunnel_store_refusal.get("detail", ""),
             "detail": "" if state.get("can_control")
                       else state.get("detail", ""),
         }
@@ -2969,6 +3046,9 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         return answer
 
     def _tunnel_unconfigured_answer():
+        # `stored` is read off the disk here too. It used to be a literal
+        # `False`, which is what made a refused store unremovable.
+        refusal = tunnel_store_refusal.get("detail", "")
         return {
             "server": {"state": "unconfigured", "can_control": False,
                        "detail": _TUNNEL_UNCONFIGURED, "pid": None,
@@ -2976,8 +3056,9 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             "endpoints": [],
             "managed": False,
             "origin": "",
-            "stored": False,
+            "stored": _tunnel_is_removable(),
             "boot_failure": tunnel_boot_failure.get("detail", ""),
+            "store_refusal": refusal,
             "detail": _TUNNEL_UNCONFIGURED,
         }
 
@@ -3011,12 +3092,17 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         reason rather than fixed behind the operator's back. Asking for
         one here is refused by field name.
         """
-        nonlocal tunnel_supervisor
-
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify({"error": "this route takes a JSON object "
                                      "describing one tunnel server"}), 400
+        with _tunnel_create_lock:
+            return _create_the_tunnel_server(body)
+
+    def _create_the_tunnel_server(body):
+        """The body of the create, under `_tunnel_create_lock`."""
+        nonlocal tunnel_supervisor
+
         if yaml_tunnel_block:
             return jsonify({"error": _TUNNEL_IS_THE_DEPLOYMENTS
                             % "A second one created"}), 409
@@ -3055,7 +3141,8 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             # asking.
             from software.c2.tunnel.supervisor import TunnelSupervisor
 
-            tunnel_supervisor = TunnelSupervisor(made, data_dir)
+            tunnel_supervisor = TunnelSupervisor(made, data_dir,
+                                                 managed=manage_children)
             # Published, because `main()`'s teardown has to stop the
             # supervisor this server is *using* and not the one it was
             # handed at startup -- which here was None, and a tunnel child
@@ -3080,7 +3167,18 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
                 logger.info("%s", start_refused)
             else:
                 stored["enabled"] = True
-        save_stored_tunnel(data_dir, stored)
+        try:
+            save_stored_tunnel(data_dir, stored)
+        except OSError as exc:
+            # The child is running by now, so a 500 here would answer
+            # "failed" about a tunnel server that exists and is serving.
+            # Said as what it is: created, and not remembered.
+            logger.warning("the tunnel server could not be written to %s "
+                           "(%s)", TUNNEL_STORE_FILE, exc)
+            start_refused = ("the tunnel server was created but could not "
+                             "be written to %s (%s), so it will not come "
+                             "back after a restart"
+                             % (TUNNEL_STORE_FILE, exc))
         _log_event("TUNNEL", "server created on %s:%d%s"
                    % (made["bind_host"], made["bind_port"],
                       " and started" if stored["enabled"] else ""))
@@ -3100,10 +3198,15 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         """
         nonlocal tunnel_supervisor
 
-        if not load_stored_tunnel(data_dir):
-            if yaml_tunnel_block:
-                return jsonify({"error": _TUNNEL_IS_THE_DEPLOYMENTS
-                                % "Removing it"}), 409
+        # The file half first, and not only when the store is empty: an
+        # operator who created one in the console and later wrote a
+        # `c2.tunnel_server` block has both on disk, and Remove would
+        # then have taken away the file's server until the next restart.
+        # Found by a reviewer on 2026-12-02.
+        if yaml_tunnel_block:
+            return jsonify({"error": _TUNNEL_IS_THE_DEPLOYMENTS
+                            % "Removing it"}), 409
+        if not load_stored_tunnel(data_dir, warn=False):
             return jsonify({"error": "no tunnel server was created "
                                      "here"}), 404
         if tunnel_supervisor is not None:
@@ -3118,10 +3221,43 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         tunnel_supervisor = None
         app.raccoon_tunnel_supervisor = None
         tunnel_origin["origin"] = ""
-        _tunnel_listing["state"] = None
+        # Both reasons go with the object they were about. Left behind,
+        # the empty state carried a red "did not come up" about a server
+        # that no longer exists.
+        tunnel_boot_failure.pop("detail", None)
+        tunnel_store_refusal.pop("detail", None)
+        _tunnel_forget_the_listing()
         _log_event("TUNNEL", "server removed")
         return jsonify({"removed": True,
                         "detail": _TUNNEL_UNCONFIGURED})
+
+    def _remember_whether_the_tunnel_should_come_back(serving):
+        """Record in the store that this tunnel server was (not) serving.
+
+        The boot pass starts what the store says was serving, so the
+        store has to be told by every control that changes it. It was
+        written only by a create that carried `start: true`.
+
+        Only the console's own: `tunnel_origin` has to say `console`, or
+        a configured tunnel server would gain a copy of itself in the
+        data directory and taking its block out of `raccoon.yaml` would
+        stop working.
+        """
+        if tunnel_origin.get("origin") != "console":
+            return
+        stored = load_stored_tunnel(data_dir, warn=False)
+        if not stored or bool(stored.get("enabled")) == bool(serving):
+            return
+        stored["enabled"] = bool(serving)
+        try:
+            save_stored_tunnel(data_dir, stored)
+        except OSError as exc:
+            # Said, not raised: the process this is about is running or
+            # stopped either way, and the control the operator pressed
+            # worked. What is lost is what the next restart does.
+            logger.warning("the tunnel server's state could not be written "
+                           "to %s (%s), so a restart will not agree with "
+                           "what is running now", TUNNEL_STORE_FILE, exc)
 
     @app.route("/api/server/tunnel/<action>", methods=["POST"])
     @require_auth
@@ -3142,9 +3278,18 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         # there is nothing left to count -- and the number is what makes
         # the sentence below true for this deployment rather than a
         # general warning.
+        # The ones a stop actually drops: the child reports a row for
+        # every identity it has issued a port to, and a disconnected
+        # identity keeps its row on purpose. Counting those under the
+        # words "connected now" overstated what a stop costs -- two rows
+        # that were already gone read as "2 were connected". Found by a
+        # reviewer on 2026-12-02.
         dropped = 0
         if action == "stop":
-            dropped = len(tunnel_supervisor.status().get("endpoints") or [])
+            dropped = len([row
+                           for row in tunnel_supervisor.status()
+                           .get("endpoints") or []
+                           if row.get("state") == "connected"])
         try:
             state = (tunnel_supervisor.start() if action == "start"
                      else tunnel_supervisor.stop())
@@ -3159,7 +3304,20 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         # replaced with `state`: the answer below pops `endpoints` off it,
         # and a cache holding a popped dict would report a running server
         # with no endpoints for a second.
-        _tunnel_listing["state"] = None
+        _tunnel_forget_the_listing()
+        # What the next restart should do with it. Only the console's
+        # half: a configured tunnel server must not quietly gain a copy
+        # in the store, or taking the block out of `raccoon.yaml` would
+        # stop working. Without this, a server started from the console
+        # did not come back and one deliberately stopped came back
+        # anyway -- the two holes a reviewer found in the listener
+        # console on the same day, repeated here.
+        _remember_whether_the_tunnel_should_come_back(action == "start")
+        if action == "start":
+            # The reason it did not come up at boot is about a start that
+            # has now succeeded. Left behind, the strip drew "serving"
+            # and, under it, a red "did not come up".
+            tunnel_boot_failure.pop("detail", None)
         rows = [_tunnel_row(row) for row in state.pop("endpoints", None) or []]
         if action == "stop" and not dropped:
             # The commonest case once stopping became a console action
@@ -11396,6 +11554,13 @@ function showListenerConsole(name){
       + "draw the console");
     return;
   }
+  // The other console first. Both hide `#content` and both are siblings
+  // of it, so two shown at once stack -- and switching back to Terminal
+  // from either one left the other on screen over the agent view. Found
+  // by a reviewer on 2026-12-02; `showTunnelConsole` had the guard and
+  // this one did not.
+  const other = document.getElementById("tunnel-view");
+  if(other) other.hidden = true;
   // Hidden, not emptied: those children are what `renderAgentView` wrote
   // and they are what comes back.
   content.style.display = "none";
@@ -11410,6 +11575,10 @@ function hideListenerConsole(){
   const content = document.querySelector("#content");
   const view = document.getElementById("listener-view");
   if(view) view.hidden = true;
+  // And the tunnel's, so Terminal means the terminal whichever console
+  // the operator pressed it from.
+  const other = document.getElementById("tunnel-view");
+  if(other) other.hidden = true;
   if(content) content.style.display = "";
   startListenerPoll();
 }
@@ -11522,6 +11691,13 @@ let tunnelRowsCache = [];
 let tunnelServerCache = {};
 let tunnelDataCache = {};
 let tunnelSort = {key: "identity", down: false};
+// How many endpoints the last stop dropped, so the empty table can say
+// it. A stopped server reports no endpoints at all, so the rows are gone
+// and there is nothing left to read the number off; the toast that said
+// it is gone in seven seconds, and this is the question an operator
+// comes back to. Cleared when the server is running again, because by
+// then it is about a previous life of the process.
+let tunnelDropped = 0;
 
 function tunnelBytes(n){
   const v = Number(n || 0);
@@ -11622,7 +11798,19 @@ function drawTunnelServer(srv, rows, data){
   if(!box) return;
   if(srv.state === "unconfigured" || !srv.state){
     box.innerHTML = '<div class="tc-facts"><span><b>No tunnel server</b></span></div>'
-      + '<div class="tc-note">' + esc(String(data.detail || "")) + '</div>';
+      + '<div class="tc-note">' + esc(String(data.detail || "")) + '</div>'
+      // Why the file in the data directory is not running one, when
+      // there is a file and it is not. Without this the console said
+      // "No tunnel server yet" over a block it had refused, offered
+      // Create (which the route refuses, because a file exists) and the
+      // reason was in the log. *Remove* is what gets out of it.
+      + (data.store_refusal
+         ? '<div class="tc-fail">' + esc(String(data.store_refusal))
+           + ' &mdash; press Remove to clear it.</div>'
+         : '')
+      + (data.boot_failure
+         ? '<div class="tc-fail">' + esc(String(data.boot_failure)) + '</div>'
+         : '');
     return;
   }
   // The same mapping the listener table reads, asked rather than copied:
@@ -11631,6 +11819,9 @@ function drawTunnelServer(srv, rows, data){
   // of that would be a second thing to keep in step.
   const health = listenerHealth(srv);
   const running = srv.state === "running";
+  // What a stop would drop, which is not every row: a disconnected
+  // identity keeps its row on purpose, because it keeps its port.
+  const live = (rows || []).filter(r => r.state === "connected").length;
   const hasRange = srv.shell_port_first != null && srv.shell_port_last != null;
   // Recording is a fact about the deployment and needs both halves, the
   // way the tunnel process decides it: a transcript directory with no
@@ -11664,9 +11855,9 @@ function drawTunnelServer(srv, rows, data){
     facts.push('<span class="tc-rec">' + ico("rec") + ' recording</span>');
   }
   let html = '<div class="tc-facts">' + facts.join("") + '</div>';
-  if(running && rows.length){
+  if(running && live){
     html += '<div class="tc-note">Stopping it drops every endpoint at once '
-      + '&mdash; ' + esc(String(rows.length)) + ' connected now.</div>';
+      + '&mdash; ' + esc(String(live)) + ' connected now.</div>';
   }
   // The one setting this console will not write, said in the one place
   // an operator looks for it. No field, because a field that cannot work
@@ -11678,7 +11869,19 @@ function drawTunnelServer(srv, rows, data){
       + 'shell on the implant host</b>, so it is switched on by writing '
       + 'shell_port_first and shell_port_last into the c2.tunnel_server '
       + 'block of raccoon.yaml and restarting the team server. It is not '
-      + 'set from here.</div>';
+      + 'set from here.'
+      // The whole instruction for a server this console created, which
+      // the sentence above is not: that block has to carry the rest of
+      // the settings and `enabled: true`, and the file half then owns
+      // the object -- so Remove stops applying to it. Said here rather
+      // than discovered afterwards.
+      + (data.origin === "console"
+         ? ' This one was created here, so that block has to carry its '
+           + 'bind_port and SOCKS range as well, and enabled: true. The '
+           + 'file then owns it: Remove in this console no longer '
+           + 'applies.'
+         : '')
+      + '</div>';
   } else if(!srv.shell_transcripts){
     html += '<div class="tc-miss"><b>shell sessions are not recorded</b> '
       + '&mdash; add shell_transcript_dir to the c2.tunnel_server block '
@@ -11708,12 +11911,24 @@ function drawTunnelRows(rows){
   }
   if(!ordered.length){
     const srv = tunnelServerCache || {};
+    // A stopped server reports no endpoints, so every row goes at once
+    // and the table cannot show what happened to them. It says it
+    // instead, and keeps saying it for as long as the server is
+    // stopped: a toast is gone in seven seconds and this is the
+    // question an operator comes back to.
     body.innerHTML = '<tr><td colspan="8" class="lc-empty">'
       + (srv.state === "running"
          ? 'No endpoint has dialled in yet. An endpoint is one agent\'s '
            + 'tunnel: task an agent `tunnel start` and its row appears at '
            + 'that agent\'s next check-in.'
-         : 'No endpoints. They dial in to a running tunnel server.')
+         : tunnelDropped
+           ? 'No endpoints. Stopping the tunnel server dropped the '
+             + esc(String(tunnelDropped)) + ' that '
+             + (tunnelDropped === 1 ? 'was' : 'were')
+             + ' connected; each one needs `tunnel start` tasked to its '
+             + 'agent again, which takes effect at that agent\'s next '
+             + 'check-in.'
+           : 'No endpoints. They dial in to a running tunnel server.')
       + '</td></tr>';
   } else {
     body.innerHTML = ordered
@@ -12000,6 +12215,7 @@ async function refreshTunnel(){
   }
   tunnelDataCache = data;
   tunnelServerCache = data.server || {};
+  if(tunnelServerCache.state === "running") tunnelDropped = 0;
   drawTunnelServer(tunnelServerCache, data.endpoints || [], data);
   drawTunnelRows(data.endpoints || []);
   tunnelDrawPill(tunnelServerCache, data.endpoints || [], data);
@@ -12031,6 +12247,8 @@ function hideTunnelConsole(){
   const content = document.querySelector("#content");
   const view = document.getElementById("tunnel-view");
   if(view) view.hidden = true;
+  const other = document.getElementById("listener-view");
+  if(other) other.hidden = true;
   if(content) content.style.display = "";
   startListenerPoll();
 }
@@ -12051,7 +12269,11 @@ function tunnelConsoleOpen(){
 async function tunnelAction(action){
   const srv = tunnelServerCache || {};
   if(!srv.state || srv.state === "unconfigured") return;
-  const count = (tunnelRowsCache || []).length;
+  // The connected ones, which is what the server counts for `dropped`
+  // and what the sentence claims. Counting every row said "2 were
+  // connected" about two endpoints that were already gone.
+  const count = (tunnelRowsCache || [])
+    .filter(r => r.state === "connected").length;
   // Asked before anything is sent: this is the one control here that
   // takes something away from every operator at once, and the number is
   // what makes the warning true for this deployment rather than general.
@@ -12067,8 +12289,14 @@ async function tunnelAction(action){
     if(!r.ok){
       toast("error", "Tunnel server " + action,
             esc(body.error || "refused"), 9000);
-    } else if(body.detail){
-      toast("ok", "Tunnel server " + action, esc(body.detail), 7000);
+    } else {
+      if(action === "stop") tunnelDropped = Number(body.dropped || 0);
+      // "success" and not "ok": the toast styles are info, success,
+      // warning and error, and an unknown tone falls back to the info
+      // icon -- which is the wrong icon for "that worked".
+      if(body.detail){
+        toast("success", "Tunnel server " + action, esc(body.detail), 7000);
+      }
     }
   } catch(e) {
     toast("error", "Tunnel server " + action,
@@ -12088,7 +12316,7 @@ async function tunnelEndpointAction(action){
     if(!r.ok){
       toast("error", "Endpoint " + action, esc(body.error || "refused"), 9000);
     } else if(body.detail){
-      toast("ok", "Endpoint " + action, esc(body.detail), 9000);
+      toast("success", "Endpoint " + action, esc(body.detail), 9000);
     }
   } catch(e) {
     toast("error", "Endpoint " + action, esc(String(e.message || e)), 8000);
@@ -15955,28 +16183,8 @@ def main():
                      listener_token=os.environ.get("RACCOON_LISTENER_TOKEN"),
                      supervisor=supervisor,
                      tunnel_supervisor=tunnel_supervisor,
-                     carrier_supervisor=carrier_supervisor)
-
-    # The tunnel server the console had serving, for the same reason the
-    # listeners' pass exists. Only the console's: a YAML block with
-    # `enabled: true` still binds nothing at boot, which is what it has
-    # always done.
-    if tunnel_supervisor is not None:
-        refusal = start_stored_tunnel(tunnel_supervisor,
-                                      load_stored_tunnel(data_dir))
-        if refusal:
-            logger.warning("%s", refusal)
-
-    # The listeners the console had serving when this server last ran.
-    # Only the console's: a YAML listener with `enabled: true` still binds
-    # nothing at boot, which is what it has always done and what
-    # docs/LISTENERS.md promises. Every refusal is logged and none is
-    # fatal -- one port taken at boot must not keep an operator out of
-    # their own team server.
-    if supervisor is not None:
-        for refusal in start_stored_listeners(
-                supervisor, load_stored_listeners(data_dir)):
-            logger.warning("%s", refusal)
+                     carrier_supervisor=carrier_supervisor,
+                     manage_children=not args.no_manage_listeners)
 
     if not split:
         network = (f"  Listen:   {proto}://{args.host}:{args.port}"
@@ -16028,6 +16236,30 @@ def main():
     # module state, and the policy in create_app tells the sockets apart.
     servers = [make_server(host, port, app, threaded=True, ssl_context=ssl_ctx)
                for host, port in listeners]
+
+    # The boot passes, after the sockets are bound and not before. A
+    # `make_server` that cannot bind raises out of `main` with no
+    # teardown -- the `try/finally` below covers `serve_forever` only --
+    # so a child spawned above it was orphaned holding the
+    # implant-facing port and every build's PSK in memory. Reproduced by
+    # a reviewer on 2026-12-02 by holding the beacon port.
+    #
+    # Only the console's half, in both cases: a block in
+    # `configs/raccoon.yaml` with `enabled: true` still binds nothing at
+    # boot, which is what it has always done and what docs/LISTENERS.md
+    # and docs/TUNNEL.md both state. Every refusal is logged and none is
+    # fatal -- one port taken at boot must not keep an operator out of
+    # their own team server.
+    if tunnel_supervisor is not None:
+        refusal = start_stored_tunnel(tunnel_supervisor,
+                                      load_stored_tunnel(data_dir))
+        if refusal:
+            logger.warning("%s", refusal)
+    if supervisor is not None:
+        for refusal in start_stored_listeners(
+                supervisor, load_stored_listeners(data_dir)):
+            logger.warning("%s", refusal)
+
     for extra in servers[1:]:
         threading.Thread(target=extra.serve_forever, daemon=True).start()
     # SIGTERM, so the teardown below runs at all. It lives in a `finally`
