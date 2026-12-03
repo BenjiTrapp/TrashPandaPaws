@@ -854,6 +854,25 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
                 self.assertIn(word, self.guide.lower(),
                               "the guide does not say what %s means" % word)
 
+    def test_the_demo_shows_the_crowned_row(self):
+        flat = " ".join(self.demo.split()).lower()
+        start = flat.index("## 20. the tunnel console")
+        section = flat[start:flat.index(" ## 21.", start)]
+        for claim, what in (
+                ("crown", "the mark the figure now carries"),
+                ("drop-box", "what it marks"),
+                ("no beacon above it", "what the endpoint reports"),
+                ("gold", "how it is drawn")):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, section,
+                              "%s: %r is not in section 20" % (what, claim))
+        # The figure is only a crowned one because the demo's endpoint
+        # announces itself; if that stops, the sentence under the figure
+        # describes a picture that is no longer there.
+        demo_env = (Path(__file__).resolve().parents[2]
+                    / "tools" / "demo_env.py").read_text()
+        self.assertIn("standalone=True", demo_env)
+
     def test_the_demo_shows_the_tunnel_console(self):
         self.assertIn("screenshots/27_tunnel_console.png", self.demo)
         self.assertIn("screenshots/28_tunnel_new.png", self.demo)
@@ -1849,6 +1868,94 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
         self.assertFalse(" ".join(needle.split()).lower() in self.doc,
                          "%s: %r should no longer be in docs/TUNNEL.md"
                          % (what, needle))
+
+    # The drop-box's crown, which the console draws and this page has to
+    # explain. Asserted inside *The shape of the console* and not across
+    # the whole page: "no beacon above it" and "drop-box" already turn up
+    # in half a dozen other places, so a page-wide match would stay green
+    # with the crown's paragraph deleted.
+    def console_section(self):
+        start = self.doc.index("### the shape of the console")
+        # `doc` is one flattened line: the section ends at the next
+        # second-level heading.
+        end = self.doc.index(" ## ", start)
+        return self.doc[start:end]
+
+    def test_the_guide_says_what_the_crown_means(self):
+        section = self.console_section()
+        for claim, what in (
+                ("crown", "that the console draws one"),
+                ("drop-box", "what it marks, in the project's own word"),
+                ("no beacon above it", "the one thing the endpoint reports"),
+                ("`features`", "where the endpoint reports it"),
+                ("standalone", "the word it reports"),
+                ("`hello`", "that it is the endpoint's own announcement")):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, section,
+                              "%s: %r is not in The shape of the console"
+                              % (what, claim))
+        # And why it reads the report rather than the link: the link is
+        # unlinked for an ordinary host whose beacon has not checked in
+        # yet, so a crown read off it lands on the wrong row.
+        self.assertIn("has not checked in yet", section,
+                      "the section does not name the host a crown read "
+                      "off the link would wrongly land on")
+        # The claims are true of the code, not only of the sentence: the
+        # endpoint the unit starts announces the word, and the console
+        # reads that word and the link not at all.
+        standalone = (REPO / "software" / "c2"
+                      / "tunnel_standalone.py").read_text()
+        self.assertIn("standalone=True", standalone,
+                      "the unit the guide names no longer starts the "
+                      "endpoint as standalone")
+        console = (REPO / "software" / "c2" / "server.py").read_text()
+        predicate = console[console.index("function tunnelIsDropBox"):]
+        predicate = predicate[:predicate.index("\n}\n")]
+        self.assertIn('indexOf("standalone")', predicate)
+        self.assertNotIn(".linked", re.sub(r"//[^\n]*", "", predicate),
+                         "the crown reads the link, which is the inference "
+                         "the guide says it does not make")
+
+    def test_the_guide_does_not_claim_hardware_detection(self):
+        # The console detects no hardware: the HELLO carries no board
+        # model, no architecture and no MAC, and nothing reads
+        # /proc/device-tree/model. What it knows is what the endpoint said
+        # about its own deployment. A sentence that says it recognises a
+        # Raspberry Pi is a promise the code does not make.
+        section = self.console_section()
+        claim = re.compile(
+            r"(?<!not )(?<!never )(?<!cannot )(?<!nor )"
+            r"\b(?:detect|recogni[sz]|identif|infer|read|know)\w* "
+            r"(?:a |an |the |that it is a |what )?"
+            r"(?:raspberry|pi\b|arm\b|architecture|board|hardware|device)")
+        self.assertIsNone(claim.search(section),
+                          "the section claims the console detects "
+                          "hardware: %r" % (claim.search(section)
+                                            and claim.search(section)[0]))
+        # The negative is said where the operator wonders: it is an
+        # endpoint's own word, not a detection.
+        self.assertIn("no board model", section,
+                      "the section does not say what the HELLO lacks")
+        # And it is true of the code the sentence is about.
+        for path in sorted((REPO / "software").rglob("*.py")):
+            if "tests" in path.parts:
+                continue
+            self.assertNotIn("device-tree", path.read_text(),
+                             "%s reads the device tree, so the guide's "
+                             "'detects no board' is no longer true"
+                             % path.relative_to(REPO))
+
+    def test_the_guide_says_an_older_image_shows_no_crown(self):
+        section = self.console_section()
+        for claim, what in (
+                ("built before", "which images"),
+                ("announces no `features`", "why it is uncrowned"),
+                ("no crown", "what the operator sees"),
+                ("until the image is updated", "what ends it")):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, section,
+                              "%s: %r is not in The shape of the console"
+                              % (what, claim))
 
     def test_the_guide_describes_the_console_and_the_store(self):
         # The panel became a console on 2026-12-02. A guide that still

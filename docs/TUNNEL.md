@@ -195,8 +195,8 @@ selected endpoint's card underneath it:
 | Part | What it is for |
 |---|---|
 | The strip | The one object: its health and state, the address it binds, the SOCKS range, the shell range when there is one, crypto, uptime, relay sessions, and `origin` — which half configured the live one |
-| The table | One row per identity: state, host and user, SOCKS port, shell port, traffic, sessions, and the fleet agent or `unlinked` |
-| The card | The selected endpoint, in full: the SOCKS credential, the shell password and the three commands to attach. A table cell cannot hold a command you click to select, which is why this one object is still a card |
+| The table | One row per identity: state, host and user, SOCKS port, shell port, traffic, sessions, and the fleet agent or `unlinked`. The drop-box's identity wears a crown and is written in gold |
+| The card | The selected endpoint, in full: the SOCKS credential, the shell password and the three commands to attach, and the crown again with the word *drop-box* beside it. A table cell cannot hold a command you click to select, which is why this one object is still a card |
 
 The strip is not a row in that table. A row for it would be mostly empty
 and would invite a second one, and there cannot be a second one.
@@ -217,6 +217,33 @@ An endpoint whose `_implant_id` matches no fleet agent is shown as
 reason: it was started without a beacon above it — from
 `services/raccoon-tunnel.service` on a drop-box — so it is started and
 stopped there.
+
+**The drop-box wears a crown.** The endpoint running on the operator's
+own hardware implant — started from `services/raccoon-tunnel.service`
+with no beacon above it — has a crown beside its identity in the table
+and beside the word *drop-box* on its card. **The endpoint says so
+itself:** its `HELLO` carries `standalone` in `features`, and the console
+draws the crown for that word and for nothing else. It is not read off
+the link. `unlinked` is also true of an ordinary host whose beacon has
+not checked in yet, so a crown read off it would land on the wrong row
+and come off again at that agent's next check-in. Only the endpoint
+process knows it was started with no beacon above it, so it is the one
+that says.
+
+**The crown is a claim about the deployment, not about the hardware.**
+The console detects no hardware: the `HELLO` carries no board model, no
+architecture and no MAC, and no code in `software/` consults
+`/proc/device-tree`. What the crown rests on is the endpoint's own
+statement that it has no beacon above it, which is what this project
+means by *drop-box*. A laptop started from that unit is crowned too, and
+rightly: it is then playing the drop-box's role.
+
+**An endpoint from an image built before the announcement shows no
+crown.** It announces no `features` at all, so its row stays plain until
+the image is updated. That is the console being correct rather than
+late: it announced nothing, so nothing is claimed, and a guess from the
+link to fill the gap is the wrong-row crown described above. A
+drop-box that is up and uncrowned is an image to update.
 
 Per endpoint the console shows state, the fixed SOCKS port, the
 hostname, OS and peer address the endpoint reported, open sessions

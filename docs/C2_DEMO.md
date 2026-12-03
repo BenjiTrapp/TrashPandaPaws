@@ -1210,7 +1210,7 @@ port, the strip says so in a band of its own and names
 
 | Column | What it says |
 |---|---|
-| Endpoint | The tunnel identity, and the peer address under it. |
+| Endpoint | The tunnel identity, and the peer address under it. The drop-box's identity wears a crown and is written in gold. |
 | State | `connected`, `disconnected`, or `pending start`/`pending stop` with the time the agent is next expected. |
 | Host | What the endpoint's own `HELLO` reported, and the account a shell session there would run as. |
 | SOCKS | The fixed loopback port for this identity, and how many connections it refused. |
@@ -1218,6 +1218,18 @@ port, the strip says so in a band of its own and names
 | Traffic | Bytes in and out, as the server counted them. |
 | Sessions | Open SOCKS sessions against the cap. |
 | Fleet | The agent above this endpoint, or `unlinked` — which is a supported deployment, not a fault: a drop-box started from a systemd unit has no beacon above it and is started and stopped there. |
+
+The endpoint in the figure is the **drop-box**, and it is crowned. The
+crown goes to the endpoint running on the operator's own hardware
+implant, started from its unit with no beacon above it, and the endpoint
+is what says so: it announces `standalone` in its `HELLO`, and the
+console draws the crown for that and not for `unlinked`, which is also
+true of an ordinary host whose beacon has not checked in yet. The crown
+claims a deployment and not a board — nothing in the `HELLO` names
+hardware — so a laptop started from that unit is crowned as well. An
+endpoint from an image built before the announcement shows no crown until
+the image is updated, because it announced nothing; the full account is
+in [TUNNEL.md](TUNNEL.md).
 
 A disconnected identity **keeps its row**, because it keeps its port.
 Hiding it would make an endpoint that aged out look like one that was
