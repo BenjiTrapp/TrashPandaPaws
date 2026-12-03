@@ -1217,6 +1217,69 @@ class TestTheDropBoxIsMarked(unittest.TestCase):
         self.assertNotIn("#", crown[0],
                          "the crown carries its own hex: %s" % crown[0])
 
+    def test_the_two_golds_never_share_a_surface(self):
+        """The claim `:root`'s comment rests on, and the one it got wrong.
+
+        That comment used to call --gold "a third accent in a palette
+        that has two". The palette has two *variables*; the page already
+        spends #ffd700 -- pure gold, five degrees of hue from #d4af37 --
+        as a literal in seven places, so gold here already meant
+        highlight, selection, task and low severity before the crown
+        existed. --gold is the fourth accent, not the third.
+
+        The test above is structurally blind to those seven: it inspects
+        `var(--gold…)` readers, and a literal reads no variable. This one
+        is about the literals, and what it can honestly hold is the
+        reason the overlap is acceptable: **the two golds are never on
+        one surface.** Every #ffd700 in this page belongs to the server
+        log drawer, the process list, the namespace tags, the Nmap
+        severity badges or the pivot map; none of them is drawn by the
+        tunnel console, so no row, no card and no table shows both.
+
+        What it does NOT claim: that the two never appear on screen
+        together. The log drawer opens *over* the console and the toasts
+        land in its corner. That is two panels, not one surface, and a
+        test that pretended otherwise would be a test about the window
+        manager.
+        """
+        sheet = _style()
+        bright = [selector for selector, body in _flat_rules(sheet)
+                  if re.search(r"#ffd700|255\s*,\s*215\s*,\s*0", body, re.I)]
+        self.assertTrue(bright,
+                        "no rule spends #ffd700 any more, so this test is "
+                        "about a collision that no longer exists -- "
+                        "delete it and simplify :root's comment")
+        self.assertIn(".proc-tag.beacon", [s.strip() for s in bright])
+        self.assertIn(".ns-tag.highlight", [s.strip() for s in bright])
+
+        # Every class list the console puts on one element. A compound
+        # selector is read as the set it needs, so `.proc-tag.beacon`
+        # asks for both names on one element rather than for the word
+        # "beacon" anywhere in the console -- which the comments say
+        # often, and which is not a surface.
+        drawn = _console_whole()
+        emitted = [set(re.findall(r"[\w-]+", value))
+                   for value in re.findall(r'class="([^"]*)"', drawn)]
+        # The names the row builder pushes at runtime instead of writing
+        # into an attribute. Folded into every element's set, which
+        # over-counts in the direction that fails rather than passes.
+        runtime = set(re.findall(
+            r'class(?:es|List)?\.(?:push|add|toggle)\("([\w-]+)"', drawn))
+        emitted = [one | runtime for one in emitted] + [runtime]
+
+        for selector in bright:
+            wants = set(re.findall(r"\.([a-zA-Z][\w-]*)", selector))
+            if not wants:
+                continue
+            with self.subTest(wears_the_bright_gold=selector.strip()):
+                self.assertFalse(
+                    [one for one in emitted if wants <= one],
+                    "the tunnel console draws %s, which is painted "
+                    "#ffd700 -- so the drop-box's --gold and the page's "
+                    "highlight gold are now on one surface, five degrees "
+                    "of hue apart, and the crown's colour has stopped "
+                    "meaning one thing" % selector.strip())
+
     def test_the_crown_is_an_icon_with_a_name(self):
         """Colour is never the only carrier on this page.
 

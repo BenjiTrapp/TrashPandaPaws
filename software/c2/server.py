@@ -6257,21 +6257,37 @@ _OPERATOR_HTML = r"""<!DOCTYPE html>
      this page: the agent action groups and what they open. */
   --olive:#87af6a;--olive-dim:#536f3e;--olive-deep:#4a5a40;
   --olive-glow:rgba(135,175,106,0.32);
-  /* A third accent in a palette that has two, and where it comes from.
-     It is not sampled off the artwork, because what it is for is not in
-     the artwork: the tunnel console crowns the drop-box -- the endpoint
-     running on the operator's own hardware implant, started from its own
-     unit with no beacon above it -- and a crown is heraldic gold. #d4af37
-     is that metal, hsl(46,65%,52%), which carries 11px type on glass;
-     --gold-dim is the same metal darkened to hsl(44,60%,34%), low enough
-     to be an edge beside the table's hairlines rather than a second
-     highlight.
+  /* A fourth accent, and where it comes from. It is not sampled off the
+     artwork, because what it is for is not in the artwork: the tunnel
+     console crowns the drop-box -- the endpoint with no beacon above it,
+     usually on the operator's own hardware implant -- and a crown is
+     heraldic gold. #d4af37 is that metal, hsl(46,65%,52%), which carries
+     11px type on glass; --gold-dim is the same metal darkened to
+     hsl(44,60%,34%), low enough to be an edge beside the table's
+     hairlines rather than a second highlight.
      One job in this page: the drop-box's row and its card in the tunnel
      console.
-     Deliberately NOT --yellow. This page spends yellow on warnings -- a
+     Fourth, not third, and the count is corrected here because what it
+     was wrong about matters. This page already spends #ffd700 -- pure
+     gold, as a literal rather than a variable -- in seven places, on
+     highlight and on selection: .log-cat.TASK, .proc-beacon-info,
+     .proc-beacon, .proc-tag.beacon, .ns-tag.highlight, the `low`
+     severity badge, and the pivot map's Selected node. So gold in this
+     page already means highlight, selection, task and low severity, and
+     there were two confusions available here rather than one.
+     The second is --yellow:#ffcc00, this page's warning colour -- a
      missing shell port range, an overdue beacon, a process that cannot
-     be asked -- and a crown drawn in it would say the drop-box is
-     something that has gone wrong. */
+     be asked. A crown drawn in that would say the drop-box is something
+     that has gone wrong, so deliberately not it.
+     The first is #ffd700 itself, five degrees of hue from #d4af37.
+     --gold is the darker, browner metal and is reserved for the
+     drop-box; the bright one stays the page's highlight and selection.
+     What keeps them apart is not the five degrees -- it is that the two
+     never share a surface: nothing the tunnel console draws wears any of
+     those seven classes, so no row, card or table shows both golds at
+     once. Held by `test_the_two_golds_never_share_a_surface`. And the
+     crown carries a drawing and the card prints the word, so a reader
+     who cannot tell the hues apart is not reading the colour anyway. */
   --gold:#d4af37;--gold-dim:#8a6f23;
   --green:#33ff33;--green-dim:#1a8c1a;--yellow:#ffcc00;--orange:#ff6600;
   --text:#d0d4dc;--text2:#6b7080;--border:rgba(255,26,26,0.15);
