@@ -227,7 +227,8 @@ class DemoEnv:
             "psk": base64.b64encode(psk).decode(),
             "identity": identity,
         }, "proxy": {"mode": "none"}}}
-        self.tunnel_endpoint = TunnelEndpoint(config)
+        # Stands in for the drop-box: it has no beacon above it either.
+        self.tunnel_endpoint = TunnelEndpoint(config, standalone=True)
         self.tunnel_thread = threading.Thread(
             target=self.tunnel_endpoint.run, name="demo-endpoint",
             daemon=True)

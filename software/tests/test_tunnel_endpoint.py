@@ -1021,6 +1021,11 @@ class TestRegistration(TunnelEndpointTestCase):
 
         self.assertEqual(endpoint._hello()["features"], ["shell"])
 
+        standalone = TunnelEndpoint(self.config_for(1234), standalone=True)
+        self.addCleanup(standalone.stop)
+        self.assertEqual(standalone._hello()["features"],
+                         ["shell", "standalone"])
+
     def test_a_hello_without_features_still_decodes(self):
         # What an endpoint built before this field existed sends.
         kind, body = decode_message(encode_message(MSG_HELLO,
@@ -3215,6 +3220,55 @@ class TestTheNtlmRoute(TunnelEndpointTestCase):
                                   "username": "u", "password": "p"},
                                  url="http://%s:3128" % _LOOPBACK)
         self.assertEqual(endpoint._configured_routes(), [(_LOOPBACK, 3128)])
+
+
+class TestTheEndpointSaysWhichKindItIs(TunnelEndpointTestCase):
+    # Port 1234 is never dialled: nothing here runs an endpoint.
+
+    def test_a_plain_endpoint_announces_only_its_capabilities(self):
+        # A build with a beacon above it is not a drop-box and must not
+        # say it is.
+        endpoint = TunnelEndpoint(self.config_for(1234))
+        self.addCleanup(endpoint.stop)
+
+        self.assertEqual(endpoint._hello()["features"], ["shell"])
+
+    def test_a_standalone_endpoint_announces_itself(self):
+        endpoint = TunnelEndpoint(self.config_for(1234), standalone=True)
+        self.addCleanup(endpoint.stop)
+
+        self.assertIn("standalone", endpoint._hello()["features"])
+        self.assertIn("shell", endpoint._hello()["features"])
+
+    def test_the_flag_defaults_off(self):
+        # Every caller that existed before the flag keeps its behaviour.
+        endpoint = TunnelEndpoint(self.config_for(1234))
+        self.addCleanup(endpoint.stop)
+
+        self.assertIs(endpoint.standalone, False)
+
+    def test_the_standalone_unit_is_the_only_caller_that_sets_it(self):
+        # The drop-box's unit and the demo rig that stands in for it. The
+        # generated artifact's bootstrap has a beacon above it and must
+        # not claim to be a drop-box.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))))
+        expected = {os.path.join("software", "c2", "tunnel_standalone.py"),
+                    os.path.join("tools", "demo_env.py")}
+        found = set()
+        for top in ("software", "tools"):
+            for folder, dirs, names in os.walk(os.path.join(root, top)):
+                dirs[:] = [d for d in dirs
+                           if d not in ("tests", "__pycache__")]
+                for name in names:
+                    if not name.endswith(".py") or name.startswith("test_"):
+                        continue
+                    path = os.path.join(folder, name)
+                    with open(path, encoding="utf-8") as handle:
+                        if re.search(r"standalone\s*=\s*True",
+                                     handle.read()):
+                            found.add(os.path.relpath(path, root))
+        self.assertEqual(found, expected)
 
 
 class TestConfigProblems(TunnelEndpointTestCase):

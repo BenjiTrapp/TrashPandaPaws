@@ -1273,6 +1273,10 @@ MESSAGE_KINDS = tuple(sorted(MESSAGE_KIND_NAMES))
 # it does not know.
 TUNNEL_FEATURES = ("shell",)
 
+# Announced on top of TUNNEL_FEATURES by the endpoint that has no beacon
+# above it: the drop-box. See `TunnelEndpoint._hello`.
+TUNNEL_FEATURE_STANDALONE = "standalone"
+
 # The terminal a shell session opens with when the operator names none, and
 # the largest either end accepts. Both ends clamp against these -- the
 # endpoint before its ioctl, the front before it asks for a session -- so
@@ -5579,7 +5583,7 @@ class TunnelEndpoint(object):
     `status()` is a row for an operator panel.
     """
 
-    def __init__(self, config: dict):
+    def __init__(self, config: dict, standalone: bool = False):
         problem = tunnel_config_problem(config)
         if problem:
             raise ValueError(problem)
@@ -5589,6 +5593,7 @@ class TunnelEndpoint(object):
             raise ValueError(
                 "c2.tunnel.enabled is not set: this config asks for no "
                 "tunnel, and an endpoint with nothing to dial is not one")
+        self.standalone = bool(standalone)
         self.server = tunnel["server"].strip()
         self.port = int(tunnel["port"])
         self.identity = tunnel["identity"].strip()
@@ -5861,6 +5866,14 @@ class TunnelEndpoint(object):
         can tell an endpoint that has a shell from one built before it
         did. A HELLO without the field is a build that predates it.
 
+        `standalone` rides the same list because the endpoint process is
+        the only place that knows it has no beacon above it: the server
+        sees only "no fleet agent is linked", which is equally true of a
+        laptop whose beacon has not checked in yet. It is an announcement
+        and not a capability, and an endpoint that predates it simply
+        omits it, which reads as "not known to be a drop-box" rather than
+        as a claim that it is not.
+
         `history` and `history_detail` are what a session on this host
         would do about the operator's command history, from
         `_history_guard`: `"off"` and `""`, or `"weak"` and the reason.
@@ -5874,6 +5887,9 @@ class TunnelEndpoint(object):
         `_HistoryGuardChanged`.
         """
         guard, weaker = _history_guard()
+        features = list(TUNNEL_FEATURES)
+        if self.standalone:
+            features.append(TUNNEL_FEATURE_STANDALONE)
         body = {"identity": self.identity,
                 "hostname": platform.node(),
                 "os": "%s %s" % (platform.system(), platform.release()),
@@ -5881,7 +5897,7 @@ class TunnelEndpoint(object):
                 "history": guard,
                 "history_detail": weaker,
                 "crypto": self._crypto_path(),
-                "features": list(TUNNEL_FEATURES)}
+                "features": features}
         if self.implant_id:
             body["implant_id"] = self.implant_id
         # Last, so that what is remembered is what is about to be sent and

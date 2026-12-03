@@ -85,7 +85,9 @@ def main() -> int:
     if problem:
         return _refuse(problem)
 
-    endpoint = TunnelEndpoint(beacon_cfg)
+    # This unit is the drop-box and nothing sits above it, so it is the one
+    # place that can say so in its HELLO.
+    endpoint = TunnelEndpoint(beacon_cfg, standalone=True)
 
     def shutdown(_signal, _frame):
         endpoint.stop()
