@@ -1041,6 +1041,12 @@ class TestTheServerStrip(unittest.TestCase):
         the card draws a sentence about an unreported user, and nothing
         fails. It is how the shell block came to claim root for every
         endpoint.
+
+        `tunnelIsDropBox` is in the sweep for the same reason, one field
+        later: it reads `row.features` and answers false for a row that
+        does not carry it, so a fixture missing that key would leave
+        every crown test here exercising the uncrowned branch and
+        reporting nothing.
         """
         from software.tests.test_tunnel_gui import _FakeTunnelSupervisor
         from software.c2.server import ServerCrypto, create_app
@@ -1059,7 +1065,8 @@ class TestTheServerStrip(unittest.TestCase):
 
         drawn = (_function("tunnelRowHtml") + _function("tunnelCard")
                  + _function("tunnelShellBlock")
-                 + _function("tunnelEndpointHealth"))
+                 + _function("tunnelEndpointHealth")
+                 + _function("tunnelIsDropBox"))
         for field in sorted(set(re.findall(r"\brow\.([a-z_]+)", drawn))):
             with self.subTest(field="row." + field):
                 self.assertIn(field, row_keys)
@@ -1342,13 +1349,11 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         row.update({"agent": "probe-1", "linked": True, "interval": 300,
                     "pending": False, "pending_action": None,
                     "expected": None, "expected_seconds": None,
-                    "refusal": "", "detail": "", "user": "root",
-                    # What an ordinary endpoint announces in its HELLO.
-                    # The drop-box's list carries one more word and the
-                    # crown rests on that word alone, so the default here
-                    # is the uncrowned case rather than an absent key --
-                    # an absent key is its own case, below.
-                    "features": ["shell"]})
+                    "refusal": "", "detail": "", "user": "root"})
+        # `features` is not overridden here: `_endpoint()` carries the
+        # ordinary endpoint's own `["shell"]`, which is the uncrowned
+        # case, and the crowned one and the absent key are each a test
+        # of their own below.
         row.update(over)
         return row
 

@@ -201,6 +201,22 @@ def _endpoint(identity="a1b2c3d4e5f6", **over):
         # endpoint's.
         "endpoint_crypto": "pure-python",
         "server_crypto": "openssl",
+        # What the endpoint announced in its HELLO. `["shell"]` is an
+        # ordinary one; the drop-box -- the endpoint started from its own
+        # unit with no beacon above it -- adds `"standalone"`, and the
+        # tunnel console reads this list and nothing else to decide
+        # whether to crown the row.
+        #
+        # It is in the fixture because a real row ALWAYS carries it:
+        # `TunnelServer.endpoints()` sets it to `[]` when there is no
+        # channel. `TestTheRowFixtureMatchesTheRealThing` below holds
+        # this dict to be a *subset* of a real row's keys, so a key
+        # MISSING here passes it in silence -- which is how `user` came
+        # to be absent until 2026-12-02, leaving every test of the shell
+        # block's root-shell sentence on the branch for a build too old
+        # to report it. A missing `features` is the same defect: every
+        # crown test would run the uncrowned branch and say nothing.
+        "features": ["shell"],
         "socks": {"identity": identity, "port": 19050, "serving": True,
                   "sessions": 2, "max_sessions": 64, "pending": 0,
                   "max_pending": 64, "accepted": 9, "carried": 7,
