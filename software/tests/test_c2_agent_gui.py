@@ -57,6 +57,156 @@ class ServerTestBase(_Harness):
         os.environ.pop("RACCOON_AGENT_TOKEN", None)
 
 
+# The page, and one function out of it by name. The same two helpers
+# `test_listener_console` uses, kept local because this file predates
+# them and imports nothing from there.
+_AGENT_PAGE = None
+
+
+def _page():
+    global _AGENT_PAGE
+    if _AGENT_PAGE is None:
+        from software.c2 import server as server_mod
+
+        _AGENT_PAGE = server_mod._OPERATOR_HTML
+    return _AGENT_PAGE
+
+
+def _script():
+    page = _page()
+    at = page.index("\n<script>\n") + len("\n<script>\n")
+    return page[at:page.index("</script>", at)]
+
+
+def _function(name):
+    found = re.search(r"\n(?:async )?function %s\(.*?\n\}\n" % name,
+                      _script(), re.S)
+    if found is None:
+        raise AssertionError("the page has no function %s" % name)
+    return found.group(0)
+
+
+class TestTheProfileChipIsAControl(unittest.TestCase):
+    """The chip says whether a profile is on; both states open the dialog.
+
+    The chip with a profile already did. The one *without* carried
+    neither a cursor nor a handler, so the state in which an operator
+    most wants the dialog -- there is no profile and they are about to
+    push one -- was the state where clicking did nothing. Reported from a
+    live server on 2026-12-03.
+    """
+
+    def test_both_states_open_the_beacon_config(self):
+        chip = _function("agentProfileTag")
+
+        self.assertEqual(chip.count('onclick="showBeaconConfig()"'), 2,
+                         "one of the two chip states is not a control")
+        self.assertEqual(chip.count("cursor:pointer"), 2,
+                         "a chip that opens a dialog does not say so")
+
+    def test_the_chip_draws_no_value_from_the_profile(self):
+        # `c2_profile` reaches the agent record from the beacon's own
+        # payload, so every field in it is written by the far end. The
+        # chip reads `active` as a boolean and prints nothing out of it;
+        # that is what keeps it out of reach of an injected string.
+        chip = _function("agentProfileTag")
+
+        self.assertIn(".active", chip)
+        self.assertNotIn("esc(info.c2_profile", chip,
+                         "the chip prints a value from the profile; it "
+                         "needs none, and the profile comes from the "
+                         "implant")
+        for printed in ("c2_profile.name", "c2_profile.config",
+                        "c2_profile.source"):
+            with self.subTest(field=printed):
+                self.assertNotIn(printed, chip)
+
+    def test_the_header_draws_the_chip_through_the_one_builder(self):
+        view = _function("renderAgentView")
+
+        self.assertIn("agentProfileTag(info)", view)
+        self.assertNotIn("No C2 Profile", view,
+                         "the header spells the chip itself as well, so "
+                         "the two can disagree")
+        # The id is the builder's, spelled once in the page: the header
+        # asks for the chip and the poll replaces it, and neither of them
+        # needs to know what it is called.
+        self.assertEqual(_script().count('id="c2-profile-tag"'), 2,
+                         "the chip's id is spelled somewhere other than "
+                         "its two branches in agentProfileTag")
+        self.assertEqual(_function("agentProfileTag")
+                         .count('id="c2-profile-tag"'), 2)
+        self.assertNotIn("c2-profile-tag", view,
+                         "the header knows the chip's id, so the chip "
+                         "cannot be renamed in one place")
+
+
+class TestTheChipFollowsThePush(unittest.TestCase):
+    """A pushed profile shows up without re-selecting the agent.
+
+    `renderAgentView` writes `#content.innerHTML` once, when the agent is
+    selected, and the only recurring work for a selected agent is
+    `pollHistory`, which reads the task history. So `info.c2_profile` was
+    read once: the push queued a `reconfig` task, the beacon applied it
+    and reported the profile back at its next check-in, the server stored
+    it -- and the chip went on saying *No C2 Profile* until the operator
+    deselected the agent and selected it again. Reported from a live
+    server on 2026-12-03.
+
+    The refresh rides `refreshAgents`, which already runs every three
+    seconds and already receives each agent's whole record, `c2_profile`
+    included. No second request.
+    """
+
+    def test_the_agent_poll_updates_the_chip(self):
+        body = _function("refreshAgents")
+
+        self.assertIn("agentDrawProfileTag(", body,
+                      "nothing updates the chip, so a pushed profile "
+                      "shows only after the agent is re-selected")
+        self.assertIn("selectedAgent", body,
+                      "the poll redraws a chip without checking which "
+                      "agent is on screen")
+        self.assertNotIn("c2-profile-tag", body,
+                         "the poll knows the chip's id instead of asking "
+                         "the one function that owns it")
+        # And that function goes through the same builder the header
+        # does, so the two states can never disagree.
+        drawer = _function("agentDrawProfileTag")
+        self.assertIn("agentProfileTag(info)", drawer)
+        self.assertIn("c2-profile-tag", drawer)
+        # Written only when it changed: a three-second poll that assigned
+        # identical markup would drop any text selection in the header.
+        self.assertIn("outerHTML !== drawn", drawer)
+
+    def test_the_poll_does_not_redraw_the_agent_view(self):
+        """The fix that would have cost more than the defect.
+
+        Calling `renderAgentView` from a three-second poll would refresh
+        the chip and take the terminal's scroll position, any open side
+        panel and whatever was typed in it with it -- and
+        `static/agent.js` mounts into `#content .toolbar` by `parentNode
+        ===` identity, so it would lose its mount twice a minute.
+        """
+        for name in ("refreshAgents", "pollHistory"):
+            with self.subTest(function=name):
+                self.assertNotIn("renderAgentView", _function(name))
+
+    def test_the_record_the_poll_already_has_carries_the_profile(self):
+        # The claim the no-second-request design rests on: `/api/agents`
+        # answers `c2_profile` per agent. Asserted against the route
+        # rather than against a fixture, because a route that stopped
+        # sending it would leave the chip frozen with every test green.
+        source = (Path(__file__).resolve().parents[1]
+                  / "c2" / "server.py").read_text()
+        at = source.index("def api_agents(")
+        route = source[at:source.index("\n    @app.route", at)]
+
+        self.assertIn("**info", route,
+                      "the agents route no longer spreads the record, so "
+                      "c2_profile may not be in it")
+
+
 class TestStaticAssets(ServerTestBase):
     def test_agent_js_is_served(self):
         self.assertEqual(self.client.get("/static/agent.js").status_code, 200)

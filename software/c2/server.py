@@ -8169,6 +8169,14 @@ async function refreshAgents(){
     list.appendChild(card);
   });
   document.getElementById("server-info").textContent = agents.length+" agent"+(agents.length!==1?"s":"");
+  // The selected agent's profile chip, from the record this poll already
+  // received. A pushed profile reaches the agent record only when the
+  // beacon reports it back at its next check-in, and the header is drawn
+  // once at selection -- so without this the chip said `No C2 Profile`
+  // until the operator deselected the agent and selected it again.
+  if(selectedAgent && currentIds[selectedAgent]){
+    agentDrawProfileTag(currentIds[selectedAgent]);
+  }
   // The fleet, for the header's countdown. Kept rather than re-fetched:
   // this list is already polled every three seconds and the countdown
   // ticks locally between them.
@@ -8218,6 +8226,46 @@ function selectAgent(id){
   refreshAgents();
 }
 
+function agentProfileTag(info){
+  // Whether a malleable C2 profile is live on this agent, and the way
+  // into the dialog that changes it. **Both states are controls.** The
+  // one with a profile always was; the one without carried no cursor and
+  // no handler, so the state in which an operator most wants that dialog
+  // -- there is none yet, and they are about to push one -- was the
+  // state where clicking did nothing.
+  //
+  // Nothing out of `c2_profile` is printed. The agent record learns that
+  // object from the beacon's own payload, so every field in it is
+  // written by the far end; `active` is read as a boolean and no value
+  // from it reaches the page.
+  const on = !!(info && info.c2_profile && info.c2_profile.active);
+  return on
+    ? '<span class="tag" id="c2-profile-tag" style="background:#4a1a6e;cursor:pointer"'
+      + ' onclick="showBeaconConfig()" title="A malleable C2 profile is'
+      + ' live on this agent. Click for its details.">'
+      + ico('shield') + ' C2 Profile</span>'
+    : '<span class="tag" id="c2-profile-tag" style="background:#333;opacity:0.5;cursor:pointer"'
+      + ' onclick="showBeaconConfig()" title="No malleable C2 profile on'
+      + ' this agent, so it uses default random evasion headers. Click to'
+      + ' open the beacon config, where one is pushed.">'
+      + 'No C2 Profile</span>';
+}
+
+function agentDrawProfileTag(info){
+  // The chip alone, replaced in place. Not `renderAgentView`, which
+  // writes `#content.innerHTML` wholesale: on a three-second poll that
+  // would take the terminal's scroll position, any open side panel and
+  // whatever was typed into it -- and `static/agent.js` mounts into
+  // `#content .toolbar` by `parentNode ===` identity, so it would lose
+  // its mount twice a minute.
+  const tag = document.getElementById("c2-profile-tag");
+  if(!tag) return;
+  const drawn = agentProfileTag(info);
+  // Compared before writing, so text selection in the header survives
+  // the ninety-nine ticks out of a hundred that change nothing.
+  if(tag.outerHTML !== drawn) tag.outerHTML = drawn;
+}
+
 async function renderAgentView(id){
   const info = await api("/api/agents/"+id);
   const hist = await api("/api/agents/"+id+"/history");
@@ -8231,7 +8279,7 @@ async function renderAgentView(id){
       ${info.proxy_active ? '<span class="tag" style="background:#1a6e1a">PROXY: '+esc(info.proxy_active)+'</span>' : ''}
       ${info.last_channel === 'dns' ? '<span class="tag" style="background:#6e5a1a" title="The last contact from this agent came over DNS. A task is delivered once and its result is never reported, so queue one here and it will run with no outcome shown. The one thing this agent can still tell you is why it is stuck -- see Stuck below, if it has said.">VIA DNS</span>' : ''}
       ${info.stuck ? `<div class="ai-warns" style="margin-top:6px"><b>Stuck:</b> ${esc(info.stuck.summary)}${info.stuck.dns_answered ? '' : ' <i>(the resolver did not answer, so nothing can leave)</i>'}</div>` : ''}
-      ${info.c2_profile && info.c2_profile.active ? '<span class="tag" style="background:#4a1a6e;cursor:pointer" onclick="showBeaconConfig()" title="Click for details">'+ico('shield')+' C2 Profile</span>' : '<span class="tag" style="background:#333;opacity:0.5">No C2 Profile</span>'}
+      ${agentProfileTag(info)}
     </div>
     <div class="terminal-wrap">
       <div class="toolbar">${actGroupBar()}</div>
