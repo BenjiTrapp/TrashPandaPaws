@@ -34,6 +34,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from software.c2 import server as server_mod
+# The real endpoint and the real tunnel server, for the one fence that
+# has to hold across both processes: what `endpoints()` emits and what
+# the page draws from it. See `TestTheCrownOutlivesTheConnection`.
+from software.c2.beacon import TunnelEndpoint
+from software.c2.tunnel.server import TunnelServer
+from software.tests.test_tunnel_endpoint import (
+    _PORT_RANGE, TunnelEndpointTestCase as _EndpointCase)
 
 
 def _free_port() -> int:
@@ -1336,29 +1343,39 @@ _ROW_FUNCTIONS = ["tunnelBytes", "tunnelRefusals", "tunnelEndpointHealth",
                   "tunnelIsDropBox", "tunnelCrown", "tunnelRowHtml"]
 
 
+def _run_rows(call, names=None):
+    """Evaluate `call` against the page's own row-builder functions.
+
+    Module level rather than a method, because the end-to-end fence below
+    needs the same harness from a different base class -- it drives a real
+    tunnel server as well as the page.
+    """
+    import subprocess
+
+    pieces = "".join(_function(name) for name in names or _ROW_FUNCTIONS)
+    script = (
+        "const esc = s => String(s === undefined || s === null ? '' : s)"
+        ".replace(/&/g,'&amp;').replace(/</g,'&lt;')"
+        ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;')"
+        ".replace(/'/g,'&#39;');\n"
+        "const ico = (n, c) => '<svg class=\"ico' + (c ? ' '+c : '')"
+        " + '\" aria-hidden=\"true\"><use href=\"#i-' + n"
+        " + '\"></use></svg>';\n"
+        + pieces
+        + "process.stdout.write(JSON.stringify(%s));\n" % call)
+    done = subprocess.run(["node", "-e", script], capture_output=True,
+                          text=True, timeout=30)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    return json.loads(done.stdout)
+
+
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestWhatAnEndpointRowDraws(unittest.TestCase):
     """The row builder, run rather than read."""
 
     def _run(self, call, names=None):
-        import subprocess
-
-        pieces = "".join(_function(name) for name in names or _ROW_FUNCTIONS)
-        script = (
-            "const esc = s => String(s === undefined || s === null ? '' : s)"
-            ".replace(/&/g,'&amp;').replace(/</g,'&lt;')"
-            ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;')"
-            ".replace(/'/g,'&#39;');\n"
-            "const ico = (n, c) => '<svg class=\"ico' + (c ? ' '+c : '')"
-            " + '\" aria-hidden=\"true\"><use href=\"#i-' + n"
-            " + '\"></use></svg>';\n"
-            + pieces
-            + "process.stdout.write(JSON.stringify(%s));\n" % call)
-        done = subprocess.run(["node", "-e", script], capture_output=True,
-                              text=True, timeout=30)
-        if done.returncode != 0:
-            raise AssertionError(done.stderr)
-        return json.loads(done.stdout)
+        return _run_rows(call, names)
 
     def _row(self, **over):
         from software.tests.test_tunnel_gui import _endpoint
@@ -1534,20 +1551,6 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
                       "a crowned row lost the fleet agent it is linked to")
         self.assertNotIn("unlinked", html)
 
-    def test_a_disconnected_drop_box_keeps_its_crown(self):
-        # Focus 4. The crown says what the endpoint is, not whether it
-        # answers now -- and this is the row an operator goes looking for
-        # after the drop-box drops off.
-        html = self._run("tunnelRowHtml(%s, null)"
-                         % json.dumps(self._row(
-                             features=["shell", "standalone"],
-                             state="disconnected", shell=None,
-                             shell_password=None)))
-
-        self.assertIn("tc-royal", html)
-        self.assertIn("#i-crown", html)
-        self.assertIn("disconnected", html)
-
     def test_a_hostile_feature_string_is_never_drawn(self):
         # Focus 5. `features` crosses the tunnel from the far end, so
         # every string in it is one the endpoint chose. The claim is
@@ -1642,6 +1645,150 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertIn("a1b2c3d4e5f6", plain, "the card did not draw at all")
         self.assertNotIn("#i-crown", plain)
         self.assertNotIn("drop-box", plain)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestTheCrownOutlivesTheConnection(_EndpointCase):
+    """Review Focus 4, on the row the tunnel server really emits.
+
+    This test lives here, in the console's file, and not beside the
+    endpoint's own fences in `test_tunnel_endpoint.py`, because the claim
+    it holds is the console's: *the crown belongs to the identity, not to
+    the connection.* That claim spans two processes -- what
+    `TunnelServer.endpoints()` puts in the row and what `tunnelRowHtml`
+    does with it -- and it is only true if BOTH halves hold. A fence in
+    either file alone can be green while the feature is broken, which is
+    exactly what happened: the row-builder fence handed the page
+    `features=["shell","standalone"]` beside `state="disconnected"`, a
+    combination `endpoints()` was structurally incapable of producing,
+    because it read `features` off the live channel and the channel is
+    gone the moment the endpoint drops. Green fence, absent behaviour.
+
+    So this one drives a real endpoint into a real server, drops it, and
+    feeds the row the server actually emitted to the page's own row
+    builder. The endpoint harness comes from `test_tunnel_endpoint`, the
+    row builder from this file.
+    """
+
+    def _drawable(self, real):
+        """`real` as the panel receives it: the route's row, then the page's.
+
+        Everything `TunnelServer.endpoints()` emits comes from `real` and
+        overwrites the fixture, so nothing this test asserts about
+        `features` can come from a fixture that merely agrees with it. The
+        fixture supplies only the keys `endpoints()` does not: the SOCKS
+        and shell port statistics, which the supervisor merges in from the
+        two listeners, and the ones `_tunnel_row` fills from the fleet
+        table.
+        """
+        from software.tests.test_tunnel_gui import _endpoint
+
+        row = _endpoint()
+        row.update({"interval": 300, "pending": False, "pending_action": None,
+                    "expected": None, "expected_seconds": None,
+                    "refusal": "", "detail": ""})
+        row.update(server_mod._tunnel_row(real))
+        return row
+
+    def test_a_drop_box_that_dropped_off_is_still_crowned(self):
+        server = self.start_server()
+        endpoint = self.start_endpoint(
+            self.config_for(server.port),
+            factory=lambda config: TunnelEndpoint(config, standalone=True))
+        live = self.wait_connected(server)
+        self.assertIn("standalone", live["features"],
+                      "the server's row does not carry the announcement "
+                      "even while the endpoint is connected")
+
+        endpoint.stop()
+        self.wait_for(
+            lambda: self.row(server, "build-alpha")["state"] == "disconnected",
+            what="the endpoint's channel leaving the server")
+        gone = self.row(server, "build-alpha")
+
+        self.assertEqual(gone["state"], "disconnected")
+        self.assertIn("standalone", gone["features"],
+                      "the row forgot what the endpoint announced as soon "
+                      "as it went away, so the crown is a property of the "
+                      "connection instead of the identity")
+        # And the measurements of the host are still blanked. The two
+        # rules are not in conflict and `endpoints()`'s docstring says
+        # why: a hostname is something this side measured about a host
+        # that is not here, an announcement is a property of the
+        # identity.
+        for field, blank in (("hostname", None), ("os", None),
+                             ("endpoint_crypto", None), ("history", "")):
+            with self.subTest(field=field):
+                self.assertEqual(gone[field], blank,
+                                 "a disconnected row claims to know %s, "
+                                 "which is a measurement of a host that "
+                                 "is not answering" % field)
+
+        html = _run_rows("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._drawable(gone)))
+
+        self.assertIn("tc-royal", html)
+        self.assertIn("#i-crown", html)
+        self.assertIn("disconnected", html)
+
+    def test_an_ordinary_endpoint_that_dropped_off_is_not_crowned(self):
+        # The other half, and the reason the memory is per identity: a
+        # server that remembered "standalone" for every identity once one
+        # had said it would crown the whole table.
+        server = self.start_server()
+        endpoint = self.start_endpoint(self.config_for(server.port))
+        self.wait_connected(server)
+
+        endpoint.stop()
+        self.wait_for(
+            lambda: self.row(server, "build-alpha")["state"] == "disconnected",
+            what="the endpoint's channel leaving the server")
+        gone = self.row(server, "build-alpha")
+
+        self.assertEqual(gone["features"], ["shell"],
+                         "the plain endpoint's announcement was not kept "
+                         "as it was given")
+        html = _run_rows("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._drawable(gone)))
+
+        self.assertNotIn("tc-royal", html)
+        self.assertNotIn("tc-crown", html)
+
+    def test_the_memory_is_in_process_and_never_written_to_the_port_table(self):
+        """The ruling behind the memory, held where it can be undone.
+
+        Persisting the announcement would have this server keep a claim
+        the endpoint made: a drop-box re-imaged without
+        `raccoon-tunnel.service` would wear the crown for ever, because
+        nothing would ever contradict a line on disk. In memory it is
+        self-correcting -- after a team-server restart there is no crown
+        until the endpoint dials in and says so again.
+        """
+        server = self.start_server()
+        endpoint = self.start_endpoint(
+            self.config_for(server.port),
+            factory=lambda config: TunnelEndpoint(config, standalone=True))
+        self.wait_connected(server)
+        endpoint.stop()
+
+        with open(self.state_path, encoding="utf-8") as handle:
+            document = json.load(handle)
+
+        self.assertNotIn("standalone", json.dumps(document),
+                         "the announcement is in %s, so a re-imaged "
+                         "drop-box would stay crowned for ever"
+                         % self.state_path)
+        # A second server on the same table is the restart, and it starts
+        # with no crown for an identity that has not dialled in.
+        restarted = TunnelServer(self.store, "127.0.0.1", 0, _PORT_RANGE,
+                                 self.state_path)
+        self.addCleanup(restarted.stop)
+        rows = {row["identity"]: row for row in restarted.endpoints()}
+
+        self.assertIn("build-alpha", rows,
+                      "the identity lost its SOCKS port across the "
+                      "restart, which is what the port table is for")
+        self.assertEqual(rows["build-alpha"]["features"], [])
 
 
 class TestTheNewTunnelServerForm(unittest.TestCase):

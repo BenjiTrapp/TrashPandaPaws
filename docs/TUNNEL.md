@@ -240,16 +240,33 @@ statement that it has no beacon above it, which is what this project
 means by *drop-box*. A laptop started from that unit is crowned too, and
 rightly: it is then playing the drop-box's role.
 
+**The crown belongs to the identity, not to the connection.** A drop-box
+that goes offline keeps its crown and its row says `disconnected`: the
+announcement is what that build *is*, not a reading taken off a host, so
+it is not blanked the way the hostname, OS and crypto path of an endpoint
+that is not answering are. The team server remembers it per identity **in
+memory only** — it is never written to `state/tunnel_ports.json`. Writing
+it there would keep a claim the endpoint made with nothing able to
+contradict it, so a drop-box re-imaged without the unit would wear the
+crown for ever; in memory it corrects itself, because after a team-server
+restart no identity is crowned until the endpoint dials in and says so
+again.
+
 **An endpoint from an image built before the announcement shows no
 crown.** It announces no `features` at all, so its row stays plain until
 the image is updated. It announced nothing, so nothing is claimed, and a
 guess from the link to fill the gap is the wrong-row crown described
 above. The same goes for a `features` that is not a list at all: it
 reads as having announced nothing. Within a list, an item that is not a
-string is skipped, so `standalone` is still read if it is there. An
-endpoint you expected to be the drop-box that shows no crown is an image
-to check — an older build, or one that a beacon started rather than that
-unit.
+string is skipped, so `standalone` is still read if it is there.
+
+An endpoint you expected to be the drop-box that shows no crown is three
+things in this order. First and most often, **it has not reached this
+team server since this team server started** — the memory above is per
+run, so an endpoint that was never up during this run has said nothing
+yet, and one that dialled in and dropped off again is still crowned. Only
+then is it an image to check: an older build, or one that a beacon
+started rather than that unit.
 
 Per endpoint the console shows state, the fixed SOCKS port, the
 hostname, OS and peer address the endpoint reported, open sessions

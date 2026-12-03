@@ -1960,6 +1960,44 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
                          "the crown reads the link, which is the inference "
                          "the guide says it does not make")
 
+    def test_the_guide_says_where_the_crown_is_remembered(self):
+        """The ruling the Critical finding settled, written down.
+
+        The crown survives the endpoint going away, and the team server's
+        memory of the announcement is per run and never persisted. Both
+        halves have to be on the page: the first is what stops an
+        operator thinking the drop-box changed when it merely dropped
+        off, the second is what stops them thinking a crown that
+        disappeared across a restart means the device was re-imaged.
+        """
+        section = self.console_section()
+        for claim, what in (
+                ("keeps its crown", "that a disconnected drop-box is "
+                 "still crowned"),
+                ("in memory only", "where the announcement is kept"),
+                ("never written to", "that it is not persisted"),
+                ("wear the crown for ever", "the defect persisting it "
+                 "would cause"),
+                ("team-server restart", "when the crown goes away "
+                 "legitimately")):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, section,
+                              "%s: %r is not in The shape of the console"
+                              % (what, claim))
+        # True of the code, not only of the sentence: the memory exists,
+        # and the document the port table is written from does not carry
+        # it. `_write_state` names every key that reaches the file.
+        tunnel = (REPO / "software" / "c2" / "tunnel" / "server.py").read_text()
+        self.assertIn("self._announced", tunnel,
+                      "the guide describes a memory the server does not "
+                      "keep, so a disconnected drop-box is uncrowned")
+        writer = tunnel[tunnel.index("def _write_state("):]
+        writer = writer[:writer.index("\n    def ")]
+        self.assertNotIn("_announced", writer,
+                         "the announcement reaches the port table, so a "
+                         "re-imaged drop-box would stay crowned for ever "
+                         "-- which is what the guide promises it will not")
+
     def test_the_guide_does_not_claim_hardware_detection(self):
         # The console detects no hardware: the HELLO carries no board
         # model, no architecture and no MAC, and nothing reads
@@ -1995,12 +2033,25 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
                  "that a value of the wrong shape is no announcement"),
                 ("an item that is not a string is skipped",
                  "that a stray item in a list is noise, not a veto"),
+                ("has not reached this team server",
+                 "the commonest diagnosis, which has to come FIRST: an "
+                 "operator sent to check the image for an endpoint that "
+                 "has simply not dialled in yet re-images a working "
+                 "drop-box"),
                 ("an image to check", "the diagnosis, which is not "
                  "only the old-image one")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in The shape of the console"
                               % (what, claim))
+        # Order, not only presence. The old paragraph offered the image
+        # as the one explanation; the endpoint being absent from this run
+        # is both commoner and cheaper to check, so it is named first.
+        self.assertLess(section.index("has not reached this team server"),
+                        section.index("an image to check"),
+                        "the guide offers the image as the diagnosis "
+                        "before it offers the endpoint not having dialled "
+                        "in, which is the commoner cause")
         # Both halves of that are the code's: the tunnel server reads a
         # value that is not a list as an empty announcement and skips a
         # non-string item inside one -- so a list that carries the word

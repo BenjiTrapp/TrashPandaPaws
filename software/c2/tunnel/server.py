@@ -502,6 +502,19 @@ class TunnelServer(object):
         # writing it on every session teardown and showing numbers from a
         # previous engagement.
         self._traffic = {}          # type: Dict[str, List[int]]
+        # What each identity announced in its `features`, kept past the
+        # connection. This is the one endpoint-sourced field that is
+        # remembered rather than blanked when the channel goes, and
+        # `endpoints()`'s docstring says why it is the only one.
+        #
+        # Deliberately NOT in `state_path`. Persisting it would have this
+        # server keep a claim the endpoint made with nothing able to
+        # contradict it: a drop-box re-imaged without
+        # `raccoon-tunnel.service` would wear the operator GUI's crown for
+        # ever. In memory it is self-correcting -- after a restart there is
+        # no crown until the endpoint dials in and says so again, which is
+        # the same reason `_traffic` is per server run.
+        self._announced = {}        # type: Dict[str, Tuple[str, ...]]
         self._workers = []          # type: List[threading.Thread]
         # Every socket accepted but not yet authenticated, against the time
         # it arrived, so `stop` can drop a peer sitting halfway through a
@@ -597,6 +610,24 @@ class TunnelServer(object):
         endpoint since the server started: the sessions open now plus the
         totals carried over from the ones that have closed. They do not
         survive a restart -- see `_traffic`.
+
+        `features` is remembered for a disconnected row while `hostname`,
+        `os`, `user`, `history` and `endpoint_crypto` are deliberately
+        blanked, and the difference is not an oversight in either
+        direction. Those five are **measurements of a host**: what the
+        endpoint found when it looked at the machine it was running on.
+        Reporting one for an endpoint that is not here would be claiming
+        to know something current about a host that is not answering, and
+        the panel's empty cell is how it declines to claim it.
+        `features` is a **property of the identity**: "I am the
+        standalone endpoint, with no beacon above me" is not a reading
+        taken off a machine, it is what that build *is*, and it is
+        therefore exactly the thing that survives the connection going
+        away. The operator GUI rests its drop-box crown on it, and a
+        crown that came and went with the link would be a claim about the
+        connection wearing the clothes of a claim about the device --
+        which is the inference this whole design refused to make. Kept in
+        memory only: see `_announced`.
         """
         now = time.time()
         with self._lock:
@@ -618,6 +649,7 @@ class TunnelServer(object):
             live = list(self._sessions)
             carried = {identity: list(total)
                        for identity, total in self._traffic.items()}
+            announced = dict(self._announced)
         rows = []
         for identity in sorted(ports):
             channel = channels.get(identity)
@@ -669,8 +701,8 @@ class TunnelServer(object):
                 "server_crypto": crypto_path(),
                 "endpoint_crypto": (channel.crypto
                                     if channel is not None else None),
-                "features": (list(channel.features)
-                             if channel is not None else []),
+                "features": (list(channel.features) if channel is not None
+                             else list(announced.get(identity, ()))),
             })
         return rows
 
@@ -933,6 +965,14 @@ class TunnelServer(object):
             # After, and outside the refusal above: whatever happens to the
             # shell port, this endpoint is already registered.
             self._assign_shell_port(identity)
+            # Here rather than beside `channel.features` above, where the
+            # rest of the HELLO is unpacked, because the two paths that
+            # return before this line are refusals: a duplicate identity
+            # and a port range with nothing left. Recording the claim up
+            # there would record it for a registration that was then
+            # refused -- so a second peer claiming a live identity would
+            # rewrite what the endpoint actually holding it announced.
+            self._announced[identity] = channel.features
             # In the table before the handshake finishes, so that the
             # duplicate check above and this insertion are one atomic step;
             # `ready` keeps the keep-alive off it until it can be written to.
@@ -1239,6 +1279,17 @@ class TunnelServer(object):
                 self._write_state()
             except OSError:
                 del self._ports[identity]
+                # This is the one line in the server that takes an
+                # identity out of the port table, so it is where the
+                # announcement memory is dropped as well -- `_announced`
+                # holds an entry only for an identity that has a row, and
+                # a row is a port. Unreachable as the calls are ordered
+                # today, because `_serve_command` records the
+                # announcement only after this assignment has succeeded;
+                # kept so that the invariant lives beside the table
+                # rather than being rediscovered by whoever adds a way to
+                # retire a build.
+                self._announced.pop(identity, None)
                 raise
             return candidate
         raise ValueError(
