@@ -1588,7 +1588,7 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         """"Colour is never the only carrier" has to hold for a reader
         who cannot see the gold at all.
 
-        The row's crown is a generic `<span>` whose only child is an
+        The row's crown is a `<span>` whose only child is an
         `aria-hidden` `<svg>`, so it contributes no text: without a label
         it has no accessible name and the gold is the only thing left.
         `title` is a tooltip -- some assistive technology falls back to
@@ -1596,6 +1596,15 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         icon-only *buttons* (`test_an_icon_only_button_still_has_a_name`
         in test_operator_look); a span is not a button and nothing held
         this one.
+
+        `aria-label` alone was not enough, and this test asserted only
+        that the attribute was there. A bare `<span>` carries no role, so
+        it maps to `generic` -- and ARIA does not support naming
+        `generic`, which means the label is dropped and the crown is
+        colour-only again for exactly the reader it was written for. The
+        name is reachable only with a role that takes one, so the span is
+        `role="img"`: it IS one drawing with one name, which is what that
+        role says.
         """
         html = self._run("tunnelCrown(false)")
 
@@ -1610,6 +1619,11 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
                          "pointer user hovers are two different "
                          "sentences")
         self.assertIn("drop-box", label.group(1))
+        self.assertIn('role="img"', html,
+                      "the row's crown labels an element with no role, "
+                      "which maps to `generic` -- a role ARIA does not "
+                      "let you name, so the label is dropped and the "
+                      "gold is the only carrier left: %s" % html)
         self.assertIn('aria-hidden="true"', html,
                       "the drawing is not hidden from the reader the "
                       "label is for, so the crown is announced twice")
@@ -1621,6 +1635,14 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertNotIn("aria-label", worded,
                          "the card's crown carries a label that replaces "
                          "the word it prints")
+        # Nor a role. `role="img"` on an element with no accessible name
+        # is an image a reader is told about and cannot be told anything
+        # about; the card's crown is decoration beside the word it
+        # decorates, and a bare span is what says that.
+        self.assertNotIn("role=", worded,
+                         "the card's crown is given a role but no name, "
+                         "so a reader is told there is an image here and "
+                         "nothing about it")
         self.assertIn("drop-box</span>", worded,
                       "the card's crown does not print the word")
 

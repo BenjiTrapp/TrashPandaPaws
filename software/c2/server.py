@@ -11885,8 +11885,17 @@ function tunnelCrown(word){
   // The card is given no label, because `aria-label` REPLACES an
   // element's contents as its name and the card's contents are already
   // the word.
+  //
+  // `role="img"` on the row's, and it is load-bearing rather than
+  // decoration: a <span> with no role maps to `generic`, ARIA does not
+  // support naming `generic`, and a name on it is dropped -- so the
+  // label alone would have left the crown colour-only for exactly the
+  // reader it was written for. `img` is what this element is: one
+  // drawing with one name. The card's keeps no role either, because a
+  // role that takes a name with no name on it announces an image a
+  // reader cannot be told anything about.
   return '<span class="tc-crown" title="' + name + '"'
-    + (word ? '' : ' aria-label="' + name + '"') + '>'
+    + (word ? '' : ' role="img" aria-label="' + name + '"') + '>'
     + ico("crown") + (word ? ' drop-box' : '') + '</span>';
 }
 
