@@ -1236,11 +1236,17 @@ class TestTheDropBoxIsMarked(unittest.TestCase):
         severity badges or the pivot map; none of them is drawn by the
         tunnel console, so no row, no card and no table shows both.
 
-        What it does NOT claim: that the two never appear on screen
-        together. The log drawer opens *over* the console and the toasts
-        land in its corner. That is two panels, not one surface, and a
-        test that pretended otherwise would be a test about the window
-        manager.
+        What it does NOT claim, twice over. First, that the two never
+        appear on screen together: the log drawer opens *over* the
+        console and the toasts land in its corner, which is two panels
+        and not one surface, and a test that pretended otherwise would be
+        a test about the window manager. Second, that it covers all seven
+        #ffd700 surfaces. It reads **stylesheet rules**, so it holds the
+        five that are rules; `EDR_SEV_COLORS.low` and the pivot map's
+        Selected node are inline JavaScript values and are outside its
+        reach. Those two belong to the Nmap badge list and the pivot map,
+        neither of which this console draws, but that is an argument and
+        not a measurement -- said here rather than claimed in `:root`.
         """
         sheet = _style()
         bright = [selector for selector, body in _flat_rules(sheet)
@@ -1334,14 +1340,27 @@ class TestTheDropBoxIsMarked(unittest.TestCase):
                                  "above it and nothing about how it was "
                                  "launched" % over)
         # Nor does the hover spell the announced word. Not a style rule:
-        # `test_a_hostile_feature_string_is_never_drawn` proves nothing
-        # from `features` reaches the markup by asserting that word is
-        # absent from it, and a hover that said it would make that
-        # assertion unfalsifiable.
+        # the crown's markup goes into the row, and
+        # `test_only_a_list_is_an_announcement_and_it_is_read_for_the_word`
+        # holds that the row never prints what came out of `features` by
+        # asserting the word is absent from the drawn markup. A hover
+        # carrying it puts it there, and that fence then fails --
+        # *loudly*, with "the announcement is printed into the row
+        # instead of read", rather than going quiet. Measured on
+        # 2026-12-03 by substituting the wider sentence and running the
+        # page suites: that one test fails and its two neighbours do not.
+        # `test_a_hostile_feature_string_is_never_drawn` asserts `<img`,
+        # `onerror` and the escaped form, never the announced word;
+        # `test_the_crown_rests_on_what_the_endpoint_said` counts the
+        # double-quoted `"standalone"` the predicate spells, which a
+        # single-quoted JS literal in the hover is not. This assertion
+        # exists so the cost lands here, on the sentence, instead of on
+        # a true fence somebody weakens to let the sentence through.
         self.assertNotIn("standalone", crown,
-                         "the hover spells the announced word, so the "
-                         "fences that prove nothing from `features` is "
-                         "drawn can no longer fail")
+                         "the hover spells the announced word, so it is "
+                         "printed into every crowned row -- which breaks "
+                         "the fence that holds nothing from `features` "
+                         "is drawn")
         self.assertNotIn("hardware", crown,
                          "the crown claims hardware, which is not what "
                          "the endpoint reported: it said it has no beacon "
@@ -1767,7 +1786,6 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertNotIn("drop-box", plain)
 
 
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
 class TestTheCrownOutlivesTheConnection(_EndpointCase):
     """Review Focus 4, on the row the tunnel server really emits.
 
@@ -1788,6 +1806,16 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
     feeds the row the server actually emitted to the page's own row
     builder. The endpoint harness comes from `test_tunnel_endpoint`, the
     row builder from this file.
+
+    **The node skip is per method, not on the class, and that is not
+    tidiness.** Two of these four tests never invoke node: they are about
+    what `TunnelServer.endpoints()` emits and where that answer is kept,
+    which is Python on both sides. With the skip on the class, a runner
+    without node skipped all four -- and on that runner the regression
+    this whole wave exists to stop was held only by `test_docs`'s source
+    grep for `self._announced`, which is exactly the proxy-fence shape the
+    wave was fixing. The two halves have different prerequisites, so they
+    carry different gates.
     """
 
     def _drawable(self, real):
@@ -1817,6 +1845,7 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
             what="the endpoint's channel leaving the server")
         return self.row(server, identity)
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_a_drop_box_that_dropped_off_is_still_crowned(self):
         server = self.start_server()
         endpoint = self.start_endpoint(
@@ -1855,6 +1884,7 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
         self.assertIn("#i-crown", html)
         self.assertIn("disconnected", html)
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_an_ordinary_endpoint_that_dropped_off_is_not_crowned(self):
         # The other half, and the reason the memory is per identity: a
         # server that remembered "standalone" for every identity once one
@@ -1876,6 +1906,10 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
         self.assertNotIn("tc-crown", html)
 
     def test_the_last_announcement_wins_so_a_re_imaged_device_loses_it(self):
+        # No node: this one is about what `endpoints()` emits and nothing
+        # about how the row is drawn, so it holds on a runner that cannot
+        # run the page at all.
+        #
         # The other half of "self-correcting", within one server run: the
         # memory is the latest announcement and not the union of them.
         # An identity re-imaged without `raccoon-tunnel.service` dials in
@@ -1911,6 +1945,9 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
 
     def test_the_memory_is_in_process_and_never_written_to_the_port_table(self):
         """The ruling behind the memory, held where it can be undone.
+
+        No node: this is the server's own answer and where it is kept, so
+        it holds on a runner that cannot run the page at all.
 
         Persisting the announcement would have this server keep a claim
         the endpoint made: a drop-box re-imaged without

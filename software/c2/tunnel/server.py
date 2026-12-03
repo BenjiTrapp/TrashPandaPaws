@@ -627,7 +627,12 @@ class TunnelServer(object):
         crown that came and went with the link would be a claim about the
         connection wearing the clothes of a claim about the device --
         which is the inference this whole design refused to make. Kept in
-        memory only: see `_announced`.
+        memory only: see `_announced`. What is retained is whatever
+        `_features` accepted from that identity's last handshake -- the
+        endpoint's own strings, not this side's -- so a disconnected row
+        re-emits a peer's words for as long as the server runs. Bounded
+        by `MAX_PAYLOAD_LEN` per handshake and by the port range, since
+        `_announced` only ever holds identities that have a port.
         """
         now = time.time()
         with self._lock:

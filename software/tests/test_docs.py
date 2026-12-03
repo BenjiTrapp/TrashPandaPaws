@@ -1976,11 +1976,32 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
                 ("has not checked in yet", "the host a crown read off the "
                  "link would wrongly land on"),
                 ("does not depend on the link", "that a linked endpoint "
-                 "can be crowned too")):
+                 "can be crowned too"),
+                ("however it was launched",
+                 "that the crown follows the announcement and not the "
+                 "launch mechanism -- this page opened by defining the "
+                 "crowned endpoint as the one 'started from "
+                 "services/raccoon-tunnel.service', which is the shape "
+                 "the console's hover and C2_DEMO.md section 20 were "
+                 "corrected out of on 2026-12-03")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in The shape of the console"
                               % (what, claim))
+        # The unit stays, as provenance. Losing it would take with it the
+        # one thing a reader setting a drop-box up needs to know.
+        self.assertIn("services/raccoon-tunnel.service", section,
+                      "the section no longer names the unit a drop-box is "
+                      "normally started from; the crown does not rest on "
+                      "it, but an operator installing one needs it")
+        # And the define-by-launch-mechanism shape is gone from the whole
+        # section, not only from its opening sentence: the paragraph
+        # below used to say "a laptop started from that unit is crowned
+        # too", which is true as an example and wrong as a reason.
+        self.assertNotIn("started from that unit", section,
+                         "the section still explains the crown by which "
+                         "unit started the process, which is not what "
+                         "the endpoint announces")
         # The figure under *Attaching to it* shows the crown, so its alt
         # text says so; the explanation is a long way above it.
         embed = next(line for line in TUNNEL_DOC.read_text().splitlines()

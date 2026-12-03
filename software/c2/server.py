@@ -6284,8 +6284,12 @@ _OPERATOR_HTML = r"""<!DOCTYPE html>
      drop-box; the bright one stays the page's highlight and selection.
      What keeps them apart is not the five degrees -- it is that the two
      never share a surface: nothing the tunnel console draws wears any of
-     those seven classes, so no row, card or table shows both golds at
-     once. Held by `test_the_two_golds_never_share_a_surface`. And the
+     those classes, so no row, card or table shows both golds at once.
+     `test_the_two_golds_never_share_a_surface` holds that for the five
+     that are stylesheet rules; the remaining two are inline JavaScript
+     values -- `EDR_SEV_COLORS.low` and the pivot map's Selected node --
+     which that fence does not read, and which belong to the Nmap badge
+     list and the pivot map and so are nowhere near this table. And the
      crown carries a drawing and the card prints the word, so a reader
      who cannot tell the hues apart is not reading the colour anyway. */
   --gold:#d4af37;--gold-dim:#8a6f23;
@@ -7767,11 +7771,12 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .tc-rec{color:var(--red)}
 /* The crown on the drop-box, in the two places that wear it: the
-   endpoint's row and its card. The drop-box is the endpoint running on
-   the operator's own hardware implant, started from its own unit with no
-   beacon above it, and it is the only thing that can know that -- the
-   row reads `unlinked` either way -- so it announces it and this is
-   where the announcement is drawn.
+   endpoint's row and its card. The drop-box is the endpoint with no
+   beacon above it -- normally on the operator's own hardware implant,
+   started from its own systemd unit, which is where one comes from but
+   not what the crown rests on -- and it is the only thing that can know
+   that -- the row reads `unlinked` either way -- so it announces it and
+   this is where the announcement is drawn.
    The gold never carries the meaning on its own, which is the rule
    `listenerHealth` states: the crown is a drawing with a name, the card
    prints the word beside it, and the row takes a --gold-dim edge down
@@ -11907,10 +11912,23 @@ function tunnelCrown(word){
   // being bent to fit the sentence.
   //
   // The announced word itself stays out of this sentence, and that is a
-  // constraint and not a style choice: the row's fences prove nothing
-  // from `features` is drawn by asserting the word is absent from the
-  // markup, which a hover that spelled it would quietly make
-  // unfalsifiable.
+  // constraint rather than a style choice. `tunnelCrown`'s output goes
+  // into the row, and
+  // `test_only_a_list_is_an_announcement_and_it_is_read_for_the_word`
+  // holds that the row never prints what came out of `features` -- it
+  // asserts the word is absent from the drawn markup, so a hover
+  // carrying it puts it there and that fence fails. Measured on
+  // 2026-12-03 by substituting the wider sentence: that one test fails,
+  // loudly, with "the announcement is printed into the row instead of
+  // read". It is a fence that breaks and says why, not one that goes
+  // quiet -- and the two neighbours it would be easy to blame are
+  // untouched: `test_a_hostile_feature_string_is_never_drawn` asserts
+  // `<img`, `onerror` and the escaped form and never the announced word,
+  // and `test_the_crown_rests_on_what_the_endpoint_said` counts the
+  // double-quoted `"standalone"` the predicate uses, which a
+  // single-quoted literal here is not. So the cost of widening this
+  // sentence is one true fence that has to be weakened to let it
+  // through, which is reason enough not to.
   const name = 'drop-box \u2014 the endpoint itself, with no beacon above it';
   // The name twice for the row, once for the card, and that is not a
   // slip. This span's only child is an `aria-hidden` <svg>, so the row's

@@ -218,16 +218,21 @@ reason: it was started without a beacon above it — from
 `services/raccoon-tunnel.service` on a drop-box — so it is started and
 stopped there.
 
-**The drop-box wears a crown.** The endpoint started from
-`services/raccoon-tunnel.service` with no beacon above it — the
-drop-box, which is usually the operator's own hardware implant — has a
-crown beside its identity in the table and beside the word *drop-box* on
-its card. **The endpoint says so itself:** its `HELLO` carries
-`standalone` in `features`, and the console draws the crown for that word
-and for nothing else. It is not read off the link. `unlinked` is also
+**The drop-box wears a crown.** The endpoint with no beacon above it —
+the drop-box, normally the operator's own hardware implant, started from
+`services/raccoon-tunnel.service`, which is where a drop-box comes from —
+has a crown beside its identity in the table and beside the word
+*drop-box* on its card. **The endpoint says so itself:** its `HELLO`
+carries `standalone` in `features`, and the console draws the crown for
+that word and for nothing else. That word is the whole of what the crown
+rests on. It carries no claim about which unit started the process, and
+nothing else carries one either, so anything running the standalone
+endpoint is crowned **however it was launched** — the unit on a drop-box,
+a laptop, or the in-process endpoint `tools/demo_env.py` builds for the
+demo rig. It is not read off the link. `unlinked` is also
 true of an ordinary host whose beacon has not checked in yet, so a crown
 read off it would land on the wrong row and come off again at that
-agent's next check-in. Only the endpoint process knows it was started
+agent's next check-in. Only the endpoint process knows it is running
 with no beacon above it, so it is the one that says. The crown does not
 depend on the link in either direction: a standalone endpoint whose
 `_implant_id` happens to match a fleet agent is linked and still crowned.
@@ -237,8 +242,8 @@ The console detects no hardware: the `HELLO` carries no board model, no
 architecture and no MAC, and no code in `software/` consults
 `/proc/device-tree`. What the crown rests on is the endpoint's own
 statement that it has no beacon above it, which is what this project
-means by *drop-box*. A laptop started from that unit is crowned too, and
-rightly: it is then playing the drop-box's role.
+means by *drop-box*. A laptop running the standalone endpoint is crowned
+too, and rightly: it is then playing the drop-box's role.
 
 **The crown belongs to the identity, not to the connection.** A drop-box
 that goes offline keeps its crown and its row says `disconnected`: the
