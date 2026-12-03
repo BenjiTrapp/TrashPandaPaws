@@ -1810,6 +1810,13 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
         row.update(server_mod._tunnel_row(real))
         return row
 
+    def server_drops_it(self, server, identity="build-alpha"):
+        """Wait until `identity` has no channel, and return its row."""
+        self.wait_for(
+            lambda: self.row(server, identity)["state"] == "disconnected",
+            what="the endpoint's channel leaving the server")
+        return self.row(server, identity)
+
     def test_a_drop_box_that_dropped_off_is_still_crowned(self):
         server = self.start_server()
         endpoint = self.start_endpoint(
@@ -1821,10 +1828,7 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
                       "even while the endpoint is connected")
 
         endpoint.stop()
-        self.wait_for(
-            lambda: self.row(server, "build-alpha")["state"] == "disconnected",
-            what="the endpoint's channel leaving the server")
-        gone = self.row(server, "build-alpha")
+        gone = self.server_drops_it(server)
 
         self.assertEqual(gone["state"], "disconnected")
         self.assertIn("standalone", gone["features"],
@@ -1860,10 +1864,7 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
         self.wait_connected(server)
 
         endpoint.stop()
-        self.wait_for(
-            lambda: self.row(server, "build-alpha")["state"] == "disconnected",
-            what="the endpoint's channel leaving the server")
-        gone = self.row(server, "build-alpha")
+        gone = self.server_drops_it(server)
 
         self.assertEqual(gone["features"], ["shell"],
                          "the plain endpoint's announcement was not kept "
@@ -1873,6 +1874,40 @@ class TestTheCrownOutlivesTheConnection(_EndpointCase):
 
         self.assertNotIn("tc-royal", html)
         self.assertNotIn("tc-crown", html)
+
+    def test_the_last_announcement_wins_so_a_re_imaged_device_loses_it(self):
+        # The other half of "self-correcting", within one server run: the
+        # memory is the latest announcement and not the union of them.
+        # An identity re-imaged without `raccoon-tunnel.service` dials in
+        # saying only `shell`, and the crown has to come off -- a memory
+        # that accumulated, or one that refused to be overwritten, would
+        # keep crowning a device that has stopped being the drop-box,
+        # which is the same defect as persisting it and only shorter.
+        server = self.start_server()
+        crowned = self.start_endpoint(
+            self.config_for(server.port),
+            factory=lambda config: TunnelEndpoint(config, standalone=True))
+        self.wait_connected(server)
+        crowned.stop()
+        self.assertIn("standalone", self.server_drops_it(server)["features"])
+
+        plain = self.start_endpoint(self.config_for(server.port))
+        self.wait_connected(server)
+        self.assertEqual(self.row(server, "build-alpha")["features"],
+                         ["shell"],
+                         "the live channel's own list is wrong, so this "
+                         "test is not about the memory at all")
+
+        # Dropped again, so the row is read off the memory rather than
+        # off the channel. Asserting while it was connected proved
+        # nothing: `endpoints()` reads the live channel then, and a
+        # memory that refused to be overwritten would have passed --
+        # which is how this test was written the first time.
+        plain.stop()
+
+        self.assertEqual(self.server_drops_it(server)["features"], ["shell"],
+                         "the identity kept an announcement it has "
+                         "stopped making")
 
     def test_the_memory_is_in_process_and_never_written_to_the_port_table(self):
         """The ruling behind the memory, held where it can be undone.
