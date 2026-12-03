@@ -864,8 +864,15 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
         section = flat[start:flat.index(" ## 21.", start)]
         for claim, what in (
                 ("announces `standalone`", "what the endpoint reports"),
-                ("a laptop started from that unit",
-                 "that the role is crowned wherever it runs"),
+                ("however it was launched",
+                 "that the role is crowned wherever it runs, which is the "
+                 "clause that replaced 'a laptop started from that unit' "
+                 "-- the announcement says nothing about which unit "
+                 "started the process"),
+                ("builds in process",
+                 "that the figure's own endpoint is not started from a "
+                 "unit at all, which is what made the old sentence false "
+                 "about the very row in the figure"),
                 ("a deployment and not a board",
                  "what the crown does and does not claim"),
                 ("shows no crown until the image is updated",
@@ -873,6 +880,28 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in section 20" % (what, claim))
+        # And the clause the crown cannot support is gone. This fence used
+        # to assert "a laptop started from that unit", which is what made
+        # the loose sentence look deliberate: it pinned the half the
+        # endpoint never announced. The hover in the console was widened
+        # on 2026-12-03 for the same reason and this page followed it.
+        for over in ("started from its own unit", "started from that unit"):
+            with self.subTest(gone=over):
+                self.assertNotIn(over, section,
+                                 "section 20 says the drop-box was %r. "
+                                 "Nothing announces that: the endpoint "
+                                 "reports it has no beacon above it and "
+                                 "nothing about how it was launched, and "
+                                 "the figure's own endpoint is built in "
+                                 "process by tools/demo_env.py" % over)
+        # The unit is still named, as where a drop-box normally comes
+        # from. Dropping it would satisfy the two checks above and lose
+        # the thing an operator actually needs -- which systemd unit to
+        # install on the hardware.
+        self.assertIn("services/raccoon-tunnel.service", section,
+                      "section 20 no longer names the unit a drop-box is "
+                      "normally started from; the crown does not rest on "
+                      "it, but a reader setting one up still needs it")
         # Section 20 says hardware too ("hardware implant"), so the same
         # scan runs over it as over the tunnel page.
         self.assertIsNone(_claims_hardware_detection(section),
