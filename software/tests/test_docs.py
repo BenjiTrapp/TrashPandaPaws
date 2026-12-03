@@ -855,17 +855,29 @@ class TestTheListenerConsoleIsDocumented(unittest.TestCase):
                               "the guide does not say what %s means" % word)
 
     def test_the_demo_shows_the_crowned_row(self):
+        # Claims only the new paragraph carries: the Endpoint row says
+        # "crown" and "gold", and the Fleet row already said a drop-box
+        # has no beacon above it, so those words alone would stay green
+        # with the paragraph deleted.
         flat = " ".join(self.demo.split()).lower()
         start = flat.index("## 20. the tunnel console")
         section = flat[start:flat.index(" ## 21.", start)]
         for claim, what in (
-                ("crown", "the mark the figure now carries"),
-                ("drop-box", "what it marks"),
-                ("no beacon above it", "what the endpoint reports"),
-                ("gold", "how it is drawn")):
+                ("announces `standalone`", "what the endpoint reports"),
+                ("a laptop started from that unit",
+                 "that the role is crowned wherever it runs"),
+                ("a deployment and not a board",
+                 "what the crown does and does not claim"),
+                ("shows no crown until the image is updated",
+                 "the one limitation")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in section 20" % (what, claim))
+        # Section 20 says hardware too ("hardware implant"), so the same
+        # scan runs over it as over the tunnel page.
+        self.assertIsNone(_claims_hardware_detection(section),
+                          "section 20 claims the console detects hardware: "
+                          "%r" % (_claims_hardware_detection(section),))
         # The figure is only a crowned one because the demo's endpoint
         # announces itself; if that stops, the sentence under the figure
         # describes a picture that is no longer there.
@@ -1840,6 +1852,33 @@ class _CountingWarnings(logging.Handler):
         return [record.getMessage() for record in self.records]
 
 
+_HARDWARE = (r"(?:raspberry(?: pi)?|\bpi\b|\barm\d*\b|architecture|board"
+             r"|hardware|device)")
+_NEGATED = r"(?<!not )(?<!never )(?<!cannot )(?<!nor )(?<!no )"
+_DETECTS_HARDWARE = re.compile(
+    # "detects a Raspberry Pi", "knows it is a board", "reads the device"
+    _NEGATED + r"\b(?:detect|recogni[sz]|identif|infer|read|know|sees?)\w*"
+    r"\s+(?:(?:it|that it)\s+(?:is|'s)\s+)?(?:a |an |the |what )?"
+    + _HARDWARE
+    # "a Raspberry Pi is detected", "the board was recognised"
+    + r"|\b" + _HARDWARE + r"\w*\s+(?:is |are |was |gets |being )?"
+    r"(?:detected|recogni[sz]ed|identified|inferred|known)\b"
+    # "board-aware", "auto-detects"
+    r"|-aware\b|\bauto-?detect")
+
+
+def _claims_hardware_detection(text):
+    """The first phrase in `text` that says the console detects hardware.
+
+    The console detects none: the HELLO carries no board model,
+    architecture or MAC, and nothing in software/ reads the device tree.
+    Verb-first, passive and compound forms are all matched; a negated
+    verb ("detects no hardware", "does not detect") is not a claim.
+    """
+    found = _DETECTS_HARDWARE.search(text)
+    return found.group(0) if found else None
+
+
 TUNNEL_DOC = REPO / "docs" / "TUNNEL.md"
 DESIGN_DOC = (REPO / "docs" / "superpowers" / "specs"
               / "2026-11-19-operator-shell-window-design.md")
@@ -1883,23 +1922,28 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
 
     def test_the_guide_says_what_the_crown_means(self):
         section = self.console_section()
+        # Claims only the new paragraphs carry: "drop-box" and `HELLO`
+        # were in this section before the crown, so asserting them would
+        # stay green with the paragraphs deleted.
         for claim, what in (
                 ("crown", "that the console draws one"),
-                ("drop-box", "what it marks, in the project's own word"),
                 ("no beacon above it", "the one thing the endpoint reports"),
-                ("`features`", "where the endpoint reports it"),
-                ("standalone", "the word it reports"),
-                ("`hello`", "that it is the endpoint's own announcement")):
+                ("`standalone` in `features`", "the word it reports, "
+                 "and where"),
+                ("has not checked in yet", "the host a crown read off the "
+                 "link would wrongly land on"),
+                ("does not depend on the link", "that a linked endpoint "
+                 "can be crowned too")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in The shape of the console"
                               % (what, claim))
-        # And why it reads the report rather than the link: the link is
-        # unlinked for an ordinary host whose beacon has not checked in
-        # yet, so a crown read off it lands on the wrong row.
-        self.assertIn("has not checked in yet", section,
-                      "the section does not name the host a crown read "
-                      "off the link would wrongly land on")
+        # The figure under *Attaching to it* shows the crown, so its alt
+        # text says so; the explanation is a long way above it.
+        embed = next(line for line in TUNNEL_DOC.read_text().splitlines()
+                     if "screenshots/27_tunnel_console.png" in line)
+        self.assertIn("crowned", embed,
+                      "the figure's alt text does not say it shows a crown")
         # The claims are true of the code, not only of the sentence: the
         # endpoint the unit starts announces the word, and the console
         # reads that word and the link not at all.
@@ -1923,15 +1967,10 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
         # about its own deployment. A sentence that says it recognises a
         # Raspberry Pi is a promise the code does not make.
         section = self.console_section()
-        claim = re.compile(
-            r"(?<!not )(?<!never )(?<!cannot )(?<!nor )"
-            r"\b(?:detect|recogni[sz]|identif|infer|read|know)\w* "
-            r"(?:a |an |the |that it is a |what )?"
-            r"(?:raspberry|pi\b|arm\b|architecture|board|hardware|device)")
-        self.assertIsNone(claim.search(section),
+        self.assertIsNone(_claims_hardware_detection(section),
                           "the section claims the console detects "
-                          "hardware: %r" % (claim.search(section)
-                                            and claim.search(section)[0]))
+                          "hardware: %r" % (_claims_hardware_detection(
+                              section),))
         # The negative is said where the operator wonders: it is an
         # endpoint's own word, not a detection.
         self.assertIn("no board model", section,
@@ -1950,12 +1989,26 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
         for claim, what in (
                 ("built before", "which images"),
                 ("announces no `features`", "why it is uncrowned"),
-                ("no crown", "what the operator sees"),
-                ("until the image is updated", "what ends it")):
+                ("shows no crown", "what the operator sees"),
+                ("until the image is updated", "what ends it"),
+                ("anything that is not a list of strings",
+                 "that a malformed `features` is no announcement"),
+                ("an image to check", "the diagnosis, which is not "
+                 "only the old-image one")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in The shape of the console"
                               % (what, claim))
+        # The malformed-shape claim is the code's: the tunnel server
+        # reads anything but a list of strings as an empty announcement,
+        # and the console's own guard refuses a non-array.
+        from software.c2.tunnel.server import _features
+        self.assertEqual(_features("standalone"), ())
+        self.assertEqual(_features({"standalone": True}), ())
+        self.assertEqual(_features(["standalone", 3, None]),
+                         ("standalone",))
+        console = (REPO / "software" / "c2" / "server.py").read_text()
+        self.assertIn("Array.isArray(row.features)", console)
 
     def test_the_guide_describes_the_console_and_the_store(self):
         # The panel became a console on 2026-12-02. A guide that still

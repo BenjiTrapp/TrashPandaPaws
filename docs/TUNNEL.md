@@ -218,17 +218,19 @@ reason: it was started without a beacon above it — from
 `services/raccoon-tunnel.service` on a drop-box — so it is started and
 stopped there.
 
-**The drop-box wears a crown.** The endpoint running on the operator's
-own hardware implant — started from `services/raccoon-tunnel.service`
-with no beacon above it — has a crown beside its identity in the table
-and beside the word *drop-box* on its card. **The endpoint says so
-itself:** its `HELLO` carries `standalone` in `features`, and the console
-draws the crown for that word and for nothing else. It is not read off
-the link. `unlinked` is also true of an ordinary host whose beacon has
-not checked in yet, so a crown read off it would land on the wrong row
-and come off again at that agent's next check-in. Only the endpoint
-process knows it was started with no beacon above it, so it is the one
-that says.
+**The drop-box wears a crown.** The endpoint started from
+`services/raccoon-tunnel.service` with no beacon above it — the
+drop-box, which is usually the operator's own hardware implant — has a
+crown beside its identity in the table and beside the word *drop-box* on
+its card. **The endpoint says so itself:** its `HELLO` carries
+`standalone` in `features`, and the console draws the crown for that word
+and for nothing else. It is not read off the link. `unlinked` is also
+true of an ordinary host whose beacon has not checked in yet, so a crown
+read off it would land on the wrong row and come off again at that
+agent's next check-in. Only the endpoint process knows it was started
+with no beacon above it, so it is the one that says. The crown does not
+depend on the link in either direction: a standalone endpoint whose
+`_implant_id` happens to match a fleet agent is linked and still crowned.
 
 **The crown is a claim about the deployment, not about the hardware.**
 The console detects no hardware: the `HELLO` carries no board model, no
@@ -240,10 +242,13 @@ rightly: it is then playing the drop-box's role.
 
 **An endpoint from an image built before the announcement shows no
 crown.** It announces no `features` at all, so its row stays plain until
-the image is updated. That is the console being correct rather than
-late: it announced nothing, so nothing is claimed, and a guess from the
-link to fill the gap is the wrong-row crown described above. A
-drop-box that is up and uncrowned is an image to update.
+the image is updated. It announced nothing, so nothing is claimed, and a
+guess from the link to fill the gap is the wrong-row crown described
+above. The same goes for anything that is not a list of strings: a
+`features` of any other shape reads as having announced nothing. An
+endpoint you expected to be the drop-box that shows no crown is an image
+to check — an older build, or one that a beacon started rather than that
+unit.
 
 Per endpoint the console shows state, the fixed SOCKS port, the
 hostname, OS and peer address the endpoint reported, open sessions
@@ -352,7 +357,7 @@ mentioned one. Both switches are on the **tunnel server**, in the
 Everything needed to attach is on the endpoint's card, which is where the
 port, the password and the two commands below come from:
 
-![The tunnel console: the server strip, the endpoint table, and the selected endpoint's card with its shell session](screenshots/27_tunnel_console.png)
+![The tunnel console: the server strip, the endpoint table, and the selected endpoint's card with its shell session; the drop-box's row and card are crowned](screenshots/27_tunnel_console.png)
 
 The port is on the **team server's loopback**, and the panel is usually
 reached over a forward, so the forward comes first:
