@@ -782,6 +782,46 @@ def _console_source():
     return rest if end < 0 else rest[:end]
 
 
+def _style():
+    """The page's own stylesheet, with its comments taken out.
+
+    A reader of rules has no business in the comments, and `:root`'s run
+    to four paragraphs -- one of which names `var(--bg2)` and would be
+    read as a declaration that reads it.
+    """
+    page = _page()
+    sheet = page[page.index("<style>") + len("<style>"):page.index("</style>")]
+    return re.sub(r"/\*.*?\*/", "", sheet, flags=re.S)
+
+
+def _flat_rules(sheet):
+    """`(selector, body)` for every rule that has no block nested in it.
+
+    Enough for "which selectors read this variable", and an at-rule's
+    own children come out as themselves rather than as part of the
+    at-rule's selector: neither half of the pattern can cross a brace.
+    """
+    return [(selector.strip(), body) for selector, body
+            in re.findall(r"([^{}]*)\{([^{}]*)\}", sheet)]
+
+
+def _code(text):
+    """`text` with its comment lines gone, so a fence reads what runs.
+
+    Comments in this page name the defect the code prevents, which means
+    they name the very thing a "the code must not do X" fence forbids:
+    `tunnelIsDropBox` explains at length why it does not read
+    `row.linked`, and a reader of the whole function would find
+    `row.linked` in it and fail.
+
+    Whole lines only. A `//` inside a JavaScript string is a URL or a
+    path, and this page builds both.
+    """
+    kept = [line for line in text.splitlines()
+            if not line.lstrip().startswith(("//", "/*", "*"))]
+    return "\n".join(kept)
+
+
 class TestWhereTheTunnelConsoleLives(unittest.TestCase):
     """A sibling of `#content`, for the reason `#listener-view` is one.
 
@@ -1048,8 +1088,227 @@ class TestTheServerStrip(unittest.TestCase):
                               "TunnelSupervisor.status() does not report")
 
 
+class TestTheDropBoxIsMarked(unittest.TestCase):
+    """The crown on the drop-box's row, and the one fact it rests on.
+
+    `services/raccoon-tunnel.service` runs the endpoint process on the
+    operator's own hardware implant with no beacon above it, and this
+    console could not tell that row from any other: it reads `unlinked`,
+    which is equally what a laptop whose beacon has not checked in yet
+    reads. So the server is not asked to guess -- the endpoint announces
+    `"standalone"` in its HELLO's `features`, and this is where the
+    announcement is drawn.
+
+    Two places wear it, the row and the selected endpoint's card. The
+    header pill does not: that pill is about the tunnel **server**, there
+    is one per deployment, and it is never a drop-box.
+    """
+
+    def test_the_crown_rests_on_what_the_endpoint_said(self):
+        body = _code(_function("tunnelIsDropBox"))
+
+        read = sorted(set(re.findall(r"\brow\.([a-z_]+)", body)))
+        self.assertEqual(read, ["features"],
+                         "the predicate reads more of the row than the "
+                         "one field the endpoint announced in: %s" % read)
+        self.assertIn("Array.isArray", body,
+                      "nothing checks the shape of `features`, so a row "
+                      "without it takes the whole row's markup down")
+        # One predicate. The announced word is spelled once in the whole
+        # console, so a second place deciding this cannot drift from it.
+        self.assertEqual(_code(_console_source()).count('"standalone"'), 1,
+                         "the announced word is spelled in more than one "
+                         "place, so there is more than one answer to "
+                         "'is this the drop-box'")
+        # And both places that draw it ask the predicate rather than
+        # deciding for themselves.
+        for name in ("tunnelRowHtml", "tunnelCard"):
+            with self.subTest(where=name):
+                self.assertIn("tunnelIsDropBox(row)", _code(_function(name)),
+                              "%s decides for itself whether to crown "
+                              "the row" % name)
+
+    def test_nothing_infers_a_drop_box_from_the_kernel_or_the_link(self):
+        """The guesses the server deliberately refused to make.
+
+        `row.linked` is false for a drop-box and false for an endpoint
+        whose beacon has not checked in yet, so a crown read off the link
+        is put on the wrong row and taken off again at the next
+        check-in. The kernel is no better: a drop-box is a role, and a
+        laptop started from that unit is playing it.
+        """
+        body = _code(_function("tunnelIsDropBox")).lower()
+
+        for guess in ("-rpi", "raspberry", "aarch64", "linked", "hostname",
+                      "row.os", "peer"):
+            with self.subTest(guess=guess):
+                self.assertNotIn(guess, body,
+                                 "the crown is inferred from %r rather "
+                                 "than read off what the endpoint said"
+                                 % guess)
+
+    def test_the_gold_is_declared_once_and_is_not_the_warning_colour(self):
+        sheet = _style()
+        root = re.search(r":root\{(.*?)\}", sheet, re.S)
+        self.assertIsNotNone(root, "the page has no :root block")
+        root = root.group(1)
+
+        self.assertEqual(len(re.findall(r"--gold\s*:", root)), 1,
+                         "the gold is declared twice, or not in :root -- "
+                         "the palette is where a hue is decided")
+        values = {}
+        for name in ("--gold", "--gold-dim", "--yellow"):
+            found = re.search(re.escape(name) + r":(#[0-9a-f]{6})", root)
+            self.assertIsNotNone(found, "%s is not defined" % name)
+            values[name] = found.group(1)
+        self.assertNotEqual(values["--gold"], values["--yellow"],
+                            "the crown is drawn in the colour this page "
+                            "spends on warnings, so a crowned row and a "
+                            "missing shell port range say the same thing")
+        self.assertNotEqual(values["--gold-dim"], values["--yellow"])
+        # One job, the way --olive was given one: every rule that reads
+        # the gold is a crown rule. A third accent that spread would be a
+        # third colour for an operator to learn.
+        readers = [selector for selector, body in _flat_rules(sheet)
+                   if "var(--gold" in body]
+        self.assertTrue(readers, "nothing reads the gold")
+        for selector in readers:
+            with self.subTest(selector=selector):
+                self.assertRegex(selector, r"tc-crown|tc-royal",
+                                 "the gold has left the crown")
+        # And the crown's own rule names the variable rather than the
+        # literal, so the palette stays the place the hue is decided.
+        crown = [body for selector, body in _flat_rules(sheet)
+                 if selector == ".tc-crown"]
+        self.assertEqual(len(crown), 1, "there is no .tc-crown rule")
+        self.assertIn("var(--gold)", crown[0])
+        self.assertNotIn("#", crown[0],
+                         "the crown carries its own hex: %s" % crown[0])
+
+    def test_the_crown_is_an_icon_with_a_name(self):
+        """Colour is never the only carrier on this page.
+
+        `listenerHealth` states the rule it follows -- "a colour an
+        operator has to learn is a colour that says nothing at 3am" --
+        so the crown is a drawing with a name beside the identity, and
+        the gold is what it happens to be drawn in.
+
+        The drawing is the sprite's `#i-crown`, which the RelayKing
+        button already referenced: one copy per drawing is what an inline
+        sprite is for. Held here anyway, because a crown that resolves to
+        no symbol draws nothing at all and says nothing about it -- which
+        is the one failure mode a sprite has and an emoji did not.
+        """
+        page = _page()
+        self.assertIn('<symbol id="i-crown"', page, "the sprite has no crown")
+        symbol = page[page.index('<symbol id="i-crown"'):]
+        symbol = symbol[:symbol.index("</symbol>")]
+
+        self.assertIn('viewBox="0 0 24 24"', symbol,
+                      "the crown is not drawn on its neighbours' grid")
+        self.assertIn("stroke-width", symbol)
+        self.assertIn("<path", symbol)
+        for outside in ("<image", "href", "url(", 'fill="#'):
+            with self.subTest(outside=outside):
+                self.assertNotIn(outside, symbol,
+                                 "the crown reaches outside the sprite, "
+                                 "or paints a colour of its own instead "
+                                 "of taking currentColor")
+        crown = _code(_function("tunnelCrown"))
+        self.assertIn('ico("crown")', crown,
+                      "the crown is not drawn through the helper that "
+                      "reports a name the sprite lacks")
+        self.assertIn("title=", crown, "the crown has no name")
+        self.assertIn("drop-box", crown,
+                      "the name is not this project's own word for it")
+        self.assertIn("no beacon above it", crown,
+                      "the hover says the word again rather than what it "
+                      "means")
+        self.assertNotIn("hardware", crown,
+                         "the crown claims hardware, which is not what "
+                         "the endpoint reported: it said it has no beacon "
+                         "above it, and a laptop started from that unit "
+                         "is playing the drop-box's role")
+
+    def test_the_header_pill_wears_no_crown(self):
+        """A crowned server would be a lie about the server.
+
+        There is one tunnel server per deployment -- one implant-facing
+        port, one port table, one key store -- and the pill and the strip
+        are both about that object. Neither is ever a drop-box.
+        """
+        for name in ("tunnelDrawPill", "drawTunnelServer"):
+            body = _code(_function(name))
+            for word in ("crown", "tc-royal", "tunnelIsDropBox",
+                         "drop-box", "standalone"):
+                with self.subTest(where=name, word=word):
+                    self.assertNotIn(word, body,
+                                     "%s says %r about the tunnel server, "
+                                     "which is one object per deployment "
+                                     "and never a drop-box" % (name, word))
+
+    def test_the_crown_moves_no_row_and_hides_none(self):
+        """Every endpoint keeps its row, and the sort stays the operator's.
+
+        The listener console pins its row zero first whatever the sort,
+        because that row is the built-in listener and is not one of the
+        others. This is not that: a drop-box is an endpoint like the
+        rest, and a row that jumped the sort is a row an operator cannot
+        find twice.
+        """
+        for name in ("drawTunnelRows", "tunnelSortValue"):
+            body = _code(_function(name))
+            for word in ("tunnelIsDropBox", "standalone", "features",
+                         "tc-royal"):
+                with self.subTest(where=name, word=word):
+                    self.assertNotIn(word, body,
+                                     "%s knows about the drop-box, so the "
+                                     "crown filters, reorders or pins a "
+                                     "row" % name)
+
+    def test_the_field_the_crown_rests_on_is_one_a_real_row_carries(self):
+        """A rename in the tunnel server must not leave the crown dark.
+
+        Nothing else in this file sees a row from a real `TunnelServer`,
+        and the endpoint-row fixture is hand-written. `features` renamed
+        there would take the crown off every drop-box with no test
+        saying so: the predicate would read `undefined`, answer false,
+        and the row would merely look ordinary.
+
+        Built the way `TestTheRowFixtureMatchesTheRealThing` in
+        test_tunnel_gui builds one -- a port table with one identity
+        already in it, which `endpoints()` reports as disconnected
+        without anything having to connect. The port is recorded, never
+        bound.
+        """
+        from software.c2.beacon import TUNNEL_FEATURE_STANDALONE
+        from software.c2.tunnel.keys import KeyStore
+        from software.c2.tunnel.server import TunnelServer
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        port = _free_port()
+        (root / "ports.json").write_text(
+            json.dumps({"version": 1, "ports": {"a1b2c3d4e5f6": port}}),
+            encoding="utf-8")
+        server = TunnelServer(KeyStore(root / "keys.json"), "127.0.0.1", 0,
+                              (port, port), str(root / "ports.json"))
+
+        rows = server.endpoints()
+        self.assertEqual([row["identity"] for row in rows], ["a1b2c3d4e5f6"])
+        self.assertIn("features", rows[0],
+                      "the crown rests on a field a real endpoint row "
+                      "does not carry")
+        # And the word the page looks for is the endpoint's own, not a
+        # second spelling of it.
+        self.assertIn('"%s"' % TUNNEL_FEATURE_STANDALONE,
+                      _code(_function("tunnelIsDropBox")),
+                      "the page looks for a word no endpoint announces")
+
+
 _ROW_FUNCTIONS = ["tunnelBytes", "tunnelRefusals", "tunnelEndpointHealth",
-                  "tunnelRowHtml"]
+                  "tunnelIsDropBox", "tunnelCrown", "tunnelRowHtml"]
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -1083,7 +1342,13 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         row.update({"agent": "probe-1", "linked": True, "interval": 300,
                     "pending": False, "pending_action": None,
                     "expected": None, "expected_seconds": None,
-                    "refusal": "", "detail": "", "user": "root"})
+                    "refusal": "", "detail": "", "user": "root",
+                    # What an ordinary endpoint announces in its HELLO.
+                    # The drop-box's list carries one more word and the
+                    # crown rests on that word alone, so the default here
+                    # is the uncrowned case rather than an absent key --
+                    # an absent key is its own case, below.
+                    "features": ["shell"]})
         row.update(over)
         return row
 
@@ -1143,6 +1408,150 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
 
         self.assertNotIn('class="on"', plain)
         self.assertIn("on", chosen)
+
+    # ── The crown on the drop-box's row ──
+    #
+    # The endpoint that runs on the operator's own hardware implant, with
+    # no beacon above it, announces `"standalone"` in its HELLO's
+    # `features`. These run the row builder against the shapes that list
+    # arrives in.
+
+    def test_a_drop_box_row_is_crowned(self):
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(
+                             features=["shell", "standalone"])))
+
+        self.assertIn("tc-royal", html, "the drop-box's row is not marked")
+        self.assertIn("#i-crown", html, "the row wears no crown")
+        self.assertIn("drop-box", html,
+                      "the crown has no name, so the gold is the only "
+                      "thing saying what this row is")
+        self.assertIn("a1b2c3d4e5f6", html)
+        self.assertLess(html.index("#i-crown"), html.index("<strong>"),
+                        "the crown is not beside the identity it is about")
+
+    def test_an_ordinary_endpoint_row_is_not(self):
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(features=["shell"])))
+
+        self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
+        self.assertNotIn("tc-royal", html)
+        self.assertNotIn("#i-crown", html)
+        self.assertNotIn("drop-box", html)
+
+    def test_an_endpoint_from_an_older_image_is_not_crowned(self):
+        # Focus 1. No `features` key at all: an image built before the
+        # announcement existed. It must read as "not known to be a
+        # drop-box" rather than throw -- `indexOf` on `undefined` raises,
+        # and it would take the whole row's markup with it.
+        row = self._row()
+        del row["features"]
+
+        html = self._run("tunnelRowHtml(%s, null)" % json.dumps(row))
+
+        self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
+        self.assertNotIn("tc-royal", html)
+        self.assertNotIn("#i-crown", html)
+
+    def test_features_that_are_not_a_list_crown_nothing(self):
+        # Focus 2. An object is not a list of announcements, so it
+        # announced nothing -- which is how the tunnel server's own
+        # `_features` reads a value of the wrong shape.
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(
+                             features={"standalone": True})))
+
+        self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
+        self.assertNotIn("tc-royal", html)
+        self.assertNotIn("standalone", html)
+        # A list with a non-string in it is still a list that carries the
+        # word, and the word is what the endpoint said. `_features` drops
+        # the 7 before the row leaves the tunnel server, so this shape
+        # cannot really arrive; what matters is that the junk neither
+        # crowns the row on its own nor stops the one announcement being
+        # read, and that the list itself is never drawn.
+        mixed = self._run("tunnelRowHtml(%s, null)"
+                          % json.dumps(self._row(
+                              features=["standalone", 7])))
+
+        self.assertIn("tc-royal", mixed)
+        self.assertNotIn("standalone", mixed,
+                         "the announcement is printed into the row "
+                         "instead of read")
+
+    def test_a_crowned_row_still_shows_its_fleet_agent(self):
+        # Focus 3. The crown and the link are two separate facts. A
+        # drop-box usually has no fleet agent above it, but an operator
+        # may well run a beacon on the same box -- and then the row is
+        # both, because the crown was never read off the link.
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(
+                             features=["shell", "standalone"],
+                             agent="probe-1", linked=True, interval=300)))
+
+        self.assertIn("tc-royal", html)
+        self.assertIn("probe-1", html,
+                      "a crowned row lost the fleet agent it is linked to")
+        self.assertNotIn("unlinked", html)
+
+    def test_a_disconnected_drop_box_keeps_its_crown(self):
+        # Focus 4. The crown says what the endpoint is, not whether it
+        # answers now -- and this is the row an operator goes looking for
+        # after the drop-box drops off.
+        html = self._run("tunnelRowHtml(%s, null)"
+                         % json.dumps(self._row(
+                             features=["shell", "standalone"],
+                             state="disconnected", shell=None,
+                             shell_password=None)))
+
+        self.assertIn("tc-royal", html)
+        self.assertIn("#i-crown", html)
+        self.assertIn("disconnected", html)
+
+    def test_a_hostile_feature_string_stays_text(self):
+        # Focus 5. `features` crosses the tunnel from the far end, so
+        # every string in it is one the endpoint chose. Nothing out of it
+        # is drawn -- the crown's words are the page's own -- and that is
+        # what this holds: the one announcement is read beside the
+        # hostile string, and the hostile string reaches the markup in no
+        # form at all.
+        hostile = "<img src=x onerror=alert(1)>"
+        crowned = self._run("tunnelRowHtml(%s, null)"
+                            % json.dumps(self._row(
+                                features=["standalone", hostile])))
+        alone = self._run("tunnelRowHtml(%s, null)"
+                          % json.dumps(self._row(features=[hostile])))
+
+        self.assertIn("tc-royal", crowned)
+        self.assertNotIn("tc-royal", alone)
+        for where, html in (("crowned", crowned), ("not crowned", alone)):
+            with self.subTest(row=where):
+                self.assertIn("a1b2c3d4e5f6", html,
+                              "the row did not draw at all")
+                self.assertNotIn("<img", html)
+                self.assertNotIn("onerror", html)
+
+    def test_the_selected_drop_boxs_card_wears_it_too(self):
+        # The second of the two places, run rather than read. The card
+        # has room for the word as text, which a table cell does not, so
+        # it says it there as well as in the hover.
+        names = ["tunnelBytes", "tunnelRefusals", "tunnelKv", "tunnelCmd",
+                 "tunnelShellBlock", "tunnelIsDropBox", "tunnelCrown",
+                 "tunnelCard"]
+        crowned = self._run("tunnelCard(%s)" % json.dumps(
+            self._row(features=["shell", "standalone"])), names)
+        plain = self._run("tunnelCard(%s)" % json.dumps(
+            self._row(features=["shell"])), names)
+
+        self.assertIn("#i-crown", crowned)
+        self.assertIn("drop-box", crowned,
+                      "the card has room for the word and withholds it")
+        self.assertLess(crowned.index("#i-crown"),
+                        crowned.index("a1b2c3d4e5f6"),
+                        "the crown is not at the head of the card")
+        self.assertIn("a1b2c3d4e5f6", plain, "the card did not draw at all")
+        self.assertNotIn("#i-crown", plain)
+        self.assertNotIn("drop-box", plain)
 
 
 class TestTheNewTunnelServerForm(unittest.TestCase):

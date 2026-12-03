@@ -6257,6 +6257,22 @@ _OPERATOR_HTML = r"""<!DOCTYPE html>
      this page: the agent action groups and what they open. */
   --olive:#87af6a;--olive-dim:#536f3e;--olive-deep:#4a5a40;
   --olive-glow:rgba(135,175,106,0.32);
+  /* A third accent in a palette that has two, and where it comes from.
+     It is not sampled off the artwork, because what it is for is not in
+     the artwork: the tunnel console crowns the drop-box -- the endpoint
+     running on the operator's own hardware implant, started from its own
+     unit with no beacon above it -- and a crown is heraldic gold. #d4af37
+     is that metal, hsl(46,65%,52%), which carries 11px type on glass;
+     --gold-dim is the same metal darkened to hsl(44,60%,34%), low enough
+     to be an edge beside the table's hairlines rather than a second
+     highlight.
+     One job in this page: the drop-box's row and its card in the tunnel
+     console.
+     Deliberately NOT --yellow. This page spends yellow on warnings -- a
+     missing shell port range, an overdue beacon, a process that cannot
+     be asked -- and a crown drawn in it would say the drop-box is
+     something that has gone wrong. */
+  --gold:#d4af37;--gold-dim:#8a6f23;
   --green:#33ff33;--green-dim:#1a8c1a;--yellow:#ffcc00;--orange:#ff6600;
   --text:#d0d4dc;--text2:#6b7080;--border:rgba(255,26,26,0.15);
   --mono:'Cascadia Code','Fira Code','JetBrains Mono','Courier New',monospace;
@@ -7709,6 +7725,24 @@ header .info{font-size:11px;color:var(--text2)}
   color:var(--red);
 }
 .tc-rec{color:var(--red)}
+/* The crown on the drop-box, in the two places that wear it: the
+   endpoint's row and its card. The drop-box is the endpoint running on
+   the operator's own hardware implant, started from its own unit with no
+   beacon above it, and it is the only thing that can know that -- the
+   row reads `unlinked` either way -- so it announces it and this is
+   where the announcement is drawn.
+   The gold never carries the meaning on its own, which is the rule
+   `listenerHealth` states: the crown is a drawing with a name, the card
+   prints the word beside it, and the row takes a --gold-dim edge down
+   its first cell so a reader who cannot tell this hue from the --yellow
+   of a warning still sees the row is marked. That cell gives 2px of its
+   8px padding back for the edge: without it the one marked row's
+   identity sat 2px right of every other row's, and a column that is
+   straight except on one line reads as a rendering fault. */
+.tc-crown{color:var(--gold)}
+tr.tc-royal .tc-crown{margin-right:5px}
+tr.tc-royal td:first-child strong{color:var(--gold)}
+tr.tc-royal td:first-child{border-left:2px solid var(--gold-dim);padding-left:6px}
 /* The table takes what it needs and the card takes the rest. The
    listeners' `.lc-table-wrap` is `flex:1` because their detail area is
    one line of prose; here it is a card forty lines tall, and a table of
@@ -11731,15 +11765,69 @@ function tunnelEndpointHealth(row){
   return {tone: "idle", label: String(row.state || "unknown")};
 }
 
+function tunnelIsDropBox(row){
+  // Whether this endpoint is the drop-box: the endpoint process running
+  // on the operator's own hardware implant, started from
+  // services/raccoon-tunnel.service with no beacon above it.
+  //
+  // It rests on what the endpoint announced and on nothing else.
+  // `features` comes from its own HELLO, and "standalone" is the
+  // endpoint process saying "I have no beacon above me" -- which is the
+  // one place in the deployment that knows it. The server deliberately
+  // does not infer it: `row.linked` is false for a drop-box AND for an
+  // ordinary host whose beacon has not checked in yet, so a crown read
+  // off the link would go on the wrong row and come off again at that
+  // agent's next check-in. The kernel is no better -- a drop-box is a
+  // role, and a laptop started from that unit is playing it.
+  //
+  // `Array.isArray` first, and not for tidiness: an endpoint from an
+  // image built before the announcement existed sends no `features` at
+  // all, and `indexOf` on `undefined` throws -- which would take the
+  // whole row's markup down with it. A value of the wrong shape answers
+  // false for the same reason the tunnel server's own `_features` reads
+  // it that way: it announced nothing that can be read.
+  return Array.isArray(row.features)
+    && row.features.indexOf("standalone") >= 0;
+}
+
+function tunnelCrown(word){
+  // The crown itself, drawn once for both the places that wear it, so
+  // the sentence in the hover cannot say two things. `word` prints the
+  // name as text as well, which the card has room for and a table cell
+  // does not -- the row carries it as the crown's accessible name
+  // instead, so neither place leaves the gold to speak on its own.
+  //
+  // The drawing is the sprite's own `#i-crown`, which the RelayKing
+  // button already references. One copy per drawing is what the sprite
+  // is for, and the two never share a surface: that one is in the agent
+  // action bar and this one is in the tunnel console's table, in gold,
+  // with its name beside it.
+  //
+  // "drop-box" and not "hardware": what the endpoint can honestly report
+  // is that it has no beacon above it, and a laptop started from that
+  // unit is then playing the drop-box's role.
+  return '<span class="tc-crown" title="drop-box \u2014 the endpoint '
+    + 'itself, started from its own unit with no beacon above it">'
+    + ico("crown") + (word ? ' drop-box' : '') + '</span>';
+}
+
 function tunnelRowHtml(row, selected){
   const health = tunnelEndpointHealth(row);
   const socks = row.socks;
   const shell = row.shell;
+  const royal = tunnelIsDropBox(row);
   const classes = [];
   if(selected === row.identity) classes.push("on");
+  // Marked, not moved. The listener console pins its row zero first
+  // whatever the sort, because that row is the built-in listener and is
+  // not one of the others; this is not that. A drop-box is an endpoint
+  // like the rest, and a row that jumped the operator's sort is a row
+  // they cannot find twice.
+  if(royal) classes.push("tc-royal");
   return '<tr data-tunnel-row="' + esc(String(row.identity)) + '"'
     + (classes.length ? ' class="' + classes.join(" ") + '"' : '') + '>'
-    + '<td><strong>' + esc(String(row.identity)) + '</strong>'
+    + '<td>' + (royal ? tunnelCrown(false) : '')
+    + '<strong>' + esc(String(row.identity)) + '</strong>'
     + (row.peer ? '<span class="lc-sub">' + esc(String(row.peer)) + '</span>' : '')
     + '</td>'
     + '<td><span class="lc-dot ' + health.tone + '"></span>' + esc(health.label)
@@ -12073,7 +12161,12 @@ function tunnelCard(row){
   const socks = row.socks;
   const refused = socks ? tunnelRefusals(socks) : "";
   return '<div class="pcard">'
-    + '<div class="pcard-head"><b>' + esc(row.identity) + '</b>'
+    + '<div class="pcard-head">'
+    // The crown, before the identity, with the word beside it: the card
+    // is where an operator reads this row in full, so it says what the
+    // endpoint announced rather than only showing it.
+    + (tunnelIsDropBox(row) ? tunnelCrown(true) : '')
+    + '<b>' + esc(row.identity) + '</b>'
     + '<span class="pcard-pill' + (connected ? ' pcard-pill-ok' : '') + '">'
     + esc(row.state) + '</span>'
     + (row.hostname ? '<span>' + esc(row.hostname) + '</span>' : '')
