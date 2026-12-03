@@ -11794,8 +11794,7 @@ function tunnelCrown(word){
   // The crown itself, drawn once for both the places that wear it, so
   // the sentence in the hover cannot say two things. `word` prints the
   // name as text as well, which the card has room for and a table cell
-  // does not -- the row carries it as the crown's accessible name
-  // instead, so neither place leaves the gold to speak on its own.
+  // does not.
   //
   // The drawing is the sprite's own `#i-crown`, which the RelayKing
   // button already references. One copy per drawing is what the sprite
@@ -11806,8 +11805,20 @@ function tunnelCrown(word){
   // "drop-box" and not "hardware": what the endpoint can honestly report
   // is that it has no beacon above it, and a laptop started from that
   // unit is then playing the drop-box's role.
-  return '<span class="tc-crown" title="drop-box \u2014 the endpoint '
-    + 'itself, started from its own unit with no beacon above it">'
+  const name = 'drop-box \u2014 the endpoint itself, started from its own '
+    + 'unit with no beacon above it';
+  // The name twice for the row, once for the card, and that is not a
+  // slip. This span's only child is an `aria-hidden` <svg>, so the row's
+  // crown contributes no text at all: with `title` alone it has no
+  // accessible name, because `title` is a tooltip and assistive
+  // technology is not required to fall back to it -- which would leave
+  // the gold as the only carrier for a reader who cannot see it, and
+  // "colour is never the only carrier" is the rule this page follows.
+  // The card is given no label, because `aria-label` REPLACES an
+  // element's contents as its name and the card's contents are already
+  // the word.
+  return '<span class="tc-crown" title="' + name + '"'
+    + (word ? '' : ' aria-label="' + name + '"') + '>'
     + ico("crown") + (word ? ' drop-box' : '') + '</span>';
 }
 

@@ -782,6 +782,22 @@ def _console_source():
     return rest if end < 0 else rest[:end]
 
 
+def _console_whole():
+    """Every line of the tunnel console, its own sub-banners included.
+
+    `_console_source()` stops at the first banner it finds, which is the
+    server strip's -- so it is the right slice for "the console's opening
+    stretch" and the wrong one for "anywhere in the console": it misses
+    `tunnelCard`, `drawTunnelRows` and `tunnelDrawPill` entirely. This
+    one ends where the next TOP-LEVEL section begins, which is the slice
+    `test_tunnel_gui` reads the whole panel with.
+    """
+    script = _script()
+    start = script.index("// \u2500\u2500 The tunnel console \u2500\u2500")
+    end = script.index("// \u2500\u2500 The header's pills", start)
+    return script[start:end]
+
+
 def _style():
     """The page's own stylesheet, with its comments taken out.
 
@@ -1122,11 +1138,13 @@ class TestTheDropBoxIsMarked(unittest.TestCase):
                       "nothing checks the shape of `features`, so a row "
                       "without it takes the whole row's markup down")
         # One predicate. The announced word is spelled once in the whole
-        # console, so a second place deciding this cannot drift from it.
-        self.assertEqual(_code(_console_source()).count('"standalone"'), 1,
+        # console -- every line of it, not just the stretch above the
+        # server strip's banner -- so a second place deciding this
+        # cannot drift from the first.
+        self.assertEqual(_code(_console_whole()).count('"standalone"'), 1,
                          "the announced word is spelled in more than one "
-                         "place, so there is more than one answer to "
-                         "'is this the drop-box'")
+                         "place in the tunnel console, so there is more "
+                         "than one answer to 'is this the drop-box'")
         # And both places that draw it ask the predicate rather than
         # deciding for themselves.
         for name in ("tunnelRowHtml", "tunnelCard"):
@@ -1443,6 +1461,12 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertNotIn("tc-royal", html)
         self.assertNotIn("#i-crown", html)
         self.assertNotIn("drop-box", html)
+        # Review Focus 1's third clause: "no empty space where a crown
+        # would be". An uncrowned row must not carry the crown's span at
+        # all -- `<span class="tc-crown"></span>` drawn unconditionally
+        # would satisfy every assertion above and leave a hole in the
+        # identity column of every ordinary row.
+        self.assertNotIn("tc-crown", html)
 
     def test_an_endpoint_from_an_older_image_is_not_crowned(self):
         # Focus 1. No `features` key at all: an image built before the
@@ -1457,24 +1481,35 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
         self.assertNotIn("tc-royal", html)
         self.assertNotIn("#i-crown", html)
+        self.assertNotIn("tc-crown", html,
+                         "an older image's row carries the crown's span "
+                         "with nothing in it, which is the empty space "
+                         "Review Focus 1 forbids")
 
-    def test_features_that_are_not_a_list_crown_nothing(self):
-        # Focus 2. An object is not a list of announcements, so it
-        # announced nothing -- which is how the tunnel server's own
-        # `_features` reads a value of the wrong shape.
+    def test_only_a_list_is_an_announcement_and_it_is_read_for_the_word(self):
+        # Focus 2, both halves, which is why this is one test: `features`
+        # is an announcement only when it is a list, and a list is then
+        # read for the word it carries and nothing else about its shape.
+        #
+        # An object is not a list of announcements, so it announced
+        # nothing -- which is how the tunnel server's own `_features`
+        # reads a value of the wrong shape.
         html = self._run("tunnelRowHtml(%s, null)"
                          % json.dumps(self._row(
                              features={"standalone": True})))
 
         self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
         self.assertNotIn("tc-royal", html)
+        self.assertNotIn("tc-crown", html)
         self.assertNotIn("standalone", html)
         # A list with a non-string in it is still a list that carries the
-        # word, and the word is what the endpoint said. `_features` drops
-        # the 7 before the row leaves the tunnel server, so this shape
-        # cannot really arrive; what matters is that the junk neither
-        # crowns the row on its own nor stops the one announcement being
-        # read, and that the list itself is never drawn.
+        # word, and the word is what the endpoint said, so it IS crowned.
+        # `_features` drops the 7 before the row leaves the tunnel
+        # server, so this shape cannot really arrive; what matters is
+        # that the junk neither crowns the row on its own nor stops the
+        # one announcement being read, and that the list itself is never
+        # drawn. The shape that must be refused is the object above --
+        # not an imperfect list.
         mixed = self._run("tunnelRowHtml(%s, null)"
                           % json.dumps(self._row(
                               features=["standalone", 7])))
@@ -1513,13 +1548,14 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertIn("#i-crown", html)
         self.assertIn("disconnected", html)
 
-    def test_a_hostile_feature_string_stays_text(self):
+    def test_a_hostile_feature_string_is_never_drawn(self):
         # Focus 5. `features` crosses the tunnel from the far end, so
-        # every string in it is one the endpoint chose. Nothing out of it
-        # is drawn -- the crown's words are the page's own -- and that is
-        # what this holds: the one announcement is read beside the
-        # hostile string, and the hostile string reaches the markup in no
-        # form at all.
+        # every string in it is one the endpoint chose. The claim is
+        # stronger than "it is escaped": nothing out of that list is
+        # drawn at all -- the crown's words are the page's own literals
+        # -- so the hostile string reaches the markup in no form, escaped
+        # or otherwise. And the one real announcement beside it is still
+        # read.
         hostile = "<img src=x onerror=alert(1)>"
         crowned = self._run("tunnelRowHtml(%s, null)"
                             % json.dumps(self._row(
@@ -1529,12 +1565,61 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
 
         self.assertIn("tc-royal", crowned)
         self.assertNotIn("tc-royal", alone)
+        self.assertNotIn("tc-crown", alone)
         for where, html in (("crowned", crowned), ("not crowned", alone)):
             with self.subTest(row=where):
                 self.assertIn("a1b2c3d4e5f6", html,
                               "the row did not draw at all")
                 self.assertNotIn("<img", html)
                 self.assertNotIn("onerror", html)
+                # Not drawn, as opposed to drawn and escaped -- which is
+                # what `test_a_hostile_hostname_stays_text` holds for a
+                # field the row DOES print. Nothing from `features` is
+                # printed, so neither form is here.
+                self.assertNotIn("&lt;img", html,
+                                 "the hostile string is escaped into the "
+                                 "row; nothing from `features` should "
+                                 "reach the markup at all")
+
+    def test_the_rows_crown_has_a_name_a_screen_reader_reaches(self):
+        """"Colour is never the only carrier" has to hold for a reader
+        who cannot see the gold at all.
+
+        The row's crown is a generic `<span>` whose only child is an
+        `aria-hidden` `<svg>`, so it contributes no text: without a label
+        it has no accessible name and the gold is the only thing left.
+        `title` is a tooltip -- some assistive technology falls back to
+        it, and none is required to. The page fences this for its
+        icon-only *buttons* (`test_an_icon_only_button_still_has_a_name`
+        in test_operator_look); a span is not a button and nothing held
+        this one.
+        """
+        html = self._run("tunnelCrown(false)")
+
+        label = re.search(r'aria-label="([^"]*)"', html)
+        title = re.search(r'title="([^"]*)"', html)
+        self.assertIsNotNone(label,
+                             "the row's crown has no accessible name: %s"
+                             % html)
+        self.assertIsNotNone(title, "the row's crown has no hover: %s" % html)
+        self.assertEqual(label.group(1), title.group(1),
+                         "the name a screen reader reads and the name a "
+                         "pointer user hovers are two different "
+                         "sentences")
+        self.assertIn("drop-box", label.group(1))
+        self.assertIn('aria-hidden="true"', html,
+                      "the drawing is not hidden from the reader the "
+                      "label is for, so the crown is announced twice")
+        # And the card's crown is NOT given one, on purpose: `aria-label`
+        # replaces an element's contents as its accessible name, and the
+        # card's contents are already the word.
+        worded = self._run("tunnelCrown(true)")
+
+        self.assertNotIn("aria-label", worded,
+                         "the card's crown carries a label that replaces "
+                         "the word it prints")
+        self.assertIn("drop-box</span>", worded,
+                      "the card's crown does not print the word")
 
     def test_the_selected_drop_boxs_card_wears_it_too(self):
         # The second of the two places, run rather than read. The card
