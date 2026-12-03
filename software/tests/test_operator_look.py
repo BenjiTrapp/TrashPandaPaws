@@ -313,6 +313,93 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
                     ".loot-item row and nothing reaches it: %s"
                     % window[bare.start():bare.start() + 80] if bare else "")
 
+    def test_the_headers_menus_open_over_the_working_area(self):
+        """The header's dropdowns need a stacking level, not a bigger number.
+
+        `header` carries `backdrop-filter`, and a `backdrop-filter` that
+        is not `none` **creates a stacking context**. So the notification
+        panel and the settings panel, which are `position:absolute` with
+        `z-index:200` *inside* the header, cannot compete with anything
+        outside it: their 200 is spent against each other. Against the
+        page they are "the header", which was `position:static` with
+        `z-index:auto` -- the same level as any positioned descendant of
+        `.main`, with the tie broken by document order, and `.main` comes
+        second. Measured in the browser on 2026-12-03 with
+        `document.elementFromPoint` over an open settings panel: its top
+        six pixels hit the panel and its middle hit `div.terminal`.
+
+        So the header is given a level of its own, and the value is
+        bounded on both sides by rules in this same sheet rather than
+        chosen:
+
+        * **above `.toolbar`**, which is the highest z-index inside
+          `.main` that reaches this stacking context. `.act-menu` (120)
+          and `.nxc-menu` (130) are higher numbers and do *not* reach it:
+          they sit inside `.toolbar`, whose own `z-index:30` on a
+          positioned element traps them. Measured the same day by walking
+          every positioned element under `.main` and asking which of its
+          ancestors create a context: the untrapped set was 1, 10 and 30.
+        * **below `.toast-container`**, so a toast still lands on top of
+          an open menu. Both occupy the top right corner, and a toast is
+          how a failure reaches an operator who is looking at something
+          else.
+
+        **What this does not hold:** there is no browser here, so this
+        reads the stylesheet. That the panel is actually on top at 1440px
+        is what the measurement above showed and what re-measuring would
+        show again.
+        """
+        head = _rule(STYLE, "header")
+        self.assertEqual(len(head), 1, "header has no rule of its own")
+        flat = re.sub(r"\s+", "", head[0])
+
+        self.assertIn("backdrop-filter:var(--glass)", flat,
+                      "the header no longer has the backdrop-filter this "
+                      "rule exists because of; re-read the docstring "
+                      "before keeping the z-index")
+        self.assertIn("position:relative", flat,
+                      "a z-index on a static element does nothing")
+        found = re.search(r"z-index:(\d+)", flat)
+        self.assertIsNotNone(found, "the header has no stacking level, so "
+                                    "its menus paint under .main")
+        header_z = int(found.group(1))
+
+        def level(selector):
+            bodies = _rule(STYLE, selector)
+            self.assertEqual(len(bodies), 1, selector)
+            at = re.search(r"z-index:\s*(\d+)", bodies[0])
+            self.assertIsNotNone(at, "%s has no z-index" % selector)
+            return int(at.group(1))
+
+        self.assertGreater(header_z, level(".toolbar"),
+                           "the agent toolbar still paints over the "
+                           "header's menus")
+        self.assertLess(header_z, level(".toast-container"),
+                        "an open header menu now hides the toasts, which "
+                        "share that corner")
+        for above in ("#token-gate", ".srvlog-drawer", ".loot-overlay"):
+            with self.subTest(must_cover_the_header=above):
+                self.assertGreater(level(above), header_z)
+
+    def test_the_headers_menus_are_the_only_thing_that_level_is_for(self):
+        # The two panels keep their own numbers, which decide only which
+        # of them wins against the other -- they are never open together,
+        # and a future third menu in the header inherits the same level
+        # for free.
+        for selector in (".notif-panel", ".settings-panel"):
+            with self.subTest(panel=selector):
+                body = _rule(STYLE, selector)
+                self.assertEqual(len(body), 1, selector)
+                flat = re.sub(r"\s+", "", body[0])
+                self.assertIn("position:absolute", flat)
+                self.assertIn("z-index:200", flat)
+        # And both are inside the header, which is what makes the
+        # header's own level the thing that carries them.
+        head = PAGE[PAGE.index("<header>"):PAGE.index("</header>")]
+        for element in ('id="notif-panel"', 'id="settings-panel"'):
+            with self.subTest(element=element):
+                self.assertIn(element, head)
+
     def test_the_overlay_scrims_blur_the_page_behind_the_dialog(self):
         for selector in (".loot-overlay", ".c2pe-overlay", ".burp-overlay",
                          ".c2pe-lib-overlay", "#token-gate"):

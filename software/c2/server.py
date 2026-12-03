@@ -6333,6 +6333,26 @@ header{
   background:var(--surface);border-bottom:1px solid var(--border);
   backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   box-shadow:0 2px 20px rgba(255,26,26,0.08);
+  /* A stacking level of its own, which the two dropdowns in here cannot
+     give themselves. The `backdrop-filter` above creates a stacking
+     context, so `.notif-panel` and `.settings-panel` -- absolute, and
+     z-index 200 -- spend that 200 against each other and reach nothing
+     outside this element. Against the page they ARE this element, which
+     was static and z-index auto: the same level as any positioned
+     descendant of `.main`, with document order breaking the tie, and
+     `.main` comes second. Measured on 2026-12-03 with
+     `document.elementFromPoint` over an open settings panel -- its top
+     six pixels hit the panel, its middle hit `div.terminal`.
+
+     50 is bounded on both sides by rules in this sheet, not chosen:
+     above `.toolbar`'s 30, which is the highest level inside `.main`
+     that reaches this context (`.act-menu` 120 and `.nxc-menu` 130 are
+     bigger numbers trapped inside `.toolbar`'s own context, and
+     `.pivot-tooltip` 300 is trapped inside the side panel's); below
+     `.toast-container`'s 100, so a toast still lands on top of an open
+     menu -- they share this corner, and a toast is how a failure
+     reaches an operator looking elsewhere. */
+  position:relative;z-index:50;
 }
 /* object-fit is the part that matters, and it must be `contain`. The
    artwork is a raccoon in a beret holding a glowing USB stick, and the
