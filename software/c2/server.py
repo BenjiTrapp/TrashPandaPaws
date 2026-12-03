@@ -11873,8 +11873,24 @@ function tunnelCrown(word){
   // "drop-box" and not "hardware": what the endpoint can honestly report
   // is that it has no beacon above it, and a laptop started from that
   // unit is then playing the drop-box's role.
-  const name = 'drop-box \u2014 the endpoint itself, started from its own '
-    + 'unit with no beacon above it';
+  //
+  // And not "started from its own unit" either, which this hover used to
+  // say. The announcement does not carry that: the endpoint reports that
+  // it has no beacon above it and nothing about how it was launched. The
+  // demo rig builds its endpoint in process from a Python harness and
+  // passes the flag, so the old clause was false in the one crowned row
+  // that ships with the documentation
+  // (docs/screenshots/27_tunnel_console.png) -- and would be false for
+  // any test or demo endpoint an operator ran. The hover is widened to
+  // the clause the announcement always supports rather than the demo
+  // being bent to fit the sentence.
+  //
+  // The announced word itself stays out of this sentence, and that is a
+  // constraint and not a style choice: the row's fences prove nothing
+  // from `features` is drawn by asserting the word is absent from the
+  // markup, which a hover that spelled it would quietly make
+  // unfalsifiable.
+  const name = 'drop-box \u2014 the endpoint itself, with no beacon above it';
   // The name twice for the row, once for the card, and that is not a
   // slip. This span's only child is an `aria-hidden` <svg>, so the row's
   // crown contributes no text at all: with `title` alone it has no

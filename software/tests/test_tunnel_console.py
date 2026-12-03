@@ -1256,6 +1256,29 @@ class TestTheDropBoxIsMarked(unittest.TestCase):
         self.assertIn("no beacon above it", crown,
                       "the hover says the word again rather than what it "
                       "means")
+        # And it claims only what the announcement carries. The endpoint
+        # says "I am the standalone endpoint, with no beacon above me";
+        # it does not say which unit started it, and the demo rig's
+        # endpoint -- built in process by a Python harness and crowned in
+        # docs/screenshots/27_tunnel_console.png -- makes that clause
+        # false in the very row that ships with the documentation.
+        for over in ("its own unit", "started from"):
+            with self.subTest(claim=over):
+                self.assertNotIn(over, crown,
+                                 "the hover says the endpoint was %r, "
+                                 "which is not in the announcement: the "
+                                 "endpoint reports that it has no beacon "
+                                 "above it and nothing about how it was "
+                                 "launched" % over)
+        # Nor does the hover spell the announced word. Not a style rule:
+        # `test_a_hostile_feature_string_is_never_drawn` proves nothing
+        # from `features` reaches the markup by asserting that word is
+        # absent from it, and a hover that said it would make that
+        # assertion unfalsifiable.
+        self.assertNotIn("standalone", crown,
+                         "the hover spells the announced word, so the "
+                         "fences that prove nothing from `features` is "
+                         "drawn can no longer fail")
         self.assertNotIn("hardware", crown,
                          "the crown claims hardware, which is not what "
                          "the endpoint reported: it said it has no beacon "
