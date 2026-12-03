@@ -1991,17 +1991,21 @@ class TestTheTunnelPageDocumentsTheShellSession(unittest.TestCase):
                 ("announces no `features`", "why it is uncrowned"),
                 ("shows no crown", "what the operator sees"),
                 ("until the image is updated", "what ends it"),
-                ("anything that is not a list of strings",
-                 "that a malformed `features` is no announcement"),
+                ("a `features` that is not a list at all",
+                 "that a value of the wrong shape is no announcement"),
+                ("an item that is not a string is skipped",
+                 "that a stray item in a list is noise, not a veto"),
                 ("an image to check", "the diagnosis, which is not "
                  "only the old-image one")):
             with self.subTest(claim=claim):
                 self.assertIn(claim, section,
                               "%s: %r is not in The shape of the console"
                               % (what, claim))
-        # The malformed-shape claim is the code's: the tunnel server
-        # reads anything but a list of strings as an empty announcement,
-        # and the console's own guard refuses a non-array.
+        # Both halves of that are the code's: the tunnel server reads a
+        # value that is not a list as an empty announcement and skips a
+        # non-string item inside one -- so a list that carries the word
+        # beside a stray IS read, and crowned -- and the console's own
+        # guard refuses a non-array.
         from software.c2.tunnel.server import _features
         self.assertEqual(_features("standalone"), ())
         self.assertEqual(_features({"standalone": True}), ())

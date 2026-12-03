@@ -244,8 +244,9 @@ rightly: it is then playing the drop-box's role.
 crown.** It announces no `features` at all, so its row stays plain until
 the image is updated. It announced nothing, so nothing is claimed, and a
 guess from the link to fill the gap is the wrong-row crown described
-above. The same goes for anything that is not a list of strings: a
-`features` of any other shape reads as having announced nothing. An
+above. The same goes for a `features` that is not a list at all: it
+reads as having announced nothing. Within a list, an item that is not a
+string is skipped, so `standalone` is still read if it is there. An
 endpoint you expected to be the drop-box that shows no crown is an image
 to check — an older build, or one that a beacon started rather than that
 unit.
