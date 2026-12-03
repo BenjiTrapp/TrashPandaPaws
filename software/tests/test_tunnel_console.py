@@ -1572,22 +1572,34 @@ class TestWhatAnEndpointRowDraws(unittest.TestCase):
         self.assertNotIn("tc-crown", html)
 
     def test_an_endpoint_from_an_older_image_is_not_crowned(self):
-        # Focus 1. No `features` key at all: an image built before the
-        # announcement existed. It must read as "not known to be a
-        # drop-box" rather than throw -- `indexOf` on `undefined` raises,
-        # and it would take the whole row's markup with it.
-        row = self._row()
-        del row["features"]
+        # Focus 1, in the two shapes "it announced nothing" arrives in.
+        #
+        # `[]` is what an older image really produces, and the comment
+        # here used to present the missing key as that shape instead:
+        # `TunnelServer.endpoints()` always writes `features`, and a
+        # build that announced nothing gets an empty list, never an
+        # absent key. The missing key is what a hand-rolled client -- or
+        # a row cached by some other page -- could hand this builder.
+        # `Array.isArray` makes the two identical, and `_features` is
+        # fenced directly, so the difference never mattered; the comment
+        # claiming otherwise did.
+        empty = self._row(features=[])
+        absent = self._row()
+        del absent["features"]
 
-        html = self._run("tunnelRowHtml(%s, null)" % json.dumps(row))
-
-        self.assertIn("a1b2c3d4e5f6", html, "the row did not draw at all")
-        self.assertNotIn("tc-royal", html)
-        self.assertNotIn("#i-crown", html)
-        self.assertNotIn("tc-crown", html,
-                         "an older image's row carries the crown's span "
-                         "with nothing in it, which is the empty space "
-                         "Review Focus 1 forbids")
+        for what, row in (("[] -- the route's own shape", empty),
+                          ("no key at all", absent)):
+            html = self._run("tunnelRowHtml(%s, null)" % json.dumps(row))
+            with self.subTest(announced=what):
+                self.assertIn("a1b2c3d4e5f6", html,
+                              "the row did not draw at all")
+                self.assertNotIn("tc-royal", html)
+                self.assertNotIn("#i-crown", html)
+                self.assertNotIn("tc-crown", html,
+                                 "an older image's row carries the "
+                                 "crown's span with nothing in it, which "
+                                 "is the empty space Review Focus 1 "
+                                 "forbids")
 
     def test_only_a_list_is_an_announcement_and_it_is_read_for_the_word(self):
         # Focus 2, both halves, which is why this is one test: `features`

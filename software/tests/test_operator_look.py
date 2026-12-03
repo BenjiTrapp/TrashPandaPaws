@@ -399,6 +399,20 @@ class TestTheWallpaperIsVisibleThroughThePanes(unittest.TestCase):
         for element in ('id="notif-panel"', 'id="settings-panel"'):
             with self.subTest(element=element):
                 self.assertIn(element, head)
+        # The claim this test is named for, which its body did not make:
+        # level 50 serves ONLY the header. One rule in the whole sheet
+        # carries it, and that rule is `header` -- a second element at
+        # the same level would be a tie broken by document order, which
+        # is the defect the docstring above measured with
+        # `elementFromPoint` and is exactly what nobody would notice
+        # until a panel painted half under something.
+        at_fifty = sorted(
+            selector.strip() for selector, body in _blocks(_no_comments(STYLE))
+            if re.search(r"z-index:\s*50\s*(?:;|$)", body))
+
+        self.assertEqual(at_fifty, ["header"],
+                         "level 50 is not the header's alone any more: %s"
+                         % at_fifty)
 
     def test_the_overlay_scrims_blur_the_page_behind_the_dialog(self):
         for selector in (".loot-overlay", ".c2pe-overlay", ".burp-overlay",

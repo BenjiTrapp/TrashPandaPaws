@@ -5581,9 +5581,17 @@ class TunnelEndpoint(object):
 
     `run()` blocks until `stop()`, reconnecting on the beacon's backoff;
     `status()` is a row for an operator panel.
+
+    `standalone` is keyword-only, and that is the interface rather than a
+    style: it is the one argument here that changes what the endpoint
+    *says about itself* rather than how it behaves, and the operator GUI
+    crowns a row on it. `TunnelEndpoint(cfg, True)` reads as a flag about
+    anything -- and would keep reading that way if an argument were ever
+    added above it -- so a build could end up claiming to be the drop-box
+    without the word appearing at the call site. By name it cannot.
     """
 
-    def __init__(self, config: dict, standalone: bool = False):
+    def __init__(self, config: dict, *, standalone: bool = False):
         problem = tunnel_config_problem(config)
         if problem:
             raise ValueError(problem)

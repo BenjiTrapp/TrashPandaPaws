@@ -1874,6 +1874,20 @@ def _claims_hardware_detection(text):
     architecture or MAC, and nothing in software/ reads the device tree.
     Verb-first, passive and compound forms are all matched; a negated
     verb ("detects no hardware", "does not detect") is not a claim.
+
+    **If this flagged a sentence you believe is correct, read this.** The
+    negation guard is a fixed-width look-behind on the word *immediately*
+    before the verb -- `not`, `never`, `cannot`, `nor`, `no` -- so a
+    negation anywhere further back is not seen. "It **never** claims to
+    detect a board" and "we make **no** attempt to read the
+    architecture" both read as claims here, because the word before
+    `detect` is "to" and the word before `read` is "to". That is the
+    stricter direction and it stays: a false positive costs a rewritten
+    sentence, a false negative ships a promise the code does not keep.
+    Put the negation *immediately* before the verb -- "does not detect a
+    board", "cannot read the architecture" -- and it passes. One word
+    further away is one word too far: "no code reads the architecture"
+    is flagged, because the word before `reads` is "code".
     """
     found = _DETECTS_HARDWARE.search(text)
     return found.group(0) if found else None

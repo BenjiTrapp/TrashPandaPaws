@@ -3240,12 +3240,21 @@ class TestTheEndpointSaysWhichKindItIs(TunnelEndpointTestCase):
         self.assertIn("standalone", endpoint._hello()["features"])
         self.assertIn("shell", endpoint._hello()["features"])
 
-    def test_the_flag_defaults_off(self):
-        # Every caller that existed before the flag keeps its behaviour.
+    def test_the_flag_is_keyword_only_and_defaults_off(self):
+        # Every caller that existed before the flag keeps its behaviour,
+        # and the flag can only be set by name. `TunnelEndpoint(cfg,
+        # True)` is the call this refuses: `standalone` is the one
+        # argument here that changes what the endpoint SAYS ABOUT ITSELF
+        # rather than how it behaves, so a bare positional True -- or a
+        # second positional argument added above it one day -- would
+        # crown a build silently. Both existing callers already pass it
+        # by name.
         endpoint = TunnelEndpoint(self.config_for(1234))
         self.addCleanup(endpoint.stop)
 
         self.assertIs(endpoint.standalone, False)
+        with self.assertRaises(TypeError):
+            TunnelEndpoint(self.config_for(1234), True)
 
     def test_the_standalone_unit_is_the_only_caller_that_sets_it(self):
         # The drop-box's unit and the demo rig that stands in for it. The

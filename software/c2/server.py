@@ -6364,7 +6364,12 @@ header{
      above `.toolbar`'s 30, which is the highest level inside `.main`
      that reaches this context (`.act-menu` 120 and `.nxc-menu` 130 are
      bigger numbers trapped inside `.toolbar`'s own context, and
-     `.pivot-tooltip` 300 is trapped inside the side panel's); below
+     `.pivot-tooltip` 300 is trapped inside `#pivot-tooltip-wrap`, which
+     carries an inline `position:absolute;z-index:10` and is therefore a
+     stacking context of its own -- the side panel further out would trap
+     it too, but the proximate trap is that wrap, and naming the wrong
+     ancestor is how somebody later "frees" the tooltip by changing a
+     rule on the panel and finds 300 painting over this header); below
      `.toast-container`'s 100, so a toast still lands on top of an open
      menu -- they share this corner, and a toast is how a failure
      reaches an operator looking elsewhere. */
