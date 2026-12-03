@@ -20,7 +20,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from software.agent import config, prompts
-from software.c2.server import ServerCrypto, create_app
+from software.c2.server import ServerCrypto, create_app, agents
 from software.tests.test_c2_server import (
     KEY,
     TEST_TOKEN,
@@ -141,7 +141,7 @@ class TestTheProfileChipIsAControl(unittest.TestCase):
                          "cannot be renamed in one place")
 
 
-class TestTheChipFollowsThePush(unittest.TestCase):
+class TestTheChipFollowsThePush(ServerTestBase):
     """A pushed profile shows up without re-selecting the agent.
 
     `renderAgentView` writes `#content.innerHTML` once, when the agent is
@@ -193,18 +193,49 @@ class TestTheChipFollowsThePush(unittest.TestCase):
                 self.assertNotIn("renderAgentView", _function(name))
 
     def test_the_record_the_poll_already_has_carries_the_profile(self):
-        # The claim the no-second-request design rests on: `/api/agents`
-        # answers `c2_profile` per agent. Asserted against the route
-        # rather than against a fixture, because a route that stopped
-        # sending it would leave the chip frozen with every test green.
-        source = (Path(__file__).resolve().parents[1]
-                  / "c2" / "server.py").read_text()
-        at = source.index("def api_agents(")
-        route = source[at:source.index("\n    @app.route", at)]
+        """The claim the no-second-request design rests on, run.
 
-        self.assertIn("**info", route,
-                      "the agents route no longer spreads the record, so "
-                      "c2_profile may not be in it")
+        The chip's state comes out of the `/api/agents` record the
+        three-second poll already holds, so that route has to carry
+        `c2_profile` -- a route that stopped sending it would leave the
+        chip frozen with no request to notice the gap.
+
+        This used to assert `"**info" in` the route's source, which is a
+        proxy and not the claim: `jsonify([{**info, "c2_profile": None}])`
+        would have kept it green. So it registers an agent, lets it report
+        a profile the way a beacon does, and reads the listed record.
+        """
+        _reset_server_state()
+        self._beacon_post("/r", {
+            "action": "register", "id": "chip-test", "hostname": "h",
+            "os": "L", "arch": "x", "user": "u", "pid": 1, "interval": 5,
+        })
+        aid = next(iter(agents))
+        self._beacon_post("/b", {
+            "action": "beacon", "agent_id": aid, "id": "chip-test",
+            "interval": 5,
+            "c2_profile": {"active": True, "name": "amazon-cdn"},
+        })
+
+        listed = self._operator_get("/api/agents")
+        record = next(one for one in listed if one["id"] == "chip-test")
+
+        self.assertIn("c2_profile", record,
+                      "/api/agents does not carry the profile, so the "
+                      "chip the poll draws from this record has nothing "
+                      "to read and no second request to notice it")
+        # `active` and not merely the key: `agentProfileTag` chooses the
+        # chip's state on `info.c2_profile.active`, so a record whose
+        # profile is `None` or missing that field is the same frozen
+        # chip. `{**info, "c2_profile": None}` is the shape this
+        # catches and the source grep it replaced did not.
+        self.assertIsInstance(record["c2_profile"], dict,
+                              "the listed record's profile is not the "
+                              "object the chip reads a field off: %r"
+                              % (record["c2_profile"],))
+        self.assertIs(record["c2_profile"].get("active"), True,
+                      "the listed record carries the profile without the "
+                      "field the chip's state is chosen on")
 
 
 class TestStaticAssets(ServerTestBase):
