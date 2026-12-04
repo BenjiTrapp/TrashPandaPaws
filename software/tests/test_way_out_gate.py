@@ -501,6 +501,25 @@ class TestAModelsEstimateIsAdvisory(GateCase):
                                           p_success=proposed)
                 self.assertEqual(numbers["p_success"], 0.5)
 
+    def test_an_infinite_proposal_is_clamped_and_not_discarded(self):
+        """`json.loads` accepts `Infinity`, so a model can propose it.
+
+        The clamp's own docstring said "not a finite number is
+        discarded", which `+-inf` is and is not. The behaviour matches
+        the original's `test_infinite_proposals_are_clamped_not_trusted`
+        -- the span's edge, exactly where 0.99 and 0.01 land -- and the
+        copy had no test for it at all, in either direction.
+        """
+        for proposed, effective in ((float("inf"), 0.7),
+                                    (float("-inf"), 0.3)):
+            with self.subTest(proposed=proposed):
+                _, numbers = self.numbers("identity", hours_dark=7,
+                                          p_success=proposed)
+                self.assertAlmostEqual(
+                    numbers["p_success"], effective,
+                    msg="an infinite proposal was not clamped to the "
+                        "span's edge")
+
     def test_a_decision_that_passed_only_on_the_override_is_marked(self):
         allowed, numbers = self.numbers("identity", hours_dark=6,
                                         p_success=0.99)
@@ -1183,11 +1202,26 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # about the accounting: `_radio_run` is "the
                             # seam the radio rung is tested through" by its
                             # own docstring, `post_raw` is the portal's one
-                            # request, `_way_out_write` is rung 4's, and
+                            # request, `_way_out_stage` is rung 4's, and
                             # `discover_all` is a *real* discovery -- DNS
                             # lookups for `wpad` included -- which 150 of
                             # these cells were running in a test whose own
                             # comment says it may not touch the network.
+                            #
+                            # **`_way_out_stage` and not `_way_out_write`.**
+                            # Rung 4 writes its request in two halves now,
+                            # because the radio rung's teardown used to run
+                            # *before* the write and a read-only `/opt`
+                            # then cost the implant both rungs: the lease,
+                            # address, association and client gone, and no
+                            # request for `main.py` to act on. The bytes go
+                            # down first and only an `os.replace` follows
+                            # the teardown. Standing in for the old name
+                            # left this stand-in never firing, the verb
+                            # succeeding, and every `identity` cell
+                            # skipping the assertion -- which the floor
+                            # below caught, and which is the shape its own
+                            # message names.
                             acted = []
                             beacon._radio_run = (
                                 lambda argv, timeout=30:
@@ -1198,12 +1232,12 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                                          [])[1])
                             beacon._bound_session = (
                                 lambda: _StubSession(acted, fail=True))
-                            write = beacon._way_out_write
-                            beacon._way_out_write = (
+                            stage = beacon._way_out_stage
+                            beacon._way_out_stage = (
                                 lambda name, payload:
                                 (acted.append("write " + name),
-                                 False if name == module._WAY_OUT_IDENTITY_NAME
-                                 else write(name, payload))[1])
+                                 "" if name == module._WAY_OUT_IDENTITY_NAME
+                                 else stage(name, payload))[1])
                             # The *spawn* and not `_gsocket_start`, which
                             # is where round 12's latch lives: a latched
                             # leg returns False from that method having

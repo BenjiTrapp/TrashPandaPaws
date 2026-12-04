@@ -1254,6 +1254,76 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
         BARE_BLOCK_RENEWAL,
     )
 
+    # One shape per guard in the reader, because the agreement test
+    # above cannot see a guard at all: both readers are the same copy,
+    # so a guard dropped from both leaves them agreeing. Five of the
+    # six survived their own mutation under this whole file.
+    GUARDS = (
+        ("a router that is not an address",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.0;\n"
+         "  option routers not-a-gateway;\n}\n",
+         ("10.0.0.9", 24, ""),
+         "`ip route replace default via not-an-address` is refused by "
+         "the kernel -- measured, \"any valid address is expected\" -- so "
+         "the rung must read this as no gateway and not as one"),
+        ("a mask of no bits at all",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 0.0.0.0;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "the kernel **accepts** `ip addr replace 10.0.0.9/0` -- measured, "
+         "exit 0, `inet 10.0.0.9/0 scope global` -- and then refuses the "
+         "gateway with \"Nexthop has invalid gateway\", so a /0 is an "
+         "address claimed with no way out behind it"),
+        ("a mask with more than four parts",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.255.255;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "40 bits reaches `ip addr replace 10.0.0.9/40`, which the kernel "
+         "refuses -- measured, \"any valid prefix is expected\" -- leaving "
+         "the bridge with no address at all"),
+        ("a mask that is not numbers",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask broken;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "the unparseable line is skipped and the **rest of the block "
+         "still read**: stopping there would drop the router that "
+         "follows it, and a half-read lease is how an address arrives "
+         "with no gateway"),
+        ("several routers offered",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.0;\n"
+         "  option routers 10.0.0.1, 10.0.0.2;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "option 1 is a *list* in preference order, and the first entry "
+         "is the one the host itself would use"),
+    )
+
+    def test_each_guard_in_the_reader_answers_the_same_in_both(self):
+        """The guards, pinned per answer and in both copies.
+
+        The agreement test is blind to these: it compares the two
+        readers against each other, and they are the same fifteen lines
+        -- so a guard removed from both leaves them agreeing on the
+        wrong answer. Each shape here is a thing a real DHCP server or
+        a torn file produces, and each expected answer was measured
+        against what the kernel does with the value the guard refuses.
+        """
+        from software import nac_bypass
+
+        for label, text, expected, why in self.GUARDS:
+            for reader in (beacon_mod._radio_lease,
+                           nac_bypass._lease_fields):
+                with self.subTest(reader=reader.__name__, shape=label):
+                    path = os.path.join(self.root, "lease")
+                    with open(path, "w") as handle:
+                        handle.write(text)
+                    self.assertEqual(reader(path), expected,
+                                     "%s: %s" % (label, why))
+
     def test_both_readers_answer_the_same_for_every_shape(self):
         from software import nac_bypass
 

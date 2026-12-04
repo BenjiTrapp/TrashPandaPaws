@@ -3794,9 +3794,29 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("but which one wins is not a toss-up",
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
-        self.claim("**every step's answer is read**",
-                   "all seven of them",
+        self.claim("**every step's answer is read",
+                   "not all of them from an exit status",
                    "that every teardown step's answer is read")
+        # **The number, and the reason the other steps are not in it.**
+        # The first form was "every step's answer is read -- all seven
+        # of them", which read as if the rule deletes were among the
+        # seven; they are not, and their exit status cannot say whether
+        # a rule was absent or could not be removed (measured: the same
+        # exit 1 and the same sentence for both). So the count and the
+        # substitute reading are pinned apart from the headline.
+        self.claim("seven are read from\n  the command's own",
+                   "each default route\n  the sequence displaced",
+                   "which seven teardown steps answer with an exit status")
+        self.claim("six NAT rules and two ARP\n  manglings at most",
+                   "whether the\n  rule was absent or could not be removed",
+                   "why the rule deletes' exit status is not read")
+        self.claim("the four chains are read\n  instead",
+                   "name the host's MAC or its IPv4 address",
+                   "what is read in place of the rule deletes' status")
+        self.claim("also\n  catches a rule this implant installed",
+                   "its own teardown ledger did\n  not know about",
+                   "that the chain reading also catches a rule the ledger "
+                   "is missing")
         self.claim("a step the kernel refuses leaves its own record set",
                    "the teardown *failed* rather than that it finished",
                    "that a refused teardown step is not reported as done")

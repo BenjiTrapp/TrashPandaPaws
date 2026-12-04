@@ -2927,10 +2927,20 @@ def _way_out_keeps_the_rungs_apart(policy: dict, reach: float) -> None:
     `_way_out_keeps_it_reachable` was written for in the other
     direction.
 
-    So the property is stated: each priced rung must cross **strictly
-    later** than the one below it. That is what "the ladder" means, it
-    is what the page's crossing table says, and it is computed from
-    `_WAY_OUT_ROWS` so it cannot drift when the table moves.
+    So the property is stated: each priced rung that the curve reaches
+    at all must cross **strictly later** than the one below it. That is
+    what "the ladder" means, it is what the page's crossing table says,
+    and it is computed from `_WAY_OUT_ROWS` so it cannot drift when the
+    table moves.
+
+    "That the curve reaches at all" is the one exception, and it is
+    `_way_out_keeps_it_reachable`'s finding rather than this one's: two
+    rungs a ceiling puts out of reach together are not a collapsed
+    ladder, and the rule that names the setting to change for them is
+    the other one. A *quieter* rung out of reach while a louder one is
+    not is still caught here, because then only one of the two is
+    `inf`. The summary above claimed the property unconditionally while
+    the loop below had always had the exception.
     """
     crossings = []
     for rung in sorted(_WAY_OUT_ROW_OF):
@@ -13166,10 +13176,22 @@ class Beacon:
                     "safe answer to an unknown is not to make the one "
                     "irreversible move. Nothing was changed.")
         if document.get("identity_pre_spent"):
-            return ("[error] Not taking the host's identity: this build's "
-                    "nac_bypass.enabled is true, so the identity was taken "
-                    "at boot and the rung is already spent. Nothing was "
-                    "changed.")
+            # **Both causes, because the scout publishes one bool for
+            # two.** The field is true when `nac_bypass.enabled` is set
+            # -- the identity was taken at boot -- *or* when a request
+            # was made and taken in an earlier window. Naming only the
+            # first told an operator whose `nac_bypass.enabled` is
+            # false that their build's configuration said otherwise,
+            # which is a sentence sending them to the wrong file. The
+            # two are not usually distinguishable from here: the reader
+            # above catches a request file this process can read, so
+            # this branch is the one where it cannot and the published
+            # fact is all there is.
+            return ("[error] Not taking the host's identity: the scout "
+                    "reports the rung already spent -- either this "
+                    "build's nac_bypass.enabled is true and the identity "
+                    "was taken at boot, or a request was made and taken "
+                    "in an earlier window. Nothing was changed.")
         # **The radio rung goes first.** Rung 4's whole effect is on the
         # tapped port: `nac_bypass` rewrites what leaves `eth0` and `br0`
         # under the host's MAC. While rung 3 holds a lease every socket
@@ -13186,6 +13208,33 @@ class Beacon:
         # the move, the identity is worthless and the radio is the only
         # thing left. The ladder is an order of *first* attempts, not a
         # one-way door.
+        #
+        # **But the request's bytes go down first.** The teardown below
+        # is irreversible for this cycle -- the lease released, the
+        # address removed, the association dropped, the client ended --
+        # and the write that records the request came after it. So a
+        # read-only `/opt` or a full disk took rung 3 away *and* failed
+        # to ask for rung 4: `main.py` never saw a request, and the
+        # implant had neither way out. Staging the document here leaves
+        # only an `os.replace` inside one directory after the teardown,
+        # which allocates nothing and cannot run out of space.
+        #
+        # An empty answer means the write could not be made, and then
+        # the radio rung is left exactly as it is: the rung is not
+        # spent, nothing is torn down, and the next cycle may find a
+        # disk that works.
+        staged = self._way_out_stage(_WAY_OUT_IDENTITY_NAME, {
+            "version": _WAY_OUT_STATE_VERSION,
+            "requested": time.time(),
+            "stuck_cycles": self._stuck_cycles,
+        })
+        if not staged:
+            return ("[error] Not taking the host's identity: the request "
+                    "could not be written to %s, so main.py would never "
+                    "see it -- and the radio rung would have been torn "
+                    "down for a move nothing was going to make. Nothing "
+                    "was changed, and the rung is not spent."
+                    % self._way_out_path(_WAY_OUT_IDENTITY_NAME))
         rolled = ""
         if self._way_out_source:
             iface, _why = self._radio_iface()
@@ -13246,11 +13295,7 @@ class Beacon:
                 # one between the refusal and the rest.
                 rolled = (" The radio rung's teardown did not finish: %s"
                           % answer.split(". ", 1)[-1])
-        self._way_out_write(_WAY_OUT_IDENTITY_NAME, {
-            "version": _WAY_OUT_STATE_VERSION,
-            "requested": time.time(),
-            "stuck_cycles": self._stuck_cycles,
-        })
+        self._way_out_commit(_WAY_OUT_IDENTITY_NAME, staged)
         # The flag is set **only when the file is not there**, which is
         # the whole of what it is for: a read-only `/opt` or a full disk
         # must not turn the one irreversible move into one this implant
@@ -13598,6 +13643,22 @@ class Beacon:
         """
         path = self._way_out_path(_WAY_OUT_TRAIL_NAME)
         try:
+            # **The directory first**, because this append can be the
+            # first write of a device's life: `start()` runs
+            # `_way_out_sweep_radio` before any document is written, and
+            # that sweep's line is the record of whether an earlier run
+            # left the radio rung up. Without this the open hit `ENOENT`,
+            # the outer handler logged "could not be appended to", and
+            # the line was gone -- so the one start where the trail
+            # matters most was the one start it could not be written on.
+            # Reproduced.
+            #
+            # `repair_mode=False`: see the helper. A loose mode on this
+            # directory is refused below rather than quietly fixed,
+            # because an append-only file in a directory a stranger
+            # could write may already have been swapped.
+            self._way_out_ensure_dir(os.path.dirname(path),
+                                     repair_mode=False)
             # **`O_RDWR` and not `O_WRONLY`**, so the one-byte tail read
             # below can happen. `O_APPEND` is what makes this
             # append-only -- every write goes to the end whatever the
@@ -14036,9 +14097,21 @@ class Beacon:
         """Bound an advisory probability to +-0.2 around the prior.
 
         A copy of `safety.clamp_llm_adjustment`, for the reason the rows
-        above are copies. A proposal that is not a finite number is
+        above are copies. A proposal that is not a **number** is
         discarded in favour of the prior, which is the same stance
-        `read_egress_policy` takes toward a rule it cannot read.
+        `read_egress_policy` takes toward a rule it cannot read: a
+        string, a list, None, and NaN all leave the prior standing.
+
+        `+-inf` is **clamped, not discarded**, and that is the point of
+        a clamp rather than an oversight -- `json.loads` accepts
+        `Infinity` by default, so a model can propose it. It lands on
+        `prior +- 0.2`, which is exactly where `0.99` and `0.01` land:
+        the most favourable number the model can name buys it no more
+        than the span already allows. Discarding it instead would make
+        `Infinity` *weaker* than `0.99`, which is a difference nothing
+        here wants to depend on. This sentence said "finite" while the
+        arithmetic always clamped; the word, not the behaviour, was the
+        error.
         """
         try:
             value = float(proposed)
@@ -14310,6 +14383,66 @@ class Beacon:
                 return False
         return not stat.S_ISLNK(found.st_mode)
 
+    def _way_out_ensure_dir(self, directory: str,
+                            repair_mode: bool = True) -> None:
+        """The state directory, 0700 and this euid's. Raises on anything else.
+
+        **One reader for two writers.** This stood inside
+        `_way_out_write` and `_way_out_append_trail` had none, so the
+        trail could only be written into a directory some *other* file
+        had already created. `start()` calls `_way_out_sweep_radio`
+        before anything writes a document, so on a first boot the
+        sweep's own line -- the one that says whether an earlier run
+        left the radio rung up -- hit `ENOENT` in the outer handler and
+        became a log warning and nothing else. Reproduced: with the
+        directory removed the trail file is not created and the append
+        answers "could not be appended to ([Errno 2] ...)"; with it in
+        place the same call writes the line.
+
+        The same reading `handoff._ensure_dir` does, and for the same
+        reasons: a directory somebody else made keeps its mode unless
+        this tightens it, and a symlink to a directory answers `isdir`
+        with True -- so a link planted at this name would have the root
+        beacon writing its state wherever somebody else chose.
+
+        **`repair_mode` is the one place the two writers differ**, and
+        the difference has a reason rather than being an accident of
+        factoring. A document writer replaces its whole file every
+        time, so a loose mode on a directory it owns is a thing it can
+        simply fix. The trail cannot: it is append-only, and a
+        directory anybody could write means a stranger may already have
+        swapped the file -- tightening the mode would not undo that, it
+        would only erase the evidence that the condition existed. So
+        the trail passes False and lets its own reading refuse, which
+        is the ruling its warning already carries: "a trail somebody
+        else can write is not evidence of anything".
+        """
+        try:
+            found = os.lstat(directory)
+        except OSError:
+            found = None
+        if found is None:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            os.chmod(directory, 0o700)
+        elif stat.S_ISLNK(found.st_mode):
+            raise ValueError(
+                "%s is a symbolic link, and following it would write "
+                "this implant's state wherever somebody else chose"
+                % directory)
+        elif not stat.S_ISDIR(found.st_mode):
+            raise ValueError("%s is not a directory" % directory)
+        elif found.st_uid != os.geteuid():
+            # `chmod` is not `chown`: a directory somebody else
+            # created stays theirs, and 0700 then hands *them*
+            # exclusive owner-rwx. Measured, so the mode was never
+            # the guard it was documented as.
+            raise ValueError(
+                "%s belongs to uid %d and this process is uid %d, so "
+                "tightening its mode would not take it back"
+                % (directory, found.st_uid, os.geteuid()))
+        elif stat.S_IMODE(found.st_mode) != 0o700 and repair_mode:
+            os.chmod(directory, 0o700)
+
     def _way_out_write(self, name: str, document: dict) -> None:
         """One small JSON file 0600, whole or not at all. Raises nothing.
 
@@ -14318,42 +14451,36 @@ class Beacon:
         scout never reads half a document. A copy and not an import, for
         the reason at the top of this file.
         """
+        scratch = self._way_out_stage(name, document)
+        if scratch:
+            self._way_out_commit(name, scratch)
+
+    def _way_out_stage(self, name: str, document: dict) -> str:
+        """The bytes on the disk under a scratch name, or "". Raises nothing.
+
+        **The half that can fail.** Split out of `_way_out_write`
+        because rung 4 needs the two halves apart: it tears rung 3's
+        lease, address, association and client down *before* recording
+        its request, on the ground that the identity is worthless while
+        every socket is pinned to the radio's address. If the record
+        then could not be written -- a read-only `/opt`, a full disk --
+        the radio way out was gone, `main.py` never saw a request, and
+        the implant had neither rung. Staging first leaves only the
+        rename after the teardown, and a rename inside one directory
+        cannot run out of space.
+
+        Everything that can refuse is here: the directory reading,
+        `mkstemp`, the write, the `fsync`. `ENOSPC` in particular
+        reaches this and not the commit, because `mkstemp` creates a
+        zero-byte file that succeeds on a full disk and the bytes are
+        what fails.
+        """
         path = self._way_out_path(name)
         scratch = ""
         try:
-            # The same reading `handoff._ensure_dir` does, and for the
-            # same reasons: a directory somebody else made keeps its mode
-            # unless this tightens it, and a symlink to a directory
-            # answers `isdir` with True -- so a link planted at this name
-            # would have the root beacon writing its state wherever
-            # somebody else chose. Three of the seven files are written
-            # here.
+            # Three of the seven files are written here.
             directory = os.path.dirname(path)
-            try:
-                found = os.lstat(directory)
-            except OSError:
-                found = None
-            if found is None:
-                os.makedirs(directory, mode=0o700, exist_ok=True)
-                os.chmod(directory, 0o700)
-            elif stat.S_ISLNK(found.st_mode):
-                raise ValueError(
-                    "%s is a symbolic link, and following it would write "
-                    "this implant's state wherever somebody else chose"
-                    % directory)
-            elif not stat.S_ISDIR(found.st_mode):
-                raise ValueError("%s is not a directory" % directory)
-            elif found.st_uid != os.geteuid():
-                # `chmod` is not `chown`: a directory somebody else
-                # created stays theirs, and 0700 then hands *them*
-                # exclusive owner-rwx. Measured, so the mode was never
-                # the guard it was documented as.
-                raise ValueError(
-                    "%s belongs to uid %d and this process is uid %d, so "
-                    "tightening its mode would not take it back"
-                    % (directory, found.st_uid, os.geteuid()))
-            elif stat.S_IMODE(found.st_mode) != 0o700:
-                os.chmod(directory, 0o700)
+            self._way_out_ensure_dir(directory)
             data = (json.dumps(document, sort_keys=True) + "\n").encode()
             descriptor, scratch = tempfile.mkstemp(
                 prefix="." + name + ".", dir=directory)
@@ -14362,8 +14489,7 @@ class Beacon:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(scratch, 0o600)
-            os.replace(scratch, path)
-            scratch = ""
+            return scratch
         except Exception as exc:
             # One line, and the beacon carries on. A read-only /opt or a
             # full disk costs the operator the trail and nothing else.
@@ -14375,6 +14501,34 @@ class Beacon:
                     os.unlink(scratch)
                 except OSError:
                     pass
+            return ""
+
+    def _way_out_commit(self, name: str, scratch: str) -> None:
+        """Move a staged file over its target. Raises nothing.
+
+        The step that cannot fail for the reasons the staging can: both
+        names are in the same directory, which is already known to exist
+        and to be this euid's, and `os.replace` allocates nothing.
+
+        **No answer, because neither caller could use one.** It
+        returned a bool nobody read: `_way_out_write` has nothing to do
+        with a failure beyond the log line, and rung 4 reads the file
+        *back* afterwards -- which is the stronger question, since it
+        also asks whether what landed is readable and this euid's. A
+        mutation inverting the bool survived the suite, which is how an
+        unread answer shows itself.
+        """
+        path = self._way_out_path(name)
+        try:
+            os.replace(scratch, path)
+        except Exception as exc:
+            logger.warning(
+                "way out: %s was written but could not be moved into place "
+                "(%s), so the scout will not see this window", path, exc)
+            try:
+                os.unlink(scratch)
+            except OSError:
+                pass
 
     def _egress_warn_tap_flags(self, number: int, rule: dict) -> None:
         """Name a rule that can never match because there is no scout.
@@ -14687,8 +14841,43 @@ class Beacon:
                 return "there is no fresh scout document to read the "\
                        "pre-spent fact from"
             if document.get("identity_pre_spent"):
-                return "this build's nac_bypass.enabled is true, so the "\
-                       "identity was taken at boot"
+                # One bool for two causes; see `_egress_identity`.
+                return "the scout reports the rung already spent, either "\
+                       "at boot through nac_bypass.enabled or by a request "\
+                       "taken in an earlier window"
+            # **A state directory this process cannot write.** The rung
+            # is a request file and nothing else: with a read-only
+            # `/opt` -- which is how this implant's own image mounts it
+            # on some of the hardware the page lists -- `main.py` can
+            # never see one, so the refusal is guaranteed and belongs
+            # here rather than inside the verb, where it cost an
+            # attempt of a budget of three.
+            #
+            # **`os.access` and no probe file.** A staged-and-removed
+            # probe was tried here and is the wrong trade: it answers
+            # more causes, and it costs an eighth name in the table this
+            # page calls the forensic footprint of a device built to
+            # look like an IP phone. `access(W_OK)` answers the
+            # dominant cause correctly for the user this implant
+            # actually runs as -- measured, False on a read-only mount
+            # even for euid 0, which is the `/opt` this message names.
+            # What it cannot see is a full disk, and a directory a local
+            # attacker owns: for root it reports both as writable. Those
+            # two cost one attempt of the window's budget and then meet
+            # the staging in `_egress_identity`, which refuses with rung
+            # 3 still up -- so they cost an attempt and never the way
+            # out.
+            #
+            # `isdir` first, because a directory that is not there yet
+            # is not a directory that cannot be written: `access`
+            # answers False for a missing path, and the staging creates
+            # it.
+            if self._way_out_state_dir and os.path.isdir(
+                    self._way_out_state_dir) and not os.access(
+                        self._way_out_state_dir, os.W_OK):
+                return ("%s cannot be written by this process, so the "
+                        "request file the rung consists of would never "
+                        "reach main.py" % self._way_out_state_dir)
         elif verb == "gsocket":
             if not self.gsocket_enabled:
                 return "this build has no carrier to start"

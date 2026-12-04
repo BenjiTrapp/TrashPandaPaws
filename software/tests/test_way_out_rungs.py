@@ -7352,5 +7352,205 @@ class TestTheFixtureRefusesWhatTheKernelRefuses(RadioCase):
                     "answered %d (%r)" % (expected, code, output.strip()))
 
 
+class TestRungFourRecordsBeforeItTearsRungThreeDown(RungCase):
+    """The order of the two, because one of them cannot be undone.
+
+    Rung 4's effect is on the tapped port, so the radio rung's lease,
+    address, association and client have to go first -- every socket is
+    pinned to the radio's address while they are up. But the *record* of
+    the request came after that teardown, so a state directory this
+    process could not write took rung 3 away **and** failed to ask for
+    rung 4: `main.py` never saw a request, the implant had neither way
+    out, and the rung was latched spent for the life of the process.
+
+    So the bytes go down first and only an `os.replace` inside one
+    directory follows the teardown.
+    """
+
+    OPEN = {"flags": [], "ssids": [{"ssid": "GuestWifi", "open": True}]}
+
+    def test_a_request_that_cannot_be_staged_leaves_the_radio_rung_alone(
+            self):
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        rolled = []
+        beacon._radio_rollback_report = (
+            lambda iface, source, why: (rolled.append(source),
+                                        ("rolled", True))[1])
+        beacon._way_out_stage = lambda name, payload: ""
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertIn("[error]", answer)
+        self.assertEqual(rolled, [],
+                         "the radio rung was torn down for a request that "
+                         "could not be written")
+        self.assertFalse(beacon._way_out_identity_spent,
+                         "the rung was spent on a disk that may work next "
+                         "cycle")
+
+    def test_the_radio_rung_still_goes_first_when_the_request_can_be_made(
+            self):
+        # The ordering this rung exists with, unchanged: the teardown
+        # happens, and it happens before the file is in place.
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        seen = []
+        path = beacon._way_out_path(beacon_mod._WAY_OUT_IDENTITY_NAME)
+        beacon._radio_rollback_report = (
+            lambda iface, source, why:
+            (seen.append(("rollback", os.path.exists(path))),
+             ("the radio rung was rolled back", True))[1])
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertNotIn("[error]", answer)
+        self.assertEqual(seen, [("rollback", False)],
+                         "the request was already in place when the radio "
+                         "rung came down, so main.py could have acted on "
+                         "it while every socket was still pinned to the "
+                         "radio's lease")
+        self.assertTrue(os.path.exists(path))
+
+    def test_the_real_staging_failing_leaves_the_radio_rung_alone(self):
+        """The same claim, through `_way_out_stage`'s own failure branch.
+
+        Its sibling above stands the method in, so it never reaches the
+        `except` that decides what a failed staging *answers*. A
+        mutation returning a truthy value from there survived: rung 3
+        torn down, rung 4 latched spent, and nothing on the disk for
+        `main.py` to act on.
+
+        Driven with a plain file where the state directory belongs,
+        which `_way_out_ensure_dir` refuses by name -- the one failure
+        this can arrange without a full disk, and it lands in the same
+        branch.
+        """
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        rolled = []
+        beacon._radio_rollback_report = (
+            lambda iface, source, why: (rolled.append(source),
+                                        ("rolled", True))[1])
+        document = beacon._way_out_document()
+        self.assertIsNotNone(document)
+        beacon._way_out_document = lambda: document
+        shutil.rmtree(self.state, ignore_errors=True)
+        with open(self.state, "w") as handle:
+            handle.write("not a directory\n")
+        self.addCleanup(os.unlink, self.state)
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertIn("[error]", answer)
+        self.assertEqual(rolled, [],
+                         "the radio rung was torn down although the real "
+                         "staging had refused")
+        self.assertFalse(beacon._way_out_identity_spent)
+
+    def test_a_state_directory_this_process_cannot_write_declines(self):
+        """A guaranteed refusal must not cost an attempt of the budget.
+
+        A read-only `/opt` is how this implant's own image mounts it on
+        some of the hardware the page lists, and the rung *is* a request
+        file: with nowhere to write it, `main.py` can never see one. The
+        refusal sat inside the verb, where `_egress_act` reaches it only
+        after spending one of a budget of three.
+
+        **Driven by standing `os.access` in, because the condition
+        itself cannot be arranged here.** The first form of this test
+        chmodded the state directory to 0500, which fails for a normal
+        user and not for **root** -- the user this implant runs as -- so
+        it passed on macOS and failed in the Linux container, where the
+        suite runs as root. Measured in that container as euid 0:
+        `access(W_OK)` on a 0500 directory answers True and a real
+        `mkstemp` in it succeeds, so there was nothing to decline; on a
+        read-only mount the same call answers **False**, which is the
+        cause this check is for and the one a unit test cannot mount.
+        The two rarer causes `access` cannot see -- a full disk, a
+        directory somebody else owns -- are covered by
+        `test_the_real_staging_failing_leaves_the_radio_rung_alone`,
+        which drives them through the real write.
+        """
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        self.assertEqual(beacon._egress_nothing_to_work_on("identity"), "")
+
+        real = os.access
+        with mock.patch.object(
+                beacon_mod.os, "access",
+                # **Only `W_OK`**, so that the question asked is pinned
+                # too: a stand-in ignoring the mode let a mutation to
+                # `os.R_OK` -- a directory this process can *read*,
+                # which the shipped one always can -- decline every
+                # time and survive.
+                lambda path, mode: (False
+                                    if (path == beacon._way_out_state_dir
+                                        and mode == os.W_OK)
+                                    else real(path, mode))):
+            why = beacon._egress_nothing_to_work_on("identity")
+            self.assertIn("cannot be written", why)
+            self.assertIsNone(
+                beacon._egress_task("identity"),
+                "the rung was offered on a disk it cannot write")
+
+    def test_a_state_directory_that_is_not_there_yet_is_not_a_refusal(self):
+        # `access` answers False for a path that does not exist, and the
+        # staging **creates** the directory -- so a first boot must not
+        # read "not there yet" as "cannot be written". That is what the
+        # `isdir` term in front of it is for.
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        document = beacon._way_out_document()
+        self.assertIsNotNone(document)
+        beacon._way_out_document = lambda: document
+        shutil.rmtree(self.state, ignore_errors=True)
+        self.assertFalse(os.path.isdir(self.state))
+
+        self.assertEqual(beacon._egress_nothing_to_work_on("identity"), "")
+        self.assertIsNotNone(beacon._egress_task("identity"))
+
+
+class TestRungFourNamesBothWaysItCanBeSpent(RungCase):
+    """The scout publishes one bool for two causes, so the answer says both.
+
+    `scout._identity_spent` is true when the operator set
+    `nac_bypass.enabled` -- the identity was taken at boot -- *or* when a
+    request was made and taken in an earlier window. Both answers named
+    only the first, which sent an operator whose `nac_bypass.enabled` is
+    false to the wrong file to find out why their implant refused.
+    """
+
+    def _pre_spent_beacon(self):
+        beacon = self.beacon()
+        handoff.write_document(self.state, {
+            "version": handoff.DOCUMENT_VERSION,
+            "published": __import__("time").time(),
+            "evidence": beacon._egress_state(),
+            "tap": {"flags": [], "ssids": []},
+            "identity_pre_spent": True,
+            "recommendation": None})
+        return beacon
+
+    def test_the_verbs_answer_names_both(self):
+        answer = self._pre_spent_beacon()._exec_egress("identity")
+        self.assertIn("[error]", answer)
+        self.assertIn("nac_bypass.enabled", answer)
+        self.assertIn("earlier window", answer,
+                      "the answer names one of the two causes and reads as "
+                      "a claim about this build's configuration")
+
+    def test_the_declines_reason_names_both(self):
+        why = self._pre_spent_beacon()._egress_nothing_to_work_on("identity")
+        self.assertIn("nac_bypass.enabled", why)
+        self.assertIn("earlier window", why)
+
+
 if __name__ == "__main__":
     unittest.main()
