@@ -8241,6 +8241,9 @@ function selectAgent(id){
   if(selectedAgent === id){
     selectedAgent = null;
     if(pollTimer){ clearInterval(pollTimer); pollTimer=null; }
+    // The strip is gone with `#content`, so the tick has nothing to
+    // write into and no agent to write about.
+    agentUptimeBase = null;
     document.getElementById("content").innerHTML = '<div class="empty"></div>';
     refreshAgents();
     return;
@@ -8250,6 +8253,16 @@ function selectAgent(id){
   renderAgentView(id);
   pollTimer = setInterval(() => pollHistory(id), 2000);
   refreshAgents();
+}
+
+function agentUptimeTag(seconds){
+  // The uptime element, spelled once. Two callers want it: the strip's
+  // builder, from a record, and the one-second tick, from its base --
+  // and before this existed they spelled the same element with the same
+  // classes in two places, which is two places to get the class wrong.
+  return '<span class="detail" id="agent-uptime">up '
+    + formatUptime(Math.max(0, Math.round(Number(seconds) || 0)))
+    + '</span>';
 }
 
 function agentHeaderFacts(info){
@@ -8277,9 +8290,7 @@ function agentHeaderFacts(info){
     detail: '<span class="detail" id="agent-detail">'
       + esc(info.user || '?') + '@' + esc(info.hostname || '?')
       + ' \u00b7 PID ' + esc(info.pid || '?') + '</span>',
-    uptime: '<span class="detail" id="agent-uptime">up '
-      + formatUptime(Math.max(0, Math.round(Number(info.uptime) || 0)))
-      + '</span>',
+    uptime: agentUptimeTag(info.uptime),
     proxy: info.proxy_active
       ? '<span class="tag" id="agent-proxy" style="background:#1a6e1a">'
         + 'PROXY: ' + esc(info.proxy_active) + '</span>'
@@ -8308,6 +8319,35 @@ function agentHeaderFacts(info){
   };
 }
 
+// What the uptime is counted from: the value the selected agent's beacon
+// reported, the moment this browser received it, and whether that agent
+// was still checking in. Null when no agent is selected.
+//
+// `uptime` does not advance between check-ins -- it is a number the
+// beacon sends -- so a poll-only refresh would freeze it for a whole
+// interval and then leap. For the shipped 300 seconds that is five
+// minutes of `up 2m` followed by `up 7m`.
+let agentUptimeBase = null;
+
+function agentTickUptime(){
+  // One second's worth of uptime, written into one element.
+  //
+  // An agent that has stopped checking in stops accruing: the poll keeps
+  // delivering its last record, and counting on from it would claim
+  // uptime this page cannot vouch for -- the beacon may have died a
+  // minute after it last spoke. So the number stops where the beacon
+  // left it and the fleet list's own status is what says why.
+  const base = agentUptimeBase;
+  if(!base) return;
+  const el = document.getElementById("agent-uptime");
+  if(!el) return;
+  const elapsed = base.online
+    ? Math.max(0, Math.round((Date.now() - base.at) / 1000))
+    : 0;
+  const drawn = agentUptimeTag(base.reported + elapsed);
+  if(el.outerHTML !== drawn) el.outerHTML = drawn;
+}
+
 function agentDrawHeader(info){
   // The facts, written in place. Not `renderAgentView`, which assigns
   // `#content.innerHTML`: on a three-second poll that would take the
@@ -8327,6 +8367,15 @@ function agentDrawHeader(info){
     if(el.outerHTML !== facts[key]) el.outerHTML = facts[key];
   }
   agentDrawProfileTag(info);
+  // The tick's starting point, reset on every record: counting on from a
+  // value the beacon has since corrected would drift by however long the
+  // old base had been accruing.
+  agentUptimeBase = {
+    agent: selectedAgent,
+    reported: Math.max(0, Math.round(Number(info.uptime) || 0)),
+    at: Date.now(),
+    online: info.status === "online",
+  };
 }
 
 function agentProfileTag(info){
@@ -12893,6 +12942,10 @@ function nextCheckIn(agents, now){
 }
 
 function listenerDrawCountdown(){
+  // The selected agent's uptime rides this tick rather than starting a
+  // second one-second timer: both want the same rate, and two intervals
+  // for one rate is two things to stop.
+  agentTickUptime();
   const box = document.getElementById("listener-due");
   if(!box) return;
   const due = nextCheckIn(listenerAgentsCache, Date.now());

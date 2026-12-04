@@ -315,7 +315,10 @@ class TestTheHeaderFactsAreAddressable(unittest.TestCase):
                                  "it and the drawer can disagree" % spelled)
 
     def test_each_fact_has_an_id_spelled_only_in_the_builder(self):
-        builder = _function("agentHeaderFacts")
+        # "The builder" is `agentHeaderFacts` plus the one element that
+        # has a builder of its own: the uptime, which the one-second tick
+        # also draws. Two callers, one spelling.
+        builder = _function("agentHeaderFacts") + _function("agentUptimeTag")
         view = _function("renderAgentView")
         script = _script()
 
@@ -375,7 +378,7 @@ class TestTheHeaderFactsAreAddressable(unittest.TestCase):
 class TestWhatTheHeaderDraws(unittest.TestCase):
     """The builder, run rather than read."""
 
-    NAMES = ["formatUptime", "agentHeaderFacts"]
+    NAMES = ["formatUptime", "agentUptimeTag", "agentHeaderFacts"]
 
     def _facts(self, **over):
         import json as _json
@@ -436,6 +439,122 @@ class TestWhatTheHeaderDraws(unittest.TestCase):
         self.assertNotIn("<img", joined)
         self.assertNotIn("<script>", joined)
         self.assertIn("&lt;img", joined)
+
+
+class TestTheUptimeAdvances(unittest.TestCase):
+    """`uptime` is what the beacon said, not what the clock says.
+
+    The record carries the value the beacon reported at its last
+    check-in, and it does not advance between them. So a poll-only
+    refresh would show a number that jumps by the check-in interval and
+    sits still in between -- for the shipped 300-second interval, five
+    minutes of a frozen `up 2m` followed by a leap to `up 7m`. It is
+    drawn as the reported value plus the seconds since this browser
+    received the record, which needs no comparison between the browser's
+    clock and the server's; the header's check-in countdown already works
+    this way.
+    """
+
+    def test_the_uptime_is_drawn_from_the_record_plus_elapsed_time(self):
+        tick = _function("agentTickUptime")
+
+        self.assertIn("agentUptimeBase", tick)
+        self.assertIn("base.reported", tick,
+                      "the tick does not start from what the beacon "
+                      "reported, so it is the browser's clock talking")
+        # And it draws through the element's own builder rather than
+        # spelling it a second time.
+        self.assertIn("agentUptimeTag(", tick)
+        self.assertIn("formatUptime", _function("agentUptimeTag"))
+
+    def test_the_base_is_reset_when_a_record_arrives(self):
+        drawer = _function("agentDrawHeader")
+
+        self.assertIn("agentUptimeBase", drawer,
+                      "a new record does not reset the base, so the tick "
+                      "keeps counting from a value the beacon has since "
+                      "corrected")
+
+    def test_a_deselect_stops_the_tick(self):
+        # Review Focus 5. `selectAgent` clears `selectedAgent` and wipes
+        # `#content`, so the element is gone -- the tick must not keep a
+        # base for an agent nobody is looking at.
+        select = _function("selectAgent")
+
+        self.assertIn("agentUptimeBase", select,
+                      "deselecting an agent leaves the uptime base "
+                      "behind, so the tick writes for an agent that is "
+                      "not on screen")
+
+    def test_the_tick_does_not_climb_for_an_offline_agent(self):
+        # Review Focus 2. The poll keeps delivering the last record for an
+        # agent that has stopped checking in; its uptime is then a number
+        # this page cannot vouch for, so it stops where the beacon left
+        # it rather than climbing as though nothing were wrong.
+        drawer = _function("agentDrawHeader")
+        tick = _function("agentTickUptime")
+
+        self.assertIn("status", drawer + tick,
+                      "nothing reads the record's status, so an offline "
+                      "agent's uptime keeps climbing")
+        self.assertIn("online", drawer + tick)
+
+    def test_the_tick_writes_only_the_uptime_element(self):
+        tick = _function("agentTickUptime")
+
+        self.assertIn("agent-uptime", tick)
+        for other in ("agent-detail", "agent-proxy", "agent-stuck",
+                      "c2-profile-tag", "content"):
+            with self.subTest(element=other):
+                self.assertNotIn(other, tick,
+                                 "the tick touches %s once a second" % other)
+
+    def test_there_is_one_tick_interval(self):
+        # The page already runs a one-second interval for the header's
+        # check-in countdown. A second one would be two timers for the
+        # same tick rate.
+        script = _script()
+
+        self.assertEqual(script.count("setInterval(agentTickUptime"), 0,
+                         "the uptime has a timer of its own")
+        self.assertIn("agentTickUptime(",
+                      _function("listenerDrawCountdown"),
+                      "nothing calls the tick, so the uptime still only "
+                      "moves when the fleet poll lands")
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestWhatTheTickDraws(unittest.TestCase):
+    """The tick, run against a base rather than read."""
+
+    def _drawn(self, reported, elapsed, status="online"):
+        """What `#agent-uptime` says, `elapsed` seconds after the record."""
+        stub = (
+            "let agentUptimeBase = {agent: 'a', reported: %d,"
+            " at: Date.now() - %d, online: %s};\n"
+            "let written = null;\n"
+            "const document = {getElementById: function(id){"
+            "  return id === 'agent-uptime'"
+            "    ? {get outerHTML(){ return written || ''; },"
+            "       set outerHTML(v){ written = v; }}"
+            "    : null; }};\n"
+        ) % (reported, int(elapsed * 1000),
+             "true" if status == "online" else "false")
+        return _run_in_node(
+            ["formatUptime", "agentUptimeTag", "agentTickUptime"],
+            "(agentTickUptime(), written)", extra=stub)
+
+    def test_an_online_agent_accrues_the_elapsed_seconds(self):
+        self.assertIn("up 2m", self._drawn(93, 30),
+                      "93 reported plus 30 elapsed is 123 seconds, which "
+                      "formatUptime draws as 2m")
+
+    def test_an_offline_agent_stops_where_the_beacon_left_it(self):
+        drawn = self._drawn(93, 600, status="offline")
+
+        self.assertIn("up 1m", drawn,
+                      "an agent that stopped checking in accrued ten "
+                      "minutes of uptime this page cannot vouch for")
 
 
 class TestStaticAssets(ServerTestBase):
