@@ -11,6 +11,7 @@ in the browser is checked by hand against a running C2.
 
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -161,9 +162,18 @@ class TestTheChipFollowsThePush(ServerTestBase):
     def test_the_agent_poll_updates_the_chip(self):
         body = _function("refreshAgents")
 
-        self.assertIn("agentDrawProfileTag(", body,
+        # One drawer in the poll since 2026-12-04, which draws the whole
+        # strip and calls the chip's drawer itself. The chain is asserted
+        # rather than the old direct call: a poll that reached past
+        # `agentDrawHeader` to the chip would be two callers for one
+        # strip.
+        self.assertIn("agentDrawHeader(", body,
                       "nothing updates the chip, so a pushed profile "
                       "shows only after the agent is re-selected")
+        self.assertIn("agentDrawProfileTag(",
+                      _function("agentDrawHeader"),
+                      "the strip's drawer does not draw the chip, so the "
+                      "chip is left to whoever remembers it")
         self.assertIn("selectedAgent", body,
                       "the poll redraws a chip without checking which "
                       "agent is on screen")
@@ -236,6 +246,196 @@ class TestTheChipFollowsThePush(ServerTestBase):
         self.assertIs(record["c2_profile"].get("active"), True,
                       "the listed record carries the profile without the "
                       "field the chip's state is chosen on")
+
+
+def _run_in_node(names, call, extra=""):
+    """Run page functions under node, with the page's own helpers stubbed.
+
+    The same harness `test_tunnel_console` uses for its row builders. The
+    page is one big string and these builders are pure -- given a record
+    they return markup -- so running them is the only way to make a claim
+    about what an operator sees rather than about what the source says.
+    """
+    import json as _json
+    import subprocess
+
+    pieces = "".join(_function(name) for name in names)
+    script = (
+        "const esc = s => String(s === undefined || s === null ? '' : s)"
+        ".replace(/&/g,'&amp;').replace(/</g,'&lt;')"
+        ".replace(/>/g,'&gt;').replace(/\"/g,'&quot;')"
+        ".replace(/'/g,'&#39;');\n"
+        "const ico = (n, c) => '<svg class=\"ico\"></svg>';\n"
+        + extra + pieces
+        + "process.stdout.write(JSON.stringify(%s));\n" % call)
+    done = subprocess.run(["node", "-e", script], capture_output=True,
+                          text=True, timeout=30)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    return _json.loads(done.stdout)
+
+
+def _record(**over):
+    """An agent record as `/api/agents` answers it."""
+    row = {"agent_id": "raccoon-bandit", "id": "implant-1",
+           "hostname": "WS-1", "os": "Darwin 25.5.0", "arch": "arm64",
+           "user": "derbenji", "pid": 4242, "uptime": 93,
+           "interval": 10, "status": "online", "last_seen": "now",
+           "local_ips": [], "proxy_mode": "none", "caps": [],
+           "c2_profile": {"active": False}}
+    row.update(over)
+    return row
+
+
+class TestTheHeaderFactsAreAddressable(unittest.TestCase):
+    """Every fact that can change owns an element, so a poll can write it.
+
+    `renderAgentView` assigns `#content.innerHTML` once, when the agent is
+    selected, and the only recurring work for a selected agent reads the
+    task history. So the whole strip was frozen at selection: `up 0s`
+    stayed `up 0s`, a beacon that restarted kept its dead PID, a proxy
+    coming up was invisible, and a `stuck` report that arrived after
+    selection -- the page's only account of why a beacon cannot get out --
+    could not appear at all.
+
+    The profile chip was given a drawer on 2026-12-03 for the same reason;
+    this is the rest of the strip, through the same poll.
+    """
+
+    def test_the_header_draws_every_changing_fact_through_one_builder(self):
+        view = _function("renderAgentView")
+
+        self.assertIn("agentHeaderFacts(info)", view)
+        for spelled in ("info.arch", "info.pid", "formatUptime",
+                        "info.proxy_active", "info.last_channel",
+                        "info.stuck"):
+            with self.subTest(fact=spelled):
+                self.assertNotIn(spelled, view,
+                                 "the header spells %s itself as well, so "
+                                 "it and the drawer can disagree" % spelled)
+
+    def test_each_fact_has_an_id_spelled_only_in_the_builder(self):
+        builder = _function("agentHeaderFacts")
+        view = _function("renderAgentView")
+        script = _script()
+
+        for element in ("agent-arch", "agent-os", "agent-detail",
+                        "agent-uptime", "agent-proxy", "agent-dns",
+                        "agent-stuck"):
+            with self.subTest(element=element):
+                spelled = 'id="%s"' % element
+                self.assertIn(spelled, builder)
+                self.assertNotIn(element, view,
+                                 "the header knows an id, so the element "
+                                 "cannot be renamed in one place")
+                # Only in the builder -- which is the claim. A
+                # conditional fact spells its id in both branches, the
+                # present one and the hidden one, so the count is the
+                # builder's own and not one.
+                self.assertEqual(script.count(spelled),
+                                 builder.count(spelled),
+                                 "%s is spelled outside the builder"
+                                 % element)
+
+    def test_the_poll_updates_the_header_and_does_not_redraw_the_view(self):
+        poll = _function("refreshAgents")
+
+        self.assertIn("agentDrawHeader(", poll)
+        self.assertIn("selectedAgent", poll)
+        for name in ("refreshAgents", "pollHistory"):
+            with self.subTest(function=name):
+                self.assertNotIn("renderAgentView", _function(name),
+                                 "a three-second poll that redraws the "
+                                 "agent view takes the terminal's scroll "
+                                 "position, any open side panel and "
+                                 "agent.js's mount point with it")
+
+    def test_the_drawer_writes_only_what_changed(self):
+        # A poll that changed nothing must touch no element: an operator
+        # copies `user@hostname` and the PID out of that line, and a
+        # rewrite drops the selection.
+        drawer = _function("agentDrawHeader")
+
+        self.assertIn("outerHTML", drawer)
+        self.assertRegex(drawer, r"!==|!=",
+                         "the drawer writes unconditionally")
+
+    def test_every_value_in_the_strip_is_escaped(self):
+        builder = _function("agentHeaderFacts")
+
+        for field in ("arch", "os", "user", "hostname", "pid"):
+            with self.subTest(field=field):
+                self.assertIn("esc(info.%s" % field, builder,
+                              "info.%s reaches the page unescaped; every "
+                              "one of these comes from a beacon's own "
+                              "payload" % field)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class TestWhatTheHeaderDraws(unittest.TestCase):
+    """The builder, run rather than read."""
+
+    NAMES = ["formatUptime", "agentHeaderFacts"]
+
+    def _facts(self, **over):
+        import json as _json
+
+        return _run_in_node(
+            self.NAMES, "agentHeaderFacts(%s)" % _json.dumps(_record(**over)))
+
+    def test_a_full_record_draws_every_fact(self):
+        facts = self._facts(proxy_active="socks5://127.0.0.1:1080",
+                            last_channel="dns",
+                            stuck={"summary": "no resolver answered",
+                                   "dns_answered": False})
+
+        joined = "".join(facts.values())
+        self.assertIn("arm64", joined)
+        self.assertIn("Darwin 25.5.0", joined)
+        self.assertIn("derbenji@WS-1", joined)
+        self.assertIn("4242", joined)
+        self.assertIn("1m", joined, "93 seconds is not drawn as an uptime")
+        self.assertIn("socks5://127.0.0.1:1080", joined)
+        self.assertIn("VIA DNS", joined)
+        self.assertIn("no resolver answered", joined)
+
+    def test_a_fresh_registration_hides_the_facts_it_has_none_of(self):
+        # Review Focus 4. The elements exist and are hidden, so the drawer
+        # never has to find a position to insert one into -- and nothing
+        # visible is left behind, no stray separator.
+        facts = self._facts()
+
+        for name in ("proxy", "dns", "stuck"):
+            with self.subTest(fact=name):
+                self.assertIn("hidden", facts[name],
+                              "%s is drawn without its fact" % name)
+                self.assertIn('id="agent-%s"' % name, facts[name],
+                              "%s is omitted rather than hidden, so the "
+                              "drawer has nothing to write into" % name)
+
+    def test_a_stuck_record_draws_its_summary(self):
+        facts = self._facts(stuck={"summary": "udp blocked at the gateway",
+                                   "dns_answered": False})
+
+        self.assertIn("udp blocked at the gateway", facts["stuck"])
+        self.assertNotIn("hidden", facts["stuck"])
+        self.assertIn("resolver did not answer", facts["stuck"],
+                      "a rescue that never got an answer does not say so")
+
+    def test_a_cleared_stuck_record_draws_nothing(self):
+        facts = self._facts(stuck=None)
+
+        self.assertIn("hidden", facts["stuck"])
+        self.assertNotIn("Stuck", facts["stuck"])
+
+    def test_a_hostile_hostname_stays_text(self):
+        facts = self._facts(hostname="<img src=x onerror=alert(1)>",
+                            user="<script>")
+
+        joined = "".join(facts.values())
+        self.assertNotIn("<img", joined)
+        self.assertNotIn("<script>", joined)
+        self.assertIn("&lt;img", joined)
 
 
 class TestStaticAssets(ServerTestBase):

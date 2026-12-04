@@ -8201,7 +8201,7 @@ async function refreshAgents(){
   // once at selection -- so without this the chip said `No C2 Profile`
   // until the operator deselected the agent and selected it again.
   if(selectedAgent && currentIds[selectedAgent]){
-    agentDrawProfileTag(currentIds[selectedAgent]);
+    agentDrawHeader(currentIds[selectedAgent]);
   }
   // The fleet, for the header's countdown. Kept rather than re-fetched:
   // this list is already polled every three seconds and the countdown
@@ -8252,6 +8252,83 @@ function selectAgent(id){
   refreshAgents();
 }
 
+function agentHeaderFacts(info){
+  // Every fact in the agent header that can change while the agent is on
+  // screen, each as one complete element with its own id. One builder, so
+  // `renderAgentView` and the poll's drawer cannot disagree about what a
+  // record means.
+  //
+  // **Every element is always rendered.** An absent fact carries `hidden`
+  // rather than being left out: the drawer then only ever swaps an
+  // element's content, and never has to work out where in the strip to
+  // insert one it cannot find -- which needs an anchor and is a whole
+  // class of bug for seven spans' worth of nothing.
+  //
+  // The detail line is two elements on purpose. `user@hostname / PID` is
+  // a line people copy out of and almost never changes; the uptime
+  // changes every second. One element for both would retouch the
+  // copyable half once a second and drop the selection with it.
+  const stuck = info && info.stuck;
+  return {
+    arch: '<span class="tag" id="agent-arch">'
+      + esc(info.arch || '?') + '</span>',
+    os: '<span class="tag" id="agent-os">'
+      + esc(info.os || '?') + '</span>',
+    detail: '<span class="detail" id="agent-detail">'
+      + esc(info.user || '?') + '@' + esc(info.hostname || '?')
+      + ' \u00b7 PID ' + esc(info.pid || '?') + '</span>',
+    uptime: '<span class="detail" id="agent-uptime">up '
+      + formatUptime(Math.max(0, Math.round(Number(info.uptime) || 0)))
+      + '</span>',
+    proxy: info.proxy_active
+      ? '<span class="tag" id="agent-proxy" style="background:#1a6e1a">'
+        + 'PROXY: ' + esc(info.proxy_active) + '</span>'
+      : '<span class="tag" id="agent-proxy" hidden></span>',
+    // The one tag whose title is the whole point: a task on this agent
+    // runs with no outcome shown, which is not a fault anybody can read
+    // off the word "DNS".
+    dns: info.last_channel === 'dns'
+      ? '<span class="tag" id="agent-dns" style="background:#6e5a1a"'
+        + ' title="The last contact from this agent came over DNS. A task'
+        + ' is delivered once and its result is never reported, so queue'
+        + ' one here and it will run with no outcome shown. The one thing'
+        + ' this agent can still tell you is why it is stuck -- see Stuck'
+        + ' below, if it has said.">VIA DNS</span>'
+      : '<span class="tag" id="agent-dns" hidden></span>',
+    // The page's only account of why a beacon cannot get out, and the
+    // most stale thing in this strip before the drawer existed: a rescue
+    // that arrived after selection could not appear at all.
+    stuck: stuck
+      ? '<div class="ai-warns" id="agent-stuck" style="margin-top:6px">'
+        + '<b>Stuck:</b> ' + esc(stuck.summary)
+        + (stuck.dns_answered ? ''
+           : ' <i>(the resolver did not answer, so nothing can leave)</i>')
+        + '</div>'
+      : '<div class="ai-warns" id="agent-stuck" hidden></div>',
+  };
+}
+
+function agentDrawHeader(info){
+  // The facts, written in place. Not `renderAgentView`, which assigns
+  // `#content.innerHTML`: on a three-second poll that would take the
+  // terminal's scroll position, any open side panel and whatever was
+  // typed into it -- and `static/agent.js` mounts into
+  // `#content .toolbar` by `parentNode ===` identity, so it would lose
+  // its mount twice a minute.
+  //
+  // Each element is compared before it is written, so a poll that
+  // changed nothing touches nothing: an operator copying `user@hostname`
+  // out of the detail line keeps their selection through every tick that
+  // tells them nothing new.
+  const facts = agentHeaderFacts(info);
+  for(const key of Object.keys(facts)){
+    const el = document.getElementById("agent-" + key);
+    if(!el) continue;
+    if(el.outerHTML !== facts[key]) el.outerHTML = facts[key];
+  }
+  agentDrawProfileTag(info);
+}
+
 function agentProfileTag(info){
   // Whether a malleable C2 profile is live on this agent, and the way
   // into the dialog that changes it. **Both states are controls.** The
@@ -8296,15 +8373,20 @@ async function renderAgentView(id){
   const info = await api("/api/agents/"+id);
   const hist = await api("/api/agents/"+id+"/history");
   const content = document.getElementById("content");
+  // Once, not once per fact: the builder is cheap but calling it seven
+  // times in one template reads as though the facts came from seven
+  // places.
+  const facts = agentHeaderFacts(info);
   content.innerHTML = `
     <div class="agent-header">
       <span class="agent-name">${esc(id)}</span>
-      <span class="tag">${esc(info.arch||'?')}</span>
-      <span class="tag">${esc(info.os||'?')}</span>
-      <span class="detail">${esc(info.user||'?')}@${esc(info.hostname||'?')} · PID ${esc(info.pid||'?')} · up ${formatUptime(info.uptime||0)}</span>
-      ${info.proxy_active ? '<span class="tag" style="background:#1a6e1a">PROXY: '+esc(info.proxy_active)+'</span>' : ''}
-      ${info.last_channel === 'dns' ? '<span class="tag" style="background:#6e5a1a" title="The last contact from this agent came over DNS. A task is delivered once and its result is never reported, so queue one here and it will run with no outcome shown. The one thing this agent can still tell you is why it is stuck -- see Stuck below, if it has said.">VIA DNS</span>' : ''}
-      ${info.stuck ? `<div class="ai-warns" style="margin-top:6px"><b>Stuck:</b> ${esc(info.stuck.summary)}${info.stuck.dns_answered ? '' : ' <i>(the resolver did not answer, so nothing can leave)</i>'}</div>` : ''}
+      ${facts.arch}
+      ${facts.os}
+      ${facts.detail}
+      ${facts.uptime}
+      ${facts.proxy}
+      ${facts.dns}
+      ${facts.stuck}
       ${agentProfileTag(info)}
     </div>
     <div class="terminal-wrap">
