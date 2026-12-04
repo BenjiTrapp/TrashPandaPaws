@@ -5,6 +5,7 @@ result reporting, and backoff logic.
 """
 
 import base64
+import inspect
 import json
 import os
 import shutil
@@ -142,6 +143,69 @@ class TestEvasion(unittest.TestCase):
                 if k in _PAYLOAD_FIELDS:
                     fields_used.add(k)
         self.assertGreater(len(fields_used), 3)
+
+
+class TestTheUptimeTheBeaconReports(unittest.TestCase):
+    """`uptime` is this beacon's own age, which is what the panel labels.
+
+    It used to read `/proc/uptime`. Two things were wrong with that, and
+    the operator interface showed both:
+
+    * **On any host without procfs it is zero, for ever.** macOS and the
+      BSDs have no `/proc/uptime`, so the agent header read `up 0s` from
+      the moment a beacon checked in until it died -- measured against a
+      live beacon on 2026-12-04, which is how this was found.
+    * **Where procfs does exist it is the host's uptime**, not this
+      process's. The header prints it beside the PID, where `up 3d 4h`
+      reads as "this beacon has run three days" and meant "this machine
+      was booted three days ago". A beacon started a minute ago on a
+      long-lived server claimed the server's age as its own.
+
+    `time.monotonic` and not the wall clock: a beacon outlives an NTP
+    step or a manual clock change, and an uptime that jumps backwards is
+    worse than one that is merely wrong.
+    """
+
+    def _beacon(self):
+        from software.c2.beacon import Beacon
+
+        return Beacon(_make_config())
+
+    def test_a_fresh_beacon_reports_about_no_uptime(self):
+        self.assertLess(self._beacon()._get_uptime(), 2)
+
+    def test_the_uptime_is_this_process_and_not_the_host(self):
+        beacon = self._beacon()
+        # A host that has been up for a week does not lend its age to a
+        # beacon started a moment ago.
+        self.assertLess(beacon._get_uptime(), 2,
+                        "the beacon reports an age it did not earn; this "
+                        "is the /proc/uptime reading the header printed "
+                        "beside the PID")
+
+    def test_the_uptime_advances(self):
+        beacon = self._beacon()
+        before = beacon._get_uptime()
+        beacon._started -= 5.0
+        self.assertEqual(beacon._get_uptime(), before + 5,
+                         "the reported uptime does not move, so the "
+                         "header's counter has nothing to count")
+
+    def test_it_is_monotonic_and_not_the_wall_clock(self):
+        from software.c2.beacon import Beacon
+
+        # The docstring stripped first. Its whole job is to name the two
+        # readings this forbids, so a scan over the raw source fires on
+        # the prose explaining the rule -- which is the fourth time that
+        # has happened in this repository.
+        source = inspect.getsource(Beacon._get_uptime)
+        body = source.split('"""')[-1]
+
+        self.assertIn("monotonic", body)
+        self.assertNotIn("/proc/uptime", body,
+                         "the host's uptime is back")
+        self.assertNotIn("time.time()", body,
+                         "an NTP step would move this beacon's uptime")
 
 
 class TestShellExecution(unittest.TestCase):

@@ -7540,6 +7540,9 @@ class Beacon:
         self._dropbox_hint = bool(c2.get("dropbox", False))
         # Read once: check-ins must not walk sysfs and the routing table.
         self._caps = self._detect_caps()
+        # When this process started, for the uptime it reports. Monotonic,
+        # so it survives a clock change; see `_get_uptime`.
+        self._started = time.monotonic()
         self._uplink_iface = self._detect_uplink_iface()
 
     # ── Identity ──
@@ -8038,13 +8041,25 @@ class Beacon:
                 pass
         return ips
 
-    @staticmethod
-    def _get_uptime() -> int:
-        try:
-            with open("/proc/uptime") as f:
-                return int(float(f.read().split()[0]))
-        except (FileNotFoundError, PermissionError):
-            return 0
+    def _get_uptime(self) -> int:
+        """How long THIS beacon has been running, in whole seconds.
+
+        It read `/proc/uptime` until 2026-12-04, and the operator
+        interface showed both things that were wrong with that. On a host
+        without procfs -- macOS, the BSDs -- the file is absent and the
+        answer was 0 for ever, so the agent header read `up 0s` from the
+        first check-in until the beacon died. And where procfs does exist
+        the number is the *host's* uptime, printed by the panel beside
+        this process's PID, where `up 3d 4h` reads as "this beacon has
+        run three days" and meant "this machine was booted three days
+        ago" -- a beacon a minute old on a long-lived server claimed the
+        server's age as its own.
+
+        `time.monotonic` and not the wall clock: a beacon outlives an NTP
+        step and a hand-set clock, and an uptime that jumps backwards is
+        worse than one that is merely wrong.
+        """
+        return int(max(0.0, time.monotonic() - self._started))
 
     # ── Timing ──
 
