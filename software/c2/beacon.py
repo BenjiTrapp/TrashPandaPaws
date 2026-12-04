@@ -11306,10 +11306,21 @@ class Beacon:
         self._proxy_session = session
         session.proxies = {"http": url, "https": url}
         session.headers["Proxy-Authorization"] = "Basic " + token
-        return ("Credential borrowed: this implant now posts through %s as "
-                "%s (%s, seen by the scout on the tapped port). Not a test "
-                "of it: the next check-in through that proxy is"
-                % (chosen["where"], chosen["user"], chosen["kind"]))
+        # **The account is not named**, which is this file's own rule
+        # three screens down: "There is no length at which printing
+        # untrusted text is safe; the fix is not to print it." A user
+        # name is shaped by a third party's traffic, and `_egress_act`
+        # writes this answer onto the append-only trail as `outcome` --
+        # the artefact nothing removes and the operator page says to
+        # read first. Measured before: one `Proxy-Authorization` header
+        # off the wire gave a 40,185-character trail line naming the
+        # account verbatim. The kind and the proxy are what an operator
+        # acts on, and the proxy is what this implant dials.
+        return ("Credential borrowed: this implant now posts through %s "
+                "(%s, seen by the scout on the tapped port; the account is "
+                "in the borrow file and not on this line). Not a test of "
+                "it: the next check-in through that proxy is"
+                % (chosen["where"], chosen["kind"]))
 
     def _egress_portal(self) -> str:
         """Answer a captive portal the way the host answered it.

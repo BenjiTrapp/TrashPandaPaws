@@ -166,6 +166,63 @@ class TestTheTwoDeadFlags(EvidenceCase):
                          "application/x-www-form-urlencoded")
         self.assertEqual(self.evidence.flags(), ["portal_answered"])
 
+    def test_a_portal_that_accepts_with_a_redirect_is_an_answer(self):
+        """The canonical shape, which set nothing at all.
+
+        `302` and `303` are in `_PORTAL_ACCEPTED` *and* in
+        `_REDIRECTS`, and the redirect arm returned before the accept
+        test could see them -- so the two values were unreachable and a
+        portal answering the login POST with `302 Location: <where you
+        were going>` left `portal_answered` unset for the whole outage.
+        Measured through this fixture: 200 and 204 True, 302 and 303
+        False.
+
+        That bit moves rung 2's crossing from 1 hour to **0**, feeds
+        `p_detect`, reaches the rescue record and the operator's panel,
+        and gates `egress portal`.
+        """
+        for status in (302, 303):
+            with self.subTest(status=status):
+                self.setUp()
+                self.evidence.observe(self.http_response(
+                    302, ["Location: http://portal.lan/login"]))
+                self.evidence.observe(self.http_request(
+                    "POST", "portal.lan", "/login", body=b"ok=1"))
+                self.evidence.observe(self.http_response(
+                    status, ["Location: http://example.com/"]))
+                self.assertTrue(
+                    self.evidence.portal_answered,
+                    "a portal that sent the host onward with %d was not "
+                    "read as having let it through" % status)
+                self.assertEqual(self.evidence.portal["url"],
+                                 "http://portal.lan/login")
+
+    def test_a_portal_that_refuses_is_not_an_answer(self):
+        """And the other side of the same branch.
+
+        Nothing in this file or the bench ever played a status that is
+        neither 200 nor a redirect, so a mutation accepting **any**
+        status on a pending POST survived: a portal answering the login
+        with `403` or `500` would have set `portal_answered` and handed
+        rung 2 a request to replay that is known not to work.
+
+        `201` and `202` are here too, because the page said "a 2xx" and
+        the code never meant that.
+        """
+        for status in (400, 403, 500, 502, 201, 202, 307):
+            with self.subTest(status=status):
+                self.setUp()
+                self.evidence.observe(self.http_response(
+                    302, ["Location: http://portal.lan/login"]))
+                self.evidence.observe(self.http_request(
+                    "POST", "portal.lan", "/login", body=b"ok=1"))
+                self.evidence.observe(self.http_response(status))
+                self.assertFalse(
+                    self.evidence.portal_answered,
+                    "a portal answering %d was read as having let the host "
+                    "through" % status)
+                self.assertIsNone(self.evidence.portal)
+
     def test_a_post_to_somewhere_else_is_not_a_portal_answer(self):
         self.evidence.observe(self.http_response(
             302, ["Location: http://portal.lan/login"]))
@@ -388,6 +445,66 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
         # A host whose bridge cannot be read is not a reason to collect
         # nothing: that is the behaviour this had before, and it is better
         # than a scout that refuses to work. The page says which it is.
+        blind = evidence_mod.Evidence(host_macs=None)
+        blind.observe(self.dns_query("x.lan", "10.0.0.2"))
+        self.assertEqual(blind.host_mac, "aa:bb:cc:dd:ee:ff")
+
+    def test_the_latch_is_the_first_sender_and_stays(self):
+        # `_note_identity`'s `if self.host_mac is not None: return` had
+        # no test: a mutation re-latching on every request survived the
+        # suite.
+        #
+        # **Driven with two MACs the bridge learned**, because that is
+        # where the guard is reachable. On the blind path
+        # `_from_the_host` answers `mac == self.host_mac` and refuses
+        # the second sender before this guard is consulted at all, so a
+        # test there says nothing about it. A real downstream port
+        # carries several addresses -- a host and a phone behind it, a
+        # hypervisor's guests -- and all of them pass the anchor; which
+        # one is "the host" is then decided by who asked first, and must
+        # not change under it afterwards.
+        known = evidence_mod.Evidence(
+            host_macs=["aa:bb:cc:dd:ee:ff", "de:ad:be:ef:00:02"])
+        known.observe(self.dns_query("x.lan", "10.0.0.2"))
+        self.assertEqual(known.host_mac, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(known.host_ip, self.HOST)
+
+        known.observe(self.dns_query("y.lan", "10.0.0.2",
+                                     mac="de:ad:be:ef:00:02"))
+        self.assertEqual(known.host_mac, "aa:bb:cc:dd:ee:ff",
+                         "a later sender the anchor also covers took over "
+                         "the published host identity")
+        self.assertEqual(known.host_ip, self.HOST)
+
+        # And the blind path latches the first sender too, which is the
+        # reading that path exists for.
+        blind = evidence_mod.Evidence(host_macs=None)
+        blind.observe(self.dns_query("x.lan", "10.0.0.2"))
+        self.assertEqual(blind.host_mac, "aa:bb:cc:dd:ee:ff")
+
+    def test_a_multicast_sender_is_not_the_host(self):
+        """The guard that is only reachable on the blind path.
+
+        With a readable forwarding table `_host_macs` filters the group
+        bit already, so nothing in the suite reached this -- a mutation
+        removing it survived. The blind path is exactly where the
+        "whoever speaks first" argument lives, and a frame sourced from
+        a multicast or broadcast address is nobody: it would become the
+        published `host_mac` and `host_ip`, which `Evidence`'s own
+        comment calls "the identity rung 4 would take".
+        """
+        for mac, what in (("01:00:5e:00:00:fb", "an IPv4 multicast source"),
+                          ("33:33:00:00:00:fb", "an IPv6 multicast source"),
+                          ("ff:ff:ff:ff:ff:ff", "the broadcast address")):
+            with self.subTest(mac=mac):
+                blind = evidence_mod.Evidence(host_macs=None)
+                blind.observe(self.dns_query("x.lan", "10.0.0.2", mac=mac))
+                self.assertIsNone(blind.host_mac,
+                                  "%s became the host identity" % what)
+                self.assertIsNone(blind.host_ip)
+
+        # And a real sender still latches, so this is a filter and not a
+        # refusal of everything.
         blind = evidence_mod.Evidence(host_macs=None)
         blind.observe(self.dns_query("x.lan", "10.0.0.2"))
         self.assertEqual(blind.host_mac, "aa:bb:cc:dd:ee:ff")
@@ -801,6 +918,136 @@ class TestTheEvidenceIsAdversaryWritable(EvidenceCase):
                              evidence_mod.MAX_ENTRIES)
         self.assertLessEqual(len(self.evidence.resolvers),
                              evidence_mod.MAX_ENTRIES)
+
+    def test_what_waits_for_an_answer_is_bounded_in_bytes_too(self):
+        """`MAX_FIELD` was in `_append` and not in `_remember`.
+
+        `_http_response` is deliberately not gated on the sender -- a
+        portal's answer comes *from* the portal -- and two of
+        `_remember`'s five containers key and value on a `Location:`
+        authority, which `_netloc` accepts at any length. Measured
+        before: **2068 crafted HTTP responses, no MAC spoofing and no
+        access to the implant, put 131.8 MB into `_portal_host` and
+        `_portal_seen`**; one frame made a 60,000-character key. The
+        module's own `MAX_FIELD` comment claimed the opposite.
+
+        On a 4 GB device that is also bridging and running the
+        sniffer's capture, the module header's own argument is that the
+        OOM killer would then take the scout, the sniffer or the beacon.
+        """
+        from software.scout.evidence import MAX_FIELD
+
+        host = "a" * 60000 + ".lan"
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://%s/login" % host]))
+        self.assertEqual(len(self.evidence._portal_seen), 0,
+                         "a 60 kB authority became a dictionary key")
+        self.assertEqual(len(self.evidence._portal_host), 0)
+
+        for number in range(300):
+            self.evidence.observe(self.http_response(
+                302, ["Location: http://%s%d.lan/" % ("b" * 57000, number)]))
+        bytes_held = (sum(len(key) for key in self.evidence._portal_seen)
+                      + sum(len(value)
+                            for value in self.evidence._portal_host.values()))
+        self.assertEqual(bytes_held, 0,
+                         "%d bytes of forged hostnames are held" % bytes_held)
+
+        # And the bound is a bound and not a refusal of everything: a
+        # legal authority still lands.
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://portal.lan/login"]))
+        self.assertIn("portal.lan", self.evidence._portal_seen)
+        self.assertLessEqual(len("portal.lan"), MAX_FIELD)
+
+    def test_a_credential_with_an_endless_field_is_refused_whole(self):
+        """`_append`'s bound inspects `str` items and this passes a dict.
+
+        So all four fields were unbounded. Measured: one
+        `Proxy-Authorization: Basic` header off the wire produced a
+        40,005-character `user` and a 40 kB borrow file; at
+        `MAX_ENTRIES` the private half alone measured 9.8 MB. And
+        because `_egress_credential`'s success answer interpolated the
+        account name, the same string reached the **append-only trail**
+        as `outcome` -- 40,185 characters that nothing removes, on a
+        drop box whose forensic footprint this design spends a page on,
+        and from there the team server's database and panel.
+        """
+        import base64
+        from software.scout.evidence import MAX_FIELD
+
+        def borrow_a(user, secret):
+            self.setUp()
+            self.evidence.observe(self.http_request(
+                "CONNECT", "10.7.0.5:3128", "10.7.0.5:3128"))
+            self.evidence.observe(self.http_response(407))
+            token = base64.b64encode(
+                ("%s:%s" % (user, secret)).encode("utf-8")).decode()
+            self.evidence.observe(self.http_request(
+                "CONNECT", "10.7.0.5:3128", "10.7.0.5:3128",
+                headers=["Proxy-Authorization: Basic " + token]))
+            return self.evidence.credentials
+
+        self.assertEqual(borrow_a("corp\\" + "a" * 40000, "s3cret"), [],
+                         "a 40 kB account name was recorded")
+        self.assertEqual(borrow_a("corp\\alice", "b" * 40000), [],
+                         "a 40 kB secret was recorded")
+
+        # And a real one still lands, so the bound is a bound.
+        held = borrow_a("corp\\alice", "s3cret")
+        self.assertEqual(len(held), 1)
+        self.assertEqual(held[0]["user"], "corp\\alice")
+        for name, value in held[0].items():
+            self.assertLessEqual(len(value), MAX_FIELD, name)
+
+    def test_the_portals_own_findings_are_bounded_in_count(self):
+        # `_portal_seen` takes `limit=MAX_ENTRIES` and nothing checked
+        # it: a mutation making it unbounded survived the suite. The
+        # two existing bound tests cover the published document's bytes
+        # and `_dns_pending`/`_tls_pending`'s counts, and neither
+        # portal container appears in either.
+        from software.scout.evidence import MAX_ENTRIES, MAX_PENDING
+
+        for number in range(MAX_ENTRIES + MAX_PENDING + 50):
+            self.evidence.observe(self.http_response(
+                302, ["Location: http://portal%d.lan/" % number]))
+        self.assertLessEqual(len(self.evidence._portal_seen), MAX_ENTRIES,
+                             "the portal hosts seen are unbounded")
+        self.assertLessEqual(len(self.evidence._portal_host), MAX_PENDING,
+                             "the portal host per flow is unbounded")
+
+    def test_the_two_eviction_policies_are_the_way_round_they_claim(self):
+        """`_remember` evicts oldest-first and `_append` keeps the first N.
+
+        Only the second had an argument written for it -- "a flood
+        arriving later must not be able to push them out" -- and
+        **neither was tested**: both mutations inverting them survived.
+        The flood is practical, because `_portal_seen` is filled from
+        responses nothing gates on the sender: measured, 256 forged
+        redirects evicted the host's real portal and its later answer
+        then set nothing.
+        """
+        from software.scout.evidence import (MAX_ENTRIES, _append,
+                                             _remember)
+        import collections
+
+        pending = collections.OrderedDict()
+        for number in range(MAX_ENTRIES + 3):
+            _remember(pending, "key%d" % number, number, limit=MAX_ENTRIES)
+        self.assertNotIn("key0", pending,
+                         "`_remember` kept the oldest and evicted the "
+                         "newest: a query from ten minutes ago is not "
+                         "going to be answered")
+        self.assertIn("key%d" % (MAX_ENTRIES + 2), pending)
+
+        sequence = []
+        for number in range(MAX_ENTRIES + 3):
+            _append(sequence, "item%d" % number)
+        self.assertIn("item0", sequence,
+                      "`_append` dropped the first reading for a later "
+                      "flood, which is the policy its own comment calls "
+                      "the defence")
+        self.assertNotIn("item%d" % (MAX_ENTRIES + 2), sequence)
 
     def test_what_waits_for_an_answer_is_bounded_too(self):
         # The sharper half: an unanswered query and an unanswered

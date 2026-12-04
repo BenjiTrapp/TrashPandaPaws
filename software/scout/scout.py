@@ -634,6 +634,37 @@ class Scout(object):
             return
         self.evidence.host_macs = self.evidence.__class__(
             host_macs=found).host_macs
+        # **And the latch is re-examined against the new anchor.**
+        # `_note_identity` sets `host_mac`/`host_ip` once, from the
+        # first client-side sender, and nothing looked at them again --
+        # so on a host where the bridge could not be read at
+        # construction, the first stranger to speak became the
+        # published identity, and a *successful* later read narrowed
+        # the anchor for new frames while leaving that stranger in the
+        # document. Measured: `host_macs` read back as
+        # `['aa:bb:cc:dd:ee:01']`, the stranger's frames refused from
+        # then on, and the document still publishing
+        # `host_mac=de:ad:be:ef:00:01 host_ip=10.0.0.99` -- an address
+        # the bridge has never had on the host's port.
+        #
+        # `_host_macs`' own comment names this failure for the *lists*
+        # ("a later `refresh_identity` narrowed the anchor for new
+        # frames and left the forged ones pinned for the window") and
+        # not for these two, which `Evidence` calls "the identity rung
+        # 4 would take".
+        #
+        # Dropped rather than replaced: the next request from a sender
+        # the bridge does have re-latches both, and guessing which of
+        # several learned addresses is "the host" is exactly what
+        # `_note_identity` exists not to do.
+        latched = self.evidence.host_mac
+        if latched is not None and latched not in self.evidence.host_macs:
+            logger.info(
+                "scout: %s is no longer on the host's port, so the "
+                "published host identity is dropped and re-learned from "
+                "the next request the bridge's own table covers", latched)
+            self.evidence.host_mac = None
+            self.evidence.host_ip = None
 
     def _fresh_evidence(self) -> Evidence:
         """An empty table, anchored to this port and this implant.

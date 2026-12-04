@@ -72,7 +72,23 @@ Description=Raccoon Beacon health check — restart if dead
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash -c 'systemctl is-active --quiet raccoon-beacon.service || systemctl restart raccoon-beacon.service'
+# **A deliberate exit is not a dead beacon.** This was
+# `is-active --quiet || restart`, and on a shipped install the implant
+# unit holds the duplicate guard, so raccoon-beacon.service exits 0 on
+# purpose on every boot -- which is the whole reason that unit carries
+# Restart=on-failure instead of Restart=always, in its own comment. So
+# this timer undid it: measured on real systemd as PID 1, one deliberate
+# exit 0 per cycle produced a 30-second sleep, a Python start, a
+# Starting/Started/Deactivated journal triple and one "another beacon
+# process holds ..." line in beacon.log, 288 times a day for the life of
+# the deployment, on a device whose cover is an IP phone. NRestarts
+# stayed 0, which is the unit's fix working while this defeated it.
+#
+# So the check asks the same question the unit does. Measured:
+# `systemctl show -p Result --value` answers `success` after a
+# deliberate exit 0 and `exit-code` after a real failure, so the two are
+# distinguishable without parsing a log.
+ExecStart=/bin/bash -c 'systemctl is-active --quiet raccoon-beacon.service && exit 0; [ "$(systemctl show -p Result --value raccoon-beacon.service)" = success ] && exit 0; systemctl restart raccoon-beacon.service'
 EOF
 
 cat > /etc/systemd/system/raccoon-beacon-check.timer <<EOF

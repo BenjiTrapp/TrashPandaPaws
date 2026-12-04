@@ -170,7 +170,14 @@ class TestTheCredentialVerb(RungCase):
         beacon = self.beacon(borrow={"credentials": [A_CREDENTIAL]})
         answer = beacon._exec_egress("credential")
 
-        self.assertIn("corp\\alice", answer)
+        # **The account is no longer in the answer either.** This
+        # required it, on the reasoning that the operator needs to know
+        # which account was used; the trail is where that answer lands,
+        # and a user name is text a third party's traffic shaped. It is
+        # in the borrow file, which the window's end removes, and the
+        # `Proxy-Authorization` the session carries says which one was
+        # taken.
+        self.assertNotIn("corp\\alice", answer)
         self.assertIn("10.0.0.1:3128", answer)
         for where, text in (("the verb's answer", answer),
                             ("the check-in payload",
@@ -199,14 +206,39 @@ class TestTheCredentialVerb(RungCase):
         self.assertIn("Not a test", answer)
 
     def test_it_selects_by_index_and_by_account(self):
+        """Which credential was taken, read from the session it set up.
+
+        **Not from the answer's prose**, which is where this looked and
+        which no longer names the account: `_egress_act` writes that
+        answer onto the append-only trail, and a user name is text a
+        third party's traffic shaped -- measured, one
+        `Proxy-Authorization` header off the wire gave a
+        40,185-character trail line naming the account verbatim. The
+        `Proxy-Authorization` the verb installs is the stronger
+        evidence anyway: it is what the next check-in actually sends.
+        """
+        import base64
+
         second = dict(A_CREDENTIAL, user="corp\\bob", secret="other")
         borrow = {"credentials": [A_CREDENTIAL, second]}
-        for target, user in (("", "corp\\alice"), ("1", "corp\\alice"),
-                             ("2", "corp\\bob"), ("corp\\bob", "corp\\bob")):
+        for target, user, secret in (
+                ("", "corp\\alice", A_CREDENTIAL["secret"]),
+                ("1", "corp\\alice", A_CREDENTIAL["secret"]),
+                ("2", "corp\\bob", "other"),
+                ("corp\\bob", "corp\\bob", "other")):
             with self.subTest(target=target):
                 beacon = self.beacon(borrow=borrow)
                 answer = beacon._exec_egress(("credential " + target).strip())
-                self.assertIn(user, answer)
+                self.assertNotIn("[error]", answer)
+                self.assertNotIn(user, answer,
+                                 "the account name is on the trail")
+                expected = "Basic " + base64.b64encode(
+                    ("%s:%s" % (user, secret)).encode("utf-8")).decode()
+                self.assertEqual(
+                    beacon._proxy_session.headers["Proxy-Authorization"],
+                    expected,
+                    "the session was built with another credential than the "
+                    "one %r names" % (target,))
 
     def test_an_index_outside_the_list_is_refused_with_the_count(self):
         answer = self.beacon(

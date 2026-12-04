@@ -134,6 +134,16 @@ MAX_PORTAL_BODY = 4096
 # `MAX_PENDING` projects to **122.9 MB** -- at two frames per entry,
 # from anyone who copies the host's MAC off the wire.
 #
+# **This bound was applied in `_append` and not in `_remember`**, and
+# the paragraph above read as though it covered both. A later review
+# measured the half that was left: `_http_response` is deliberately not
+# gated on the sender, and two of `_remember`'s five containers key and
+# value on a `Location:` authority -- so **2068 crafted HTTP responses,
+# with no MAC spoofing and no access to the implant, put 131.8 MB into
+# `_portal_host` and `_portal_seen`**, and one frame alone made a
+# 60,000-character key. Both functions apply it now, and the same
+# measurement answers 0.0 MB.
+#
 # The document is the worse half of that: it is `fsync`ed every publish,
 # re-read by the beacon every stuck cycle, and `json.dumps`ed verbatim
 # into the model prompt, which is then POSTed. The comment above exists
@@ -422,6 +432,42 @@ class Evidence(object):
         if status is None:
             return
         flow = _flow(packet)
+        # **The pending POST is asked first, because a portal accepts
+        # with a redirect.** `302` and `303` are in `_PORTAL_ACCEPTED`
+        # *and* in `_REDIRECTS`, and the redirect arm below `return`s --
+        # so those two values were unreachable and the canonical captive
+        # portal accept never set the flag. Measured through this
+        # module's own fixture, on a flow with a pending portal POST:
+        #
+        #     200 -> portal_answered=True
+        #     204 -> portal_answered=True
+        #     302 -> portal_answered=False
+        #     303 -> portal_answered=False
+        #
+        # A portal that answers the login POST with `302 Location:
+        # <where you were going>` is the standard shape, and it left
+        # `portal_answered` unset for the whole outage -- the bit that
+        # moves rung 2's crossing from 1 hour to **0**, feeds
+        # `p_detect`, reaches the rescue record and the operator's
+        # panel, and gates `egress portal`. The identical defect class
+        # the comment below describes being fixed one layer up,
+        # reproduced on the status half, with the tuple's own contents
+        # showing 302 and 303 were meant to count.
+        #
+        # The pending POST is what tells the two meanings of a redirect
+        # apart, and it needs nothing new: a response on a flow this
+        # host just POSTed a portal form on **is** the answer to that
+        # form; a redirect on a flow with nothing pending is a login
+        # page being offered.
+        pending = self._portal_pending.pop(flow, None)
+        if pending is not None:
+            if status in _PORTAL_ACCEPTED:
+                # The host got *past* a portal. That is what makes the
+                # answer worth replaying; a redirect on its own is a
+                # login page.
+                self.portal = pending
+                self.portal_answered = True
+            return
         if status in _REDIRECTS:
             host = _netloc(headers.get("location", ""))
             # Only a portal on the network the host is being held off. A
@@ -468,12 +514,6 @@ class Evidence(object):
             if proxy:
                 _remember(self._refused_by, proxy, True, limit=MAX_ENTRIES)
             return
-        pending = self._portal_pending.pop(flow, None)
-        if pending is not None and status in _PORTAL_ACCEPTED:
-            # The host got *past* a portal. That is what makes the answer
-            # worth replaying; a redirect on its own is a login page.
-            self.portal = pending
-            self.portal_answered = True
 
     def _note_credential(self, headers, where) -> None:
         if where not in self._refused_by:
@@ -506,6 +546,26 @@ class Evidence(object):
         self._add_credential("proxy-basic", user, secret, where)
 
     def _add_credential(self, kind, user, secret, where) -> None:
+        """One credential, with every field bounded. See `MAX_FIELD`.
+
+        **`_append`'s bound inspects `str` items and this passes a
+        dict**, so all four fields were unbounded: measured, one
+        `Proxy-Authorization: Basic` header off the wire produced a
+        40,005-character `user`, a 40 kB borrow file, and -- because
+        `_egress_credential`'s success answer interpolates the account
+        name -- a 40,185-character `outcome` on the **append-only
+        trail**, which nothing removes and which `docs/WAY_OUT.md`
+        tells the operator to read first. At `MAX_ENTRIES` the private
+        half alone measured 9.8 MB.
+
+        Refused whole and not truncated, for `_append`'s reason: half a
+        secret is not a shorter secret, and half an account name is a
+        different account. A credential with a field this long is not a
+        true reading of anything.
+        """
+        for field in (kind, user, secret, where):
+            if isinstance(field, str) and len(field) > MAX_FIELD:
+                return
         _append(self.credentials, {"kind": kind, "user": user,
                                    "secret": secret, "where": where})
 
@@ -781,7 +841,27 @@ def _remember(pending, key, value, limit=None) -> None:
     the segment at two frames an entry, which is how it got missed by the
     bounding pass and then added, unbounded, by the pass that narrowed
     the credential arm.
+
+    **And `MAX_FIELD` here too, which `_append` had and this did not.**
+    The ceilings above bound the count; the strings were unbounded, and
+    two of these five containers key and value on a `Location:`
+    authority, which `_http_response` deliberately accepts without
+    asking who sent it. Measured: **2068 crafted HTTP responses -- no
+    MAC spoofing, no access to the implant -- put 131.8 MB into
+    `_portal_host` and `_portal_seen`**, and one frame alone made a
+    60,000-character key. The module header's own argument is that the
+    OOM killer would then take the scout, the sniffer or the beacon on a
+    4 GB device that is also bridging and running the capture; its
+    `MAX_FIELD` comment claimed this was already closed.
+
+    Refused and not truncated, for `_append`'s reason: half of a
+    hostname is a different hostname, and a 60 KB "hostname" is not a
+    true reading. Checked on both sides, because `_portal_seen` keys on
+    the authority and `_portal_host` holds it as the value.
     """
+    for part in (key, value):
+        if isinstance(part, str) and len(part) > MAX_FIELD:
+            return
     pending[key] = value
     pending.move_to_end(key)
     ceiling = MAX_PENDING if limit is None else limit

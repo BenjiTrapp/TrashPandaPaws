@@ -554,8 +554,23 @@ def _print(got):
              got["bench"]["python"]))
     print()
     print("measurable, and fully")
-    print("  parse       %.2f us CPU per packet over %d frames; read: %s"
-          % (got["parse"]["cpu_us_per_packet"], got["parse"]["packets"],
+    # **All three numbers, because one of them was being read as the
+    # whole.** `measure_parse` reports the parser's own cost, the
+    # dissection in front of it, and their sum -- the figure the page
+    # quotes, because that is what the scout pays per packet -- and
+    # this line printed only the first, under the label "us CPU per
+    # packet". That is the exact misreading the measurement was split
+    # to end: the dict gained two keys and the report did not, so the
+    # human-readable output named ~24 µs where the page says ~122 µs,
+    # and neither half it quotes appeared anywhere.
+    print("  parse       %.2f us CPU per packet over %d frames, the scout's "
+          "whole capture path"
+          % (got["parse"]["cpu_us_per_packet_capture_path"],
+             got["parse"]["packets"]))
+    print("              of which %.2f us in libpcap's dissection and "
+          "%.2f us in the parser; read: %s"
+          % (got["parse"]["cpu_us_per_packet_dissect"],
+             got["parse"]["cpu_us_per_packet"],
              ", ".join(got["parse"]["flags"]) or "no flags"))
     print("              %d resolver(s), %d TLS destination(s), %d proxy(s), "
           "%d credential(s); waiting: %s (bounds %s)"

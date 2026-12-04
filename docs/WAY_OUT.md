@@ -48,7 +48,7 @@ while the beacon is stuck. Five protocols, one BPF filter, and nothing else:
 | The host's resolver, and whether its queries are answered | evidence only |
 | TLS destinations whose handshake completed | evidence only |
 | Visible SSIDs, and which are open | the radio rung |
-| The host's MAC and IP | the identity rung |
+| The host's MAC and IP | your eyes, and the model prompt |
 
 **Every row the capture feeds is an IPv4 reading**, and the filter says so:
 the parser returns on the first line of a frame with no IPv4 layer, so on a
@@ -100,7 +100,12 @@ narrowed:
   rung answers a refusal, so the refusal has to have happened;
 - a captive portal is recorded only at a **private or link-local address**,
   or at a name, with a body capped at 4 kB, and only after the whole
-  sequence — a redirect, a POST on one flow, and a 2xx on that same flow.
+  sequence — a redirect, a POST on one flow, and then an answer to that
+  POST that is a `200`, a `204`, or the `302`/`303` a portal sends the
+  host onward with. Not "a 2xx", which this said and the code never did:
+  `201` and `202` are refused, and the two redirect codes were listed as
+  accepted while the redirect arm returned before the test could see
+  them, so the standard portal accept set nothing at all.
 
 What is left is a residual risk and it is stated rather than implied, and
 it is larger than an earlier version of this page admitted. Asking the
@@ -792,8 +797,8 @@ not measurable rather than assumed away.
 Nothing while the implant is dark; that is unchanged and deliberate. Each
 attempt is one line in the beacon's log, as the decider's already are, and
 the beacon keeps a **trail**: one line per attempt with the evidence that
-drove it, the rung, the verb and its argument, the gate's numbers, and
-whether your policy or the model chose. It is written at the moment the
+drove it, the rung, the verb and its argument, the gate's numbers, the
+verb's own answer, and whether your policy or the model chose. It is written at the moment the
 attempt is made and it outlives the stuck window, which is what makes a
 burned implant a lesson instead of a mystery. (The scout kept it at first,
 copying lines on its own clock — which lost every attempt made in a window's
@@ -846,8 +851,17 @@ not show and `way_out_*` does not match. `uninstall.sh` removes them,
 `handoff.remove` and the beacon's own remover sweep them, and if you are
 pulling a device by hand take `/opt/raccoon/state/.way_out_*` as well.
 
-The trail holds no password: a line names the verb, its argument, the rung
-and the gate's numbers. The one file that *does* hold one — a proxy
+The trail holds no password: a line names the verb, its argument, the rung,
+the gate's numbers, and **the verb's own answer** — `outcome`, which both
+of this page's lists used to leave out while every attempt wrote one. That
+answer is the place untrusted text can reach the trail, so the two verbs
+that read a document a third party's traffic shaped print shapes and
+counts rather than contents: `egress portal`'s refusal names the field
+names it knows and counts the rest, and `egress credential`'s success
+names the proxy and the kind and **not the account**. One
+`Proxy-Authorization` header off the wire used to give a
+40,185-character trail line with the account name in it, which nothing
+removes. The one file that *does* hold one — a proxy
 credential the scout took off the wire — is `way_out_borrow.json`, and **the
 scout is the only thing that deletes it**: it does so when the window
 closes, so in the ordinary case a captured password does not outlive the

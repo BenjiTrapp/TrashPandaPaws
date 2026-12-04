@@ -1259,6 +1259,72 @@ ff:ff:ff:ff:ff:ff dev eth1 self permanent
                 self.assertEqual(scout.evidence.host_macs, anchored,
                                  "a failed read erased the host anchor")
 
+    def test_a_narrowed_anchor_drops_a_latched_stranger(self):
+        """`host_mac`/`host_ip` were set once and never looked at again.
+
+        `_note_identity` latches the first client-side sender, which is
+        the only honest reading available on a host whose bridge could
+        not be read. A *successful* later `refresh_identity` then
+        narrowed the anchor for new frames and left that sender in the
+        document: measured, `host_macs` read back as
+        `['aa:bb:cc:dd:ee:ff']`, the stranger's frames refused from then
+        on, and the document still publishing `host_mac` and `host_ip`
+        of an address the bridge has never had on the host's port.
+
+        `Evidence`'s own comment calls those two "the identity rung 4
+        would take", and `_host_macs`' comment names this failure for
+        the lists and not for them.
+        """
+        scout = self.scout()
+        scout.evidence.host_macs = None
+        scout.evidence.host_mac = "de:ad:be:ef:00:99"
+        scout.evidence.host_ip = "10.0.0.99"
+
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (0, self.FDB)):
+            with self.assertLogs("raccoon.scout", level="INFO") as logs:
+                scout.refresh_identity()
+
+        self.assertNotIn("de:ad:be:ef:00:99", scout.evidence.host_macs)
+        self.assertIsNone(scout.evidence.host_mac,
+                          "a stranger stayed the published host identity "
+                          "after the bridge said otherwise")
+        self.assertIsNone(scout.evidence.host_ip)
+        self.assertIn("no longer on the host's port",
+                      " ".join(logs.output))
+
+    def test_an_anchor_that_still_covers_the_latch_keeps_it(self):
+        # The other half, so the drop is about the reading and not about
+        # refreshing at all: a host the bridge does have stays.
+        scout = self.scout()
+        scout.evidence.host_macs = None
+        scout.evidence.host_mac = "aa:bb:cc:dd:ee:ff"
+        scout.evidence.host_ip = "10.0.0.9"
+
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (0, self.FDB)):
+            scout.refresh_identity()
+
+        self.assertEqual(scout.evidence.host_mac, "aa:bb:cc:dd:ee:ff")
+        self.assertEqual(scout.evidence.host_ip, "10.0.0.9")
+
+    def test_a_failed_read_does_not_drop_the_latch_either(self):
+        # The drop hangs off a *successful* narrowing. A failed
+        # `bridge fdb show` returns before it, which is the ruling the
+        # test above this class's middle already holds for the lists.
+        scout = self.scout()
+        scout.evidence.host_macs = None
+        scout.evidence.host_mac = "de:ad:be:ef:00:99"
+        scout.evidence.host_ip = "10.0.0.99"
+
+        with mock.patch.object(scout, "_run",
+                               lambda *a, **k: (1, "Cannot find device")):
+            scout.refresh_identity()
+
+        self.assertEqual(scout.evidence.host_mac, "de:ad:be:ef:00:99",
+                         "a read that failed erased the only anchor the "
+                         "window had")
+
     def test_the_reading_is_refreshed_per_publish(self):
         # The bridge learns and ages entries while the implant is dark, so
         # a reading taken once at construction would go stale over a

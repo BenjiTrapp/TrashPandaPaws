@@ -238,6 +238,58 @@ class TestTheCommandLine(unittest.TestCase):
         self.assertIn("thermals", text)
         self.assertIn("optimistic", text.lower())
 
+    def test_the_default_report_prints_the_whole_capture_path(self):
+        """The dict gained two keys and this line did not.
+
+        `measure_parse` was split into the parser's own cost and the
+        dissection in front of it precisely because the first was being
+        read as the whole -- its own docstring says so. The default,
+        human-readable report went on printing only the parser's half,
+        labelled "us CPU per packet": ~24 µs where `docs/WAY_OUT.md`
+        quotes ~122 µs, with neither of the two halves it also quotes
+        appearing anywhere in the output. Measured in the bench's own
+        arm64 container at `--cpus 4 --memory 4g`.
+
+        Read from the measurement rather than against a literal, so
+        this says nothing about how fast the machine running it is.
+        """
+        from io import StringIO
+
+        got = None
+        real = bench._print
+
+        def capture(answer):
+            nonlocal got
+            got = answer
+            real(answer)
+
+        out = StringIO()
+        with mock.patch("sys.stdout", out), \
+                mock.patch.object(bench, "_print", capture):
+            bench.main(["--packets", "60", "--rounds", "20"])
+        text = out.getvalue()
+
+        self.assertIsNotNone(got)
+        for key, what in (
+                ("cpu_us_per_packet_capture_path", "the whole capture path"),
+                ("cpu_us_per_packet_dissect", "libpcap's dissection"),
+                ("cpu_us_per_packet", "the parser's own half")):
+            with self.subTest(key=key):
+                self.assertIn(
+                    "%.2f" % got["parse"][key], text,
+                    "the report does not print %s, which is the number "
+                    "the page quotes" % what)
+        # **And beside the right words.** Three numbers in one block
+        # that merely all appear is a check two of them can be swapped
+        # under: the dissection is the larger half -- ~94 µs against
+        # ~28 µs, measured -- and reading them the other way round is
+        # exactly the misunderstanding the split was made to end.
+        self.assertIn(
+            "of which %.2f us in libpcap's dissection and %.2f us in the "
+            "parser" % (got["parse"]["cpu_us_per_packet_dissect"],
+                        got["parse"]["cpu_us_per_packet"]),
+            text, "the two halves are printed under each other's labels")
+
 
 class TestTheParseIsMeasuredAsTheScoutPaysIt(unittest.TestCase):
     """Both halves of the capture path, because the scout pays both.

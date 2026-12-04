@@ -1278,8 +1278,51 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "implant provisioned that way answers on that port "
                     "from the whole segment" % where)
 
+    def test_the_beacon_watchdog_does_not_undo_the_units_restart_policy(self):
+        """`persist.sh`'s timer reinstated the footprint the unit removed.
+
+        `services/raccoon-beacon.service` argues at length for
+        `Restart=on-failure` over `Restart=always`: this process exits 0
+        on purpose when another beacon holds the duplicate guard, which
+        on a shipped install is **every boot**, and `always` turned that
+        into "a python start plus a journal Started/Stopped pair every
+        ~90 seconds for the life of the deployment, on a device whose
+        design argues about its forensic footprint".
+
+        `persist.sh`'s layer-5 timer then ran `is-active --quiet ||
+        restart` every 300 s, which cannot tell a deliberate exit from a
+        dead process. Measured on real systemd as PID 1: `NRestarts`
+        stayed 0 -- the unit's fix working -- while the timer produced a
+        Starting/Started/Deactivated triple and one "another beacon
+        process holds ..." line per cycle, 288 times a day.
+
+        `systemctl show -p Result --value` answers `success` after a
+        deliberate exit 0 and `exit-code` after a real failure, measured
+        on the same systemd, so the watchdog can ask the question the
+        unit asks. With it asking, three consecutive check runs after a
+        deliberate exit 0 left the `Started` count unchanged.
+        """
+        unit = _read("services", "raccoon-beacon.service")
+        self.assertIn("Restart=on-failure", unit,
+                      "the policy this watchdog has to mirror has changed")
+
+        persist = _read("software", "setup", "persist.sh")
+        self.assertIn("raccoon-beacon-check.service", persist,
+                      "the watchdog this test is about is gone; so should "
+                      "this test be")
+        self.assertIn("show -p Result --value raccoon-beacon.service",
+                      persist,
+                      "the watchdog restarts on `is-active` alone, which "
+                      "cannot tell a deliberate exit 0 from a dead "
+                      "beacon -- and a deliberate exit 0 is what a "
+                      "shipped install does on every boot")
+        self.assertIn('= success ] && exit 0', persist,
+                      "the watchdog reads the unit's result and restarts "
+                      "anyway")
+
     def test_both_provisioning_paths_install_the_scout(self):
         # **The same argument, for the unit the way out needs.**
+        #
         # `services/install.sh` installs and enables `raccoon-scout`
         # unconditionally and says why: "an operator who switches the
         # block on later has a policy with no scout behind it and no
@@ -4055,6 +4098,76 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                     "that rung 4 is irreversible")
         self.claim("the trail holds no password", "names the verb",
                    "what the trail holds instead of a secret")
+        # **And the keys, read from the writer.** The sentence above was
+        # a substring match on prose that enumerated four things while
+        # `_egress_act` wrote eleven -- `outcome` among them, which is
+        # the one an attacker's text can reach. Nothing compared the two.
+        self.claim("and **the verb's own answer**", "`outcome`",
+                   "that the trail carries the verb's answer")
+        self.claim("| The host's MAC and IP |",
+                   "your eyes, and the model prompt",
+                   "what reads the published host identity")
+
+    def test_nothing_in_the_ladder_reads_the_published_host_identity(self):
+        """The table said "the identity rung" and rung 4 never reads it.
+
+        `_egress_identity` stages `version`, `requested` and
+        `stuck_cycles` and nothing else, and `nac_bypass` rediscovers
+        the host by `tcpdump` on the bridge -- it has to, because it
+        runs in a different process and the scout's document may be
+        hours old. So those two fields go to the operator's eyes and
+        into the model's prompt, which is a different promise from the
+        one the row made and a different risk: they are the only place
+        the host's own addresses are published.
+        """
+        import re as _re
+
+        for module in ("software/c2/beacon.py", "software/scout/model.py"):
+            with self.subTest(module=module):
+                text = (REPO / module).read_text()
+                # The field names, not the words: `host_mac` as a key or
+                # an attribute is what reading it would look like.
+                self.assertEqual(
+                    _re.findall(r"\bhost_(?:mac|ip)\b", text), [],
+                    "%s reads the published host identity, so the page's "
+                    "row about who uses it is wrong again" % module)
+        self.claim("print shapes and\ncounts rather than contents",
+                   "**not the account**",
+                   "what the two document-reading verbs put on the trail")
+
+    def test_the_trails_keys_are_the_ones_the_page_enumerates(self):
+        """Read from `_egress_act`'s source, not from the prose.
+
+        The page said "a line names the verb, its argument, the rung and
+        the gate's numbers" -- four things, against the eleven keys the
+        writer puts in. The missing one that mattered is `outcome`: it
+        is the verb's own answer, and the only place in a trail line
+        that untrusted text can reach.
+        """
+        import ast
+        import inspect
+        import textwrap
+
+        from software.c2 import beacon as beacon_mod
+
+        tree = ast.parse(textwrap.dedent(
+            inspect.getsource(beacon_mod.Beacon._egress_act)))
+        keys = {node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant)
+                and isinstance(node.value, str)}
+        written = {name for name in
+                   ("verb", "argument", "rule", "gate", "evidence",
+                    "outcome", "chose", "why", "spent", "budget", "task")
+                   if name in keys}
+        self.assertIn("outcome", written,
+                      "`_egress_act` no longer writes the verb's answer, "
+                      "so this page's sentence about it is stale")
+        for name in sorted(written):
+            with self.subTest(key=name):
+                self.assertIn(
+                    name, self.guide,
+                    "a trail line carries %r and this page never names it"
+                    % name)
         self.claim("and it survives a restart of the implant",
                    "used to release the identity",
                    "that rung 4's effect outlives a restart")

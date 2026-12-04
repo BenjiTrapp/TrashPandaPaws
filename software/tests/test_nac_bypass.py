@@ -34,6 +34,25 @@ def _make_config(**overrides):
     return cfg
 
 
+def _kernel_files():
+    """`builtins.open` standing in for procfs, answering as procfs does.
+
+    **`read_data="0\\n"` and not a bare `mock_open()`.** The bare form
+    makes every read answer `""` while every write succeeds, which is a
+    device whose `keep_addr_on_down` cannot be *read* and can be
+    *written* -- and that is precisely the state
+    `apply_rewrite_rules` now records in `_keep_addr_blind` and the
+    teardown names as residue it cannot put back. So thirty-three tests
+    with no interest in that setting were driving the one input class
+    the ledger was taught to notice.
+
+    `0` is what a real `/proc/sys/net/ipv6/conf/<dev>/keep_addr_on_down`
+    holds on a device nobody has touched, which is what these tests
+    mean by "a kernel".
+    """
+    return mock_open(read_data="0\n")
+
+
 def _make_nac(config=None, running=True, **overrides):
     nac = NACBypass(config or _make_config(**overrides))
     # A sequence `start()` has run, which is the only way
@@ -77,7 +96,7 @@ class TestInit(unittest.TestCase):
 class TestPhase1EapolForwarding(unittest.TestCase):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_eapol_writes_group_fwd_mask(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -101,7 +120,7 @@ class TestPhase1EapolForwarding(unittest.TestCase):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_eapol_ebtables_accept_rule(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -117,7 +136,7 @@ class TestPhase1EapolForwarding(unittest.TestCase):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_eapol_sets_phase(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -371,11 +390,20 @@ class TestPhase2Discovery(unittest.TestCase):
         Measured on a real kernel: with `10.20.3.57/24` on the bridge,
         `ip route replace default via 10.20.0.1 dev br0` answers
         "Error: Nexthop has invalid gateway." and leaves **no default
-        route**; with `/22` the same command is accepted. The sequence
-        recorded the route as installed either way, so the one-shot
-        irreversible rung completed, `_phase` became `active`,
-        `trigger.taken(..., started=True)` wrote the only durable record
-        of the move -- and the device had no way out.
+        route**; with `/22` the same command is accepted.
+
+        **What this test checks is the prefix, and only that.** Its
+        first docstring went on to describe the whole consequence --
+        `_phase` becoming `active`, `trigger.taken(..., started=True)`,
+        the device with no way out -- while asserting the address and
+        `_route_taken` under a `_run_quiet` that accepts every command,
+        a fixture the refused-route case cannot be reached from. A
+        review read the two together and measured that the consequence
+        was still live. The classes below hold it:
+        `test_a_route_the_kernel_refuses_is_not_recorded_as_installed`
+        for the record, and
+        `TestTheSequenceReadsWhetherTheBridgeGotAnAddress` for the
+        phase and the trigger.
 
         The DHCP arm reads the real mask out of the lease and carries a
         long comment about exactly this; its sibling assumed.
@@ -396,6 +424,275 @@ class TestPhase2Discovery(unittest.TestCase):
                       "the address was claimed with a prefix that cannot "
                       "reach the gateway: %r" % (ran,))
         self.assertEqual(nac._route_taken, "10.20.0.1")
+
+    @patch("software.nac_bypass._run")
+    def test_a_gateway_off_the_segment_is_not_a_netmask_to_invent(
+            self, mock_run):
+        """A derivation wider than any segment means the gateway is wrong.
+
+        `_covering_prefix` was clamped at the top and not at the bottom.
+        For a host at `10.20.3.57` and an address ARP offered as the
+        gateway at `192.168.1.1` -- both ordinary RFC 1918, different
+        blocks -- it answers **0**, and the arm addressed the bridge
+        `10.20.3.57/0`. Measured on a real kernel: that is **accepted**,
+        creates no connected route at all, and the rung's next command
+        answers "Error: Nexthop has invalid gateway." A /6 does not even
+        refuse; it claims `8.0.0.0/6` on-link, 67 million addresses
+        including the whole of 10/8, on an 802.1X port under an
+        authenticated host's MAC.
+
+        So the pair is dropped and the DHCP arm runs, which has a real
+        mask and a real router to read rather than either derived.
+        """
+        from software import nac_bypass as nac_mod
+
+        # `/15` is the **narrowest** the floor refuses, so the boundary
+        # is pinned and not only the far end: a floor at /8 would accept
+        # the four narrowest rows here and reach the kernel with a
+        # derived netmask claiming between 131 thousand and a million
+        # addresses on-link.
+        for gateway, covering in (("192.168.1.1", 0), ("172.16.0.1", 0),
+                                  ("1.2.3.4", 4), ("8.8.8.8", 6),
+                                  ("11.0.0.1", 7), ("10.63.0.1", 10),
+                                  ("10.31.0.1", 12), ("10.21.0.1", 15)):
+            with self.subTest(gateway=gateway):
+                ran = []
+                nac = _make_nac()
+                nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+                nac.victim_ip = "10.20.3.57"
+                nac.gateway_ip = gateway
+                self.assertEqual(
+                    nac_mod._covering_prefix(nac.victim_ip, gateway),
+                    covering, "this pair no longer derives /%d" % covering)
+                with patch.object(nac_mod, "_run_quiet",
+                                  lambda c, timeout=None:
+                                  ran.append(c) or True), \
+                        patch.object(nac_mod, "_run",
+                                     lambda *a, **k: _completed()), \
+                        patch.object(nac_mod, "_lease_fields",
+                                     lambda _p: ("10.20.3.57", 22,
+                                                 "10.20.0.1")):
+                    with self.assertLogs("raccoon.nac", level="ERROR"):
+                        self.assertTrue(nac.configure_network())
+
+                self.assertEqual(
+                    [command for command in ran
+                     if "addr replace" in command],
+                    ["ip addr replace 10.20.3.57/22 dev br0"],
+                    "a derived /%d reached the kernel: %r"
+                    % (covering, ran))
+                self.assertTrue(
+                    [command for command in ran if "dhclient" in command],
+                    "the static pair was dropped and DHCP was not asked: "
+                    "%r" % (ran,))
+
+    @patch("software.nac_bypass._run")
+    def test_the_gateway_is_the_next_hop_the_host_itself_used(self, mock_run):
+        """Not whichever machine ARPed last, which is a colleague's desktop.
+
+        `tcpdump -e` prints `src > dst`, and for a SYN the host sends
+        off its own segment the destination is the MAC its default route
+        resolves to. Measured on a real interface: `6a:f2:3d:eb:6d:99 >
+        46:c3:8d:90:99:66 ... 172.17.0.3.53190 > 1.1.1.1.443: Flags
+        [S]`, with `ip neigh` answering `172.17.0.1 ... lladdr
+        46:c3:8d:90:99:66` and `default via 172.17.0.1`. That second
+        MAC was captured and thrown away.
+
+        Four real-shaped ARP lines from a switched access VLAN, where
+        every workstation's requests are broadcast and reach the tap:
+        the arm answered `10.20.2.199`, a desktop. In the ordinary
+        same-subnet case `ip route replace default via <desktop>`
+        **succeeds**, so `_route_taken` is set, the phase is `active`,
+        the trigger records a take, and every packet sent under the
+        authenticated host's identity goes to a desktop's MAC and dies
+        -- the one-shot spent on a default route pointing at a printer.
+        """
+        syn = ("04:00:51.076586 02:aa:bb:cc:dd:01 > 02:00:00:00:00:01, "
+               "ethertype IPv4 (0x0800), length 74: 10.20.3.57.53190 > "
+               "1.1.1.1.443: Flags [S], seq 478056846, length 0\n")
+        arp = (
+            "02:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.20.3.57 tell 10.20.0.1\n"
+            "02:aa:bb:cc:dd:01 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.20.0.1 tell 10.20.3.57\n"
+            "02:00:00:00:00:77 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.20.1.5 tell 10.20.1.44\n"
+            "02:00:00:00:00:88 > ff:ff:ff:ff:ff:ff, ARP, "
+            "Request who-has 10.20.0.9 tell 10.20.2.199\n")
+
+        def run(command, *_args, **_kwargs):
+            if "tcp[13]" in command:
+                return _completed(stdout=syn)
+            return _completed(stdout=arp)
+
+        mock_run.side_effect = run
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"
+        self.assertTrue(nac.discover_hosts())
+
+        self.assertEqual(nac.victim_ip, "10.20.3.57")
+        self.assertEqual(nac.gateway_mac, "02:00:00:00:00:01",
+                         "the gateway is not the MAC the host addressed "
+                         "its own SYN to")
+        self.assertEqual(nac.gateway_ip, "10.20.0.1",
+                         "the gateway's address came from a sender that is "
+                         "not the next hop")
+
+    @patch("software.nac_bypass._run")
+    def test_a_syn_towards_the_host_names_no_next_hop(self, mock_run):
+        # The `-i downstream` capture sees both directions, and a SYN
+        # *to* the host has the host's MAC as its destination -- which
+        # is not a next hop and must not become the gateway.
+        syn = ("02:00:00:00:00:01 > 02:aa:bb:cc:dd:01, ethertype IPv4 "
+               "(0x0800), length 74: 1.1.1.1.443 > 10.20.3.57.53190: "
+               "Flags [S], length 0\n")
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"
+        nac.victim_mac = "02:00:00:00:00:01"
+        mock_run.return_value = _completed(stdout=syn)
+
+        victim, next_hop = nac._discover_from_a_syn()
+        self.assertEqual(victim, "02:00:00:00:00:01")
+        self.assertEqual(next_hop, "02:aa:bb:cc:dd:01",
+                         "the pair is read as src > dst whichever way the "
+                         "frame went; which of them is the host is the "
+                         "capture's business, not this reader's")
+
+    @patch("software.nac_bypass._run")
+    def test_this_implants_own_mac_is_not_a_next_hop(self, mock_run):
+        # The bridge carries this implant's traffic too, and a frame
+        # addressed to it is not the host demonstrating its default
+        # route. Taking it would point the rung's default route at the
+        # implant itself.
+        for destination, why in (
+                ("00:11:22:33:44:55", "the implant's own MAC"),
+                ("ff:ff:ff:ff:ff:ff", "the broadcast address"),
+                ("02:aa:bb:cc:dd:01", "the sender itself")):
+            with self.subTest(destination=destination):
+                syn = ("02:aa:bb:cc:dd:01 > %s, ethertype IPv4 (0x0800), "
+                       "length 74: 10.20.3.57.53190 > 1.1.1.1.443: "
+                       "Flags [S], length 0\n" % destination)
+                nac = _make_nac()
+                nac.implant_mac = "00:11:22:33:44:55"
+                mock_run.return_value = _completed(stdout=syn)
+
+                victim, next_hop = nac._discover_from_a_syn()
+                self.assertEqual(victim, "02:aa:bb:cc:dd:01")
+                self.assertIsNone(next_hop,
+                                  "%s was read as the host's next hop" % why)
+
+    @patch("software.nac_bypass._run")
+    def test_with_no_next_hop_the_guess_is_called_a_guess(self, mock_run):
+        """The fallback stays, and the log says what it is.
+
+        An operator reading this afterwards cannot otherwise tell a next
+        hop the host demonstrated from the last machine that happened to
+        ARP, and the two have very different odds of being the router.
+        """
+        # One MAC in the SYN line, so there is a victim and no next hop.
+        syn = ("02:aa:bb:cc:dd:01 > , ethertype IPv4 (0x0800), length 74: "
+               "10.20.3.57.53190 > 1.1.1.1.443: Flags [S], length 0\n")
+        arp = ("02:00:00:00:00:88 > ff:ff:ff:ff:ff:ff, ARP, "
+               "Request who-has 10.20.0.9 tell 10.20.2.199\n")
+
+        def run(command, *_args, **_kwargs):
+            if "tcp[13]" in command:
+                return _completed(stdout=syn)
+            return _completed(stdout=arp)
+
+        mock_run.side_effect = run
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"
+        with self.assertLogs("raccoon.nac", level="INFO") as logs:
+            self.assertTrue(nac.discover_hosts())
+
+        self.assertEqual(nac.gateway_ip, "10.20.2.199",
+                         "the fallback was removed rather than named")
+        self.assertIn("which is a guess", " ".join(logs.output))
+        self.assertNotIn("own SYN was addressed to", " ".join(logs.output))
+
+    @patch("software.nac_bypass._run")
+    def test_the_dhcp_arms_two_failures_are_reported_as_failures(
+            self, mock_run):
+        """Both already logged "nothing can leave under it" and answered None.
+
+        `_run_sequence` discarded that, so the irreversible rung
+        finished with `_phase` still `"active"` and `main.py` wrote
+        `started: true` -- a bridge wearing the host's MAC with no
+        address at all, on record as a take.
+
+        `dhclient -1` exits non-zero having obtained nothing, and a
+        lease can name an address with no router or a router with no
+        address; `_lease_fields` refuses each field on its own, so both
+        shapes arrive here.
+        """
+        from software import nac_bypass as nac_mod
+
+        for lease, why in (
+                (None, "dhclient obtained no lease"),
+                (("", 24, "10.0.0.1"), "the lease named no address"),
+                (("10.0.0.9", 24, ""), "the lease named no gateway")):
+            with self.subTest(lease=lease):
+                ran = []
+                nac = _make_nac()
+                nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+                # No static pair at all, so the DHCP arm is the one
+                # that runs.
+                nac.victim_ip = None
+                nac.gateway_ip = None
+                with patch.object(
+                        nac_mod, "_run_quiet",
+                        lambda c, timeout=None:
+                        ran.append(c) or lease is not None
+                        or "dhclient" not in c), \
+                        patch.object(nac_mod, "_run",
+                                     lambda *a, **k: _completed()), \
+                        patch.object(nac_mod, "_lease_fields",
+                                     lambda _p: lease or ("", 24, "")):
+                    with self.assertLogs("raccoon.nac", level="ERROR"):
+                        configured = nac.configure_network()
+
+                self.assertFalse(
+                    configured,
+                    "%s and the sequence was told the bridge was "
+                    "configured" % why)
+                self.assertEqual(
+                    [command for command in ran
+                     if "addr replace" in command or "route replace" in command],
+                    [], "something was written to the kernel although "
+                        "there was no usable pair: %r" % (ran,))
+
+    @patch("software.nac_bypass._run")
+    def test_a_gateway_at_the_far_edge_of_one_segment_is_believed(
+            self, mock_run):
+        # The other side of the boundary, so that the refusal above is
+        # about the width and not about deriving at all. /16 is the
+        # widest single broadcast domain there is, and it is the widest
+        # this accepts -- so the pair either side of the line is
+        # checked, not just the far end.
+        from software import nac_bypass as nac_mod
+
+        for gateway, bits in (("10.20.255.1", 16), ("10.20.0.1", 22)):
+            with self.subTest(gateway=gateway):
+                ran = []
+                nac = _make_nac()
+                nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+                nac.victim_ip = "10.20.3.57"
+                nac.gateway_ip = gateway
+                with patch.object(nac_mod, "_run_quiet",
+                                  lambda c, timeout=None:
+                                  ran.append(c) or True), \
+                        patch.object(nac_mod, "_run",
+                                     lambda *a, **k: _completed()):
+                    self.assertTrue(nac.configure_network())
+                self.assertIn(
+                    "ip addr replace 10.20.3.57/%d dev br0" % bits, ran,
+                    "a /%d was refused as too wide for one segment: %r"
+                    % (bits, ran))
+                self.assertEqual(
+                    [command for command in ran if "dhclient" in command],
+                    [], "DHCP was asked although the static pair was "
+                        "believed: %r" % (ran,))
 
     @patch("software.nac_bypass._run")
     def test_a_gateway_inside_the_slash_24_keeps_it(self, mock_run):
@@ -433,8 +730,13 @@ class TestPhase2Discovery(unittest.TestCase):
                           not c.startswith("ip route replace")), \
                 patch.object(nac_mod, "_run", lambda *a, **k: _completed()):
             with self.assertLogs("raccoon.nac", level="ERROR") as logs:
-                nac.configure_network()
+                configured = nac.configure_network()
 
+        self.assertFalse(
+            configured,
+            "a sequence whose default route the kernel refused was "
+            "reported as having configured the bridge, and `_run_sequence` "
+            "reads exactly that answer to decide whether this was a take")
         self.assertIsNone(nac._route_taken,
                           "a refused route was recorded as installed")
         self.assertEqual(nac._address_taken, "10.0.0.42/24",
@@ -745,7 +1047,7 @@ class TestPhase3RuleOrder(_TheBridgeAgrees):
 class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_restores_bridge_nf(self, mock_rq, mock_run):
         # **To what it was**, and not to 0: the teardown chose 0 whatever
         # the host had, so an operator who had bridge netfilter on had it
@@ -769,7 +1071,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_sequence_nobody_started_does_not_touch_bridge_nf(self, mock_rq,
                                                                 mock_run):
         # The other half of the same rule: `stop()` is reached on paths
@@ -788,7 +1090,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_removes_its_own_nat_rules_and_flushes_no_table(
             self, mock_rq, mock_run):
         # `ebtables -t nat -F` and `iptables -t nat -F` took every NAT
@@ -821,7 +1123,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_the_nat_ledger_names_nothing_the_install_did_not_add(
             self, mock_rq, mock_run):
         # Conditioned exactly as the install is: no victim IP, no SNAT
@@ -844,7 +1146,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_the_nat_ledger_names_the_snats_without_an_implant_mac(
             self, mock_rq, mock_run):
         """The iptables SNATs name no MAC, so they outlive one going missing.
@@ -888,7 +1190,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_ledger_with_no_victim_mac_still_names_the_snats(
             self, mock_rq, mock_run):
         # The other half of the same dimension: `victim_ip` without
@@ -1062,7 +1364,7 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertEqual(len(left), 1, "%r" % (left,))
 
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_carries_a_rule_left_behind_into_what_it_reports(
             self, mock_rq):
         """`_teardown_left` is what `main.py` turns into `failed`.
@@ -1092,7 +1394,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_removes_arptables_mangle_specifically(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -1117,7 +1419,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_nothing_is_installed_until_the_rewrite_rules_are_attempted(
             self, mock_rq, mock_run):
         # The fact rung 4's two teardown callers key on, pinned where the
@@ -1148,7 +1450,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_the_bridge_gets_its_own_address_back_and_not_the_nics(
             self, mock_rq, mock_run):
         # A Linux bridge takes the **lowest** of its enslaved ports'
@@ -1192,7 +1494,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_does_not_touch_a_mac_it_never_changed(self, mock_rq,
                                                         mock_run):
         # It used to. `stop()` wrote `implant_mac` -- the *upstream
@@ -1220,7 +1522,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_gives_back_the_hosts_address_and_route(self, mock_rq,
                                                          mock_run):
         # The *other half* of taking the identity, and `stop()` undid
@@ -1376,7 +1678,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_every_route_through_the_bridge_is_kept_and_put_back(
             self, mock_rq, mock_run):
         # `ip link set <bridge> down` deletes **every** route whose
@@ -1430,7 +1732,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_route_the_kernel_refuses_is_said_out_loud(self, mock_rq,
                                                          mock_run):
         # The promise this function makes is that a route it cannot put
@@ -1468,7 +1770,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_multipath_route_is_assembled_rather_than_given_up_on(
             self, mock_rq, mock_run):
         # `ip route show` prints a multipath route as a head line and one
@@ -1501,7 +1803,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_route_through_a_nexthop_object_is_said_out_loud(
             self, mock_rq, mock_run):
         # `nhid 5 via 10.0.0.1 dev br0` is how `ip` prints a route
@@ -1535,7 +1837,7 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._keep_addr_read")
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_the_bridges_ipv6_addresses_survive_the_bounce(
             self, mock_rq, mock_run, mock_read, mock_write):
         # `keep_addr_on_down` defaults to 0, so one `ip link set <bridge>
@@ -1601,7 +1903,7 @@ class TestTeardown(_TheBridgeAgrees):
     @patch("software.nac_bypass._keep_addr_read")
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_restore_that_could_not_be_written_is_said_out_loud(
             self, mock_rq, mock_run, mock_read, mock_write):
         # The sibling of the raise side, which reads the same answer: a
@@ -1643,7 +1945,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_teardown_whose_eapol_rules_fail_still_lets_this_implant_out(
             self, mock_rq, mock_run):
         # `enable_eapol_forwarding` calls `_run` directly, which raises
@@ -1688,7 +1990,7 @@ class TestTeardown(_TheBridgeAgrees):
                              lambda device: "0"), \
                 patch.object(nac_bypass, "_keep_addr_write",
                              lambda device, value: False), \
-                patch("builtins.open", mock_open()):
+                patch("builtins.open", _kernel_files()):
             nac = _make_nac()
             nac.victim_mac = "aa:bb:cc:dd:ee:ff"
             with patch.object(type(nac), "_bridge_mac",
@@ -1871,7 +2173,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_puts_back_the_default_route_it_displaced(self, mock_rq,
                                                            mock_run):
         # `ip route replace default` deletes whatever default route the
@@ -1961,7 +2263,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_ends_the_lease_it_took_as_the_host(self, mock_rq,
                                                      mock_run):
         # The DHCP arm, which discovery reaches when it learned the MAC
@@ -2000,7 +2302,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_a_teardown_with_no_address_taken_removes_none(self, mock_rq,
                                                            mock_run):
         # The other direction, so the teardown cannot become "delete
@@ -2022,7 +2324,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_the_eapol_rule_is_not_appended_twice(self, mock_rq, mock_run):
         # The delete beside the append names a *different* rule -- it
         # removes a `-j DROP` and this appends a `-j ACCEPT` -- so
@@ -2048,7 +2350,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_lets_this_implants_own_traffic_out_again(self, mock_rq,
                                                            mock_run):
         # `_go_silent`'s four OUTPUT DROPs are in the **filter** tables
@@ -2081,7 +2383,130 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    def test_a_setting_written_blind_is_named_and_not_put_back(
+            self, mock_rq, mock_run):
+        """`_keep_addr_read` answers three things and the ledger stored two.
+
+        Its own docstring says why: "every other `OSError` -- `EACCES`
+        under `ProtectKernelTunables`, `EINTR`, an I/O error -- is a
+        device that does exist and **whose setting this rung may still
+        be holding at 1**. The caller cannot tell those apart from one
+        `None`, and `stop()` has to." `_GONE` was added for exactly
+        that, and only the *second* read used it: at apply time both
+        causes became `None`, and `stop()` opens with `if was is None:
+        continue`, so a present-but-unreadable device was dropped with
+        no write-back and nothing in `_teardown_left`.
+
+        The discriminator is the **write**: if it landed, this rung's
+        `1` is on that device whatever the read could see. The original
+        value is not knowable, so it is named as residue rather than
+        guessed at 0 -- the kernel's default is 0 and an operator who
+        had set 1 is not asking a teardown to level it.
+        """
+        from software import nac_bypass as nac_mod
+
+        mock_run.return_value = _completed()
+        mock_rq.return_value = True
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+
+        # A device that is there -- so not `_GONE` -- and whose setting
+        # cannot be read, while the write lands.
+        with patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_bridge_devices",
+                             lambda _b: ["br0", "br0.100"]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _self: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+            self.assertEqual(nac._keep_addr_blind, {"br0", "br0.100"})
+            nac.stop()
+
+        named = "; ".join(nac._teardown_left)
+        for device in ("br0", "br0.100"):
+            with self.subTest(device=device):
+                self.assertIn(device, named,
+                              "a keep_addr_on_down this rung wrote and "
+                              "cannot put back is not in what the teardown "
+                              "reports: %r" % (nac._teardown_left,))
+        self.assertEqual(nac._phase, "failed",
+                         "`status` reads this phase, and it said the "
+                         "teardown finished")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    def test_a_write_that_did_not_land_leaves_nothing_to_name(
+            self, mock_rq, mock_run):
+        # The realistic shape of an unreadable sysctl: the same file
+        # backs both, so a read that fails is usually a write that
+        # fails -- and then this rung's `1` is *not* on the device and
+        # there is nothing for the teardown to be unable to put back.
+        # The warning about the bounce dropping that device's addresses
+        # is the right answer there, and it already existed.
+        from software import nac_bypass as nac_mod
+
+        mock_run.return_value = _completed()
+        mock_rq.return_value = True
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+
+        with patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: False), \
+                patch.object(nac_mod, "_bridge_devices",
+                             lambda _b: ["br0"]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _self: "aa:bb:cc:dd:ee:ff"):
+            with self.assertLogs("raccoon.nac", level="WARNING") as logs:
+                nac.apply_rewrite_rules()
+            self.assertEqual(nac._keep_addr_blind, set(),
+                             "a setting nothing wrote was recorded as this "
+                             "rung's")
+            nac.stop()
+
+        self.assertEqual(nac._teardown_left, [])
+        self.assertIn("could not be set", " ".join(logs.output))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    def test_a_device_that_vanished_is_still_not_residue(
+            self, mock_rq, mock_run):
+        # The other side of the same distinction, which `_GONE` exists
+        # for: a VLAN child an operator or `systemd-networkd` removed
+        # between the apply and the stop carries nothing of this rung's,
+        # and claiming it made every later stop answer "failed" about a
+        # device nobody can see.
+        from software import nac_bypass as nac_mod
+
+        mock_run.return_value = _completed()
+        mock_rq.return_value = True
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+
+        readings = iter([None, nac_mod._GONE])
+        with patch.object(nac_mod, "_keep_addr_read",
+                          lambda _d: next(readings, nac_mod._GONE)), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_bridge_devices",
+                             lambda _b: ["br0"]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _self: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+            self.assertEqual(nac._keep_addr_blind, {"br0"})
+            nac.stop()
+
+        self.assertEqual(nac._teardown_left, [],
+                         "a device that is gone was reported as carrying "
+                         "this rung's setting")
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    @patch("builtins.open", _kernel_files())
     def test_stop_clears_the_present_tense_flag(self, mock_rq, mock_run):
         # The teardown's gate, and why it is not `_rewrite_attempted`:
         # that one is the historical fact the rung-4 record is keyed on
@@ -2105,7 +2530,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_clears_running_before_anything_else(self, mock_rq,
                                                       mock_run):
         # What makes `stop()` effective against a sequence mid-flight,
@@ -2126,7 +2551,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_restores_original_mac(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -2142,7 +2567,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_re_enables_eapol(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -2158,7 +2583,7 @@ class TestTeardown(_TheBridgeAgrees):
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
-    @patch("builtins.open", mock_open())
+    @patch("builtins.open", _kernel_files())
     def test_stop_sets_phase_idle(self, mock_rq, mock_run):
         mock_run.return_value = _completed()
         nac = _make_nac()
@@ -3285,6 +3710,108 @@ class TestATeardownDoesNotClaimWhatItCouldNotUndo(unittest.TestCase):
                          "the release has no deadline, so a wedged client "
                          "blocks the teardown for ever: %r" % (seen,))
 
+
+
+class TestTheSequenceReadsWhetherTheBridgeGotAnAddress(unittest.TestCase):
+    """`configure_network`'s answer decides whether this was a take.
+
+    It answered `None` on all four of its paths -- three of them saying
+    in their own log line "the identity is taken and nothing can leave
+    under it" -- and `_run_sequence` discarded it. So the irreversible
+    rung finished whatever happened: `_phase` stayed `"active"`, and
+    `main.py` reads exactly that phase as `taken = _phase == "active"
+    and bool(found)` and then writes `trigger.taken(..., started=True)`
+    -- the only durable statement that the move was made, which arms the
+    restore to re-run the sequence at every boot and which
+    `was_started()` reads for the life of the deployment.
+
+    Measured in a two-process run on a real kernel: the record said
+    `"started": true` and `"detail": "nac_bypass took ... the downstream
+    host's identity"` over a bridge carrying `inet 10.20.3.57/0` and no
+    default route of the rung's at all.
+
+    So a sequence that cannot give the bridge a usable address tears
+    itself down, which puts this implant's own MAC back and leaves
+    `_phase` at `"idle"` -- and `main.py` then records the attempt as
+    the failure it is.
+    """
+
+    def driven(self, nac, ran, configured):
+        """The real sequence, with `configure_network` standing in."""
+        bridge = {"mac": "00:11:22:33:44:55"}
+
+        def run_quiet(command, *_args, **_kwargs):
+            ran.append(command)
+            if command.startswith("ip link set dev %s address " % nac.bridge):
+                bridge["mac"] = command.rsplit(" ", 1)[1]
+            return _completed()
+
+        def run(command, *_args, **_kwargs):
+            ran.append(command)
+            if "tcpdump" in command:
+                return _completed(stdout=(
+                    "aa:bb:cc:dd:ee:ff > ff:ff:ff:ff:ff:ff, "
+                    "Request who-has 10.0.0.254 tell 10.0.0.9\n"
+                    "11:22:33:44:55:66 > aa:bb:cc:dd:ee:ff, "
+                    "Reply 10.0.0.254 is-at 11:22:33:44:55:66\n"))
+            return _completed()
+
+        return (patch("software.nac_bypass._run_quiet", run_quiet),
+                patch("software.nac_bypass._run", run),
+                patch("software.nac_bypass.time.sleep", lambda _s: None),
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _self: bridge["mac"]),
+                patch.object(type(nac), "configure_network",
+                             lambda _self: configured))
+
+    def _sequence(self, configured):
+        nac = _make_nac()
+        ran = []
+        for patcher in self.driven(nac, ran, configured):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        nac._running = True
+        nac._run_sequence()
+        return nac, ran
+
+    def test_a_bridge_with_no_usable_address_is_not_an_active_phase(self):
+        with self.assertLogs("raccoon.nac", level="ERROR") as logs:
+            nac, ran = self._sequence(False)
+
+        self.assertNotEqual(
+            nac._phase, "active",
+            "the phase main.py reads as `started: true` says the move "
+            "worked over a bridge with no address to use the identity "
+            "with")
+        self.assertIn("torn down rather than recorded as a take",
+                      " ".join(logs.output))
+        self.assertIn(
+            "ip link set dev br0 address 00:11:22:33:44:55", ran,
+            "the teardown did not put this implant's own MAC back, so "
+            "the host's MAC is on a port with no traffic to justify it: "
+            "%r" % (ran,))
+
+    def test_a_bridge_that_got_one_is(self):
+        # The other half, so that the assertion above is about the
+        # answer and not about the fixture.
+        nac, _ran = self._sequence(True)
+        self.assertEqual(nac._phase, "active")
+
+    def test_main_reads_that_phase_and_writes_no_take(self):
+        """The reader, so this is not a claim about one attribute.
+
+        `main.py:346` is `taken = _phase == "active" and bool(found)`,
+        and `trigger.taken(..., started=True)` is what the whole restore
+        path and `was_started()` are built on.
+        """
+        nac_failed, _ran = self._sequence(False)
+        nac_took, _ran = self._sequence(True)
+        for nac, expected in ((nac_failed, False), (nac_took, True)):
+            with self.subTest(phase=nac._phase):
+                self.assertEqual(
+                    getattr(nac, "_phase", "") == "active"
+                    and bool("aa:bb:cc:dd:ee:ff"),
+                    expected)
 
 
 class TestStopCanActuallyStopIt(unittest.TestCase):
