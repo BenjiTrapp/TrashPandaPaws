@@ -204,7 +204,6 @@
 .ai-presets select,.ai-presets button{background:var(--surface);color:var(--text);
   border:1px solid var(--border);border-radius:4px;padding:4px 9px;font-size:11px;
   cursor:pointer}
-
 .ai-submit{display:flex;flex-direction:column;gap:6px}
 .ai-unleash{align-self:flex-start;padding:7px 16px;border-radius:5px;
   border:1px solid var(--orange);background:rgba(255,102,0,0.12);
@@ -214,3 +213,363 @@
 .ai-hard-list{margin:5px 0 0;padding-left:18px;list-style:disc}
 .ai-hard-list li{margin:2px 0;line-height:1.4}
 .ai-hard-list code{font-family:var(--mono);color:var(--red)}
+
+/* ── Reading a campaign back: the path, the findings, the model ──
+   Three views over what the agent already wrote. They mount in two places
+   and are drawn once: in the pane, as the tab beside the stream, and in
+   the side panel, which is the only region a *finished* campaign can be
+   read from -- its pane is removed when the grace period ends.
+
+   Nothing new in the palette. The views are tabular and text-dense, so
+   they borrow the drawer's type sizes and the form's surfaces rather than
+   introducing a third language. */
+
+.ai-tabs{display:flex;gap:2px}
+.ai-tab{font-family:var(--sans)}
+/* The pane head already styles its buttons; the panel's strip is on a
+   plain surface and needs its own. */
+.ai-detail .ai-tab{background:none;border:1px solid transparent;color:var(--text2);
+  cursor:pointer;font-size:11px;padding:2px 8px;border-radius:3px;
+  text-transform:uppercase;letter-spacing:0.05em}
+.ai-detail .ai-tab:hover{color:var(--ai);border-color:rgba(255,102,0,0.4)}
+.ai-detail .ai-tab.on,.ai-pane-head .ai-tab.on{color:var(--ai);
+  border-color:rgba(255,102,0,0.4);background:rgba(255,102,0,0.12)}
+
+.ai-view{flex:1;overflow-y:auto;min-height:0;padding:6px 10px;font-size:11px;
+  line-height:1.5;display:none}
+.ai-view::-webkit-scrollbar{width:6px}
+.ai-view::-webkit-scrollbar-thumb{background:var(--red-dim);border-radius:3px}
+.ai-v-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--hair)}
+.ai-v-title{color:var(--ai);font-weight:700;text-transform:uppercase;
+  letter-spacing:0.06em;font-size:10px}
+.ai-v-body{display:flex;flex-direction:column;gap:8px}
+.ai-v-sum{font-family:var(--mono);color:var(--text);font-size:11px}
+.ai-v-body h5{margin:6px 0 0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--ai)}
+.ai-v-list{list-style:none;margin:0;padding:0;display:flex;
+  flex-direction:column;gap:3px}
+.ai-v-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.ai-v-list li.warn{color:var(--yellow)}
+.ai-v-group{display:flex;flex-direction:column;gap:4px}
+
+/* A missing attribution, drawn as a statement about the record. A blank
+   field is what invites a reader to fill it in themselves. */
+.ai-gap{border-left:2px solid var(--yellow);background:rgba(255,204,0,0.05);
+  padding:4px 8px;color:var(--text2);font-size:10px;line-height:1.45}
+.ai-gap b{color:var(--yellow);text-transform:uppercase;letter-spacing:0.06em;
+  font-size:9px}
+
+/* The path. A tree with rails rather than a canvas drawing: what it holds
+   is task names, counts and sentences, and those want to be selectable,
+   findable with the browser's own search and reachable by a screen
+   reader. The pivot map is still where a real graph would start. */
+.ai-tree{display:flex;flex-direction:column;gap:2px;font-family:var(--mono)}
+.ai-node{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline;
+  padding:2px 6px;border-radius:3px;border-left:2px solid var(--hair)}
+.ai-node.d1,.ai-gap.d1{margin-left:14px}
+.ai-node.d2,.ai-gap.d2{margin-left:28px}
+.ai-node.d3,.ai-gap.d3{margin-left:42px}
+.ai-node.d4,.ai-gap.d4{margin-left:56px}
+.ai-node-kind{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--text2);min-width:62px}
+.ai-node-label{color:var(--text);overflow-wrap:anywhere}
+.ai-node-meta{color:var(--text2);font-size:10px;overflow-wrap:anywhere}
+.ai-node.k-run{border-left-color:var(--ai)}
+.ai-node.k-phase{border-left-color:var(--ai)}
+.ai-node.k-phase .ai-node-label{color:var(--ai);font-weight:700}
+.ai-node.k-task{border-left-color:var(--green-dim)}
+.ai-node.k-finding{border-left-color:var(--green)}
+.ai-node.k-knock{border-left-color:var(--yellow)}
+.ai-node.k-knock .ai-node-label{color:var(--yellow)}
+.ai-node.k-detection{border-left-color:#cc3333}
+.ai-node.k-detection .ai-node-label{color:#ff6666}
+.ai-node.k-unplaced .ai-node-label{color:var(--text2);font-style:italic}
+
+/* Tables: the run index, the per-call list. They are wide, so each gets
+   its own sideways scroll instead of forcing one on the whole view. */
+.ai-v-scroll{overflow-x:auto}
+.ai-v-table{border-collapse:collapse;width:100%;font-size:10px;
+  font-family:var(--mono)}
+.ai-v-table th{text-align:left;color:var(--text2);font-weight:400;
+  text-transform:uppercase;letter-spacing:0.05em;font-size:9px;
+  padding:3px 7px;border-bottom:1px solid var(--hair);white-space:nowrap}
+.ai-v-table td{padding:3px 7px;border-bottom:1px solid rgba(255,255,255,0.04);
+  color:var(--text);vertical-align:top}
+.ai-v-table tr.bad td{color:#ff9999}
+.ai-n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ai-n.warn{color:#ff6666}
+
+.ai-v-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.ai-v-field{display:flex;flex-direction:column;gap:2px}
+.ai-v-field span{color:var(--text2);font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em}
+.ai-v-select,.ai-v-controls input[type="text"]{background:var(--sunken);
+  color:var(--text);border:1px solid var(--border);border-radius:4px;
+  padding:3px 6px;font-family:var(--mono);font-size:10px}
+.ai-v-buttons{display:inline-flex;gap:4px}
+
+/* A finding, with its evidence one click away and the proof basis on the
+   row rather than inside the disclosure: whether something was executed
+   or read off a banner is the first thing to know about it. */
+.ai-f{border:1px solid var(--hair);border-radius:5px;padding:5px 8px;
+  background:var(--surface2);display:flex;flex-direction:column;gap:4px}
+.ai-f.triaged{border-color:rgba(255,102,0,0.35)}
+.ai-f-head{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline}
+.ai-f-type{font-family:var(--mono);color:var(--green);font-size:11px}
+.ai-f-proof{font-size:9px;text-transform:uppercase;letter-spacing:0.05em;
+  padding:0 5px;border:1px solid var(--green-dim);border-radius:3px;
+  color:var(--green)}
+.ai-f-proof.none{border-color:var(--text2);color:var(--text2)}
+.ai-f-host{font-family:var(--mono);color:var(--text2)}
+.ai-f-run{font-size:9px;color:var(--text2)}
+.ai-f-data{color:var(--text);overflow-wrap:anywhere;flex:1;min-width:140px}
+.ai-f-triage{font-size:9px;text-transform:uppercase;letter-spacing:0.05em;
+  padding:0 5px;border-radius:3px;border:1px solid var(--ai);color:var(--ai)}
+.ai-f-triage.none{border-color:var(--text2);color:var(--text2)}
+.ai-f-triage.t-false-positive,.ai-f-triage.t-out-of-scope{
+  border-color:var(--text2);color:var(--text2)}
+.ai-f-triage.t-confirmed,.ai-f-triage.t-reported{border-color:var(--green);
+  color:var(--green)}
+.ai-f-triage.t-needs-proof{border-color:var(--yellow);color:var(--yellow)}
+.ai-f-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ai-f-triage-set{display:inline-flex;gap:4px;align-items:center}
+.ai-f-triage-set select,.ai-f-note-in{background:var(--sunken);color:var(--text);
+  border:1px solid var(--border);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}
+.ai-f-note-in{min-width:160px}
+.ai-f-note{color:var(--text2);font-size:10px;line-height:1.45}
+.ai-f-note b{color:var(--ai);text-transform:uppercase;letter-spacing:0.06em;
+  font-size:9px}
+
+/* The evidence, verbatim. It is output from the target network, so it is
+   written with textContent and shown in a pre -- never parsed, never
+   interpolated into markup. */
+.ai-ev-box{border:1px solid var(--hair);border-radius:4px;
+  background:var(--sunken);padding:5px 7px}
+.ai-ev-head{color:var(--text2);font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;margin-bottom:3px}
+.ai-ev-box pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:var(--mono);font-size:10px;color:var(--text);max-height:240px;
+  overflow-y:auto}
+/* A gap on a row: the short label, with the sentence once in the footer.
+   The paragraph under every task was the same forty words three times. */
+.ai-gap-chip{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;padding:0 5px;border:1px dashed var(--yellow);
+  border-radius:3px;color:var(--yellow);font-family:var(--sans);
+  font-weight:400}
+.ai-v-group h5 .ai-n{margin-left:7px;color:var(--text2);font-weight:400}
+
+/* The way out of the campaign form. The layer has one button, and with no
+   campaign running it opens the form -- so without this row the status
+   panel and the store-wide views have no route at all. */
+.ai-form-nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* Close, in the pane head. Shown only once the campaign has ended: a
+   pinned finished run keeps its pane until the operator says otherwise,
+   and a running one has Stop for that. */
+.ai-pane-head .ai-close{font-size:11px}
+
+/* ── The campaign canvas ──
+   SVG and not a canvas element, and the reason is in the cards rather
+   than in the drawing: each is several lines of text that has to be
+   clickable, selectable, findable with the browser's own search and
+   reachable by a screen reader. On a canvas all four are work; here they
+   are free, and the pan-zoom is one transform on one group.
+   The palette is the sheet's own -- the rail colours are the ones the
+   path tree already uses for the same kinds, so a reader who learnt them
+   there does not learn them twice. */
+.ai-g-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.ai-g-wrap{position:relative;border:1px solid var(--hair);border-radius:6px;
+  background:var(--sunken);overflow:hidden;height:340px}
+.ai-g-svg{display:block;width:100%;height:100%;cursor:grab;touch-action:none;
+  user-select:none;outline:none}
+.ai-g-svg:focus-visible{outline:1px solid var(--ai);outline-offset:-1px}
+.ai-g-svg.dragging{cursor:grabbing}
+
+/* A card. The rail on its left is the kind, the border is the accent. */
+.ai-g-n{cursor:pointer}
+.ai-g-n:focus-visible{outline:none}
+.ai-g-n:focus-visible .ai-g-card{stroke:var(--ai);stroke-width:1.5}
+.ai-g-n.sel .ai-g-card{stroke:var(--ai);stroke-width:1.5}
+.ai-g-n:hover .ai-g-card{stroke:rgba(255,255,255,0.22)}
+/* Greyed and not hidden: a card that vanished when a family was switched
+   off would read as a card the store does not hold. */
+.ai-g-n.dim{opacity:0.22}
+.ai-g-card{fill:var(--surface2);stroke:var(--hair);stroke-width:1}
+.ai-g-rail{fill:var(--text2)}
+.ai-g-title{font-family:var(--mono);font-size:9.5px;fill:var(--text)}
+.ai-g-line{font-family:var(--mono);font-size:8.5px;fill:var(--text2)}
+.ai-g-badge{font-family:var(--sans);font-size:7px;fill:var(--text2);
+  letter-spacing:0.06em;text-transform:uppercase}
+.ai-g-gap{font-family:var(--sans);font-size:7px;fill:var(--yellow)}
+
+/* One rail colour per node kind. The run and the phases are the layer's
+   own orange, a task and a finding green as in the tree, a knock and its
+   answer yellow, a detection red, a goal the olive this page keeps for
+   the operator's own work, and what is not a row is grey. */
+.k-run .ai-g-rail,.k-phase .ai-g-rail{fill:var(--ai)}
+.k-authorisation .ai-g-rail{fill:var(--op)}
+.k-task .ai-g-rail{fill:var(--green-dim)}
+.k-calls .ai-g-rail{fill:#5566aa}
+.k-orphan-calls .ai-g-rail{fill:#5566aa}
+.k-knock .ai-g-rail,.k-decision .ai-g-rail{fill:var(--yellow)}
+.k-counterfactual .ai-g-rail{fill:var(--text2)}
+.k-finding .ai-g-rail{fill:var(--green)}
+.k-odd-finding .ai-g-rail{fill:var(--green-dim)}
+.k-detection .ai-g-rail{fill:#cc3333}
+.k-goal .ai-g-rail{fill:var(--olive)}
+.k-elsewhere .ai-g-rail{fill:var(--text2)}
+.k-omitted .ai-g-rail{fill:var(--yellow)}
+/* What is not a row, drawn as not a row: a dashed edge round the card. */
+.k-counterfactual .ai-g-card,.k-elsewhere .ai-g-card,.k-omitted .ai-g-card{
+  stroke-dasharray:3 2;fill:rgba(19,25,36,0.4)}
+.k-counterfactual .ai-g-title,.k-elsewhere .ai-g-title{fill:var(--text2);
+  font-style:italic}
+
+/* The accent, which is the card's own verdict: completed, open, failed,
+   or nothing recorded. */
+.a-ok .ai-g-card{stroke:rgba(51,255,51,0.3)}
+.a-warn .ai-g-card{stroke:rgba(255,204,0,0.3)}
+.a-bad .ai-g-card{stroke:rgba(255,26,26,0.35)}
+.a-none .ai-g-card{stroke:var(--hair)}
+
+/* An edge. The style says how much of a record it is: solid for a column
+   read straight off a row, dashed for one that is half a guess or not a
+   row at all, dotted for a thing sitting on the run because nothing
+   narrower was written down. */
+.ai-g-e{fill:none;stroke:rgba(255,255,255,0.22);stroke-width:1}
+.ai-g-e.s-dashed{stroke-dasharray:4 3}
+.ai-g-e.s-dotted{stroke-dasharray:1 3}
+.ai-g-e.dim,.ai-g-el.dim{opacity:0.18}
+.ai-g-el{font-family:var(--sans);font-size:7px;fill:var(--text2)}
+.ai-g-e.f-phase,.ai-g-e.f-dispatch{stroke:rgba(255,102,0,0.38)}
+.ai-g-e.f-calls{stroke:rgba(85,102,170,0.55)}
+.ai-g-e.f-gate,.ai-g-e.f-decision{stroke:rgba(255,204,0,0.45)}
+.ai-g-e.f-not-taken{stroke:rgba(255,204,0,0.35)}
+.ai-g-e.f-wrote{stroke:rgba(51,255,51,0.32)}
+.ai-g-e.f-cites{stroke:rgba(135,175,106,0.6)}
+.ai-g-e.f-unplaced{stroke:rgba(255,255,255,0.18)}
+
+/* In, out, and fit-all. */
+.ai-g-zoom{position:absolute;top:6px;right:6px;display:flex;gap:3px}
+.ai-g-zb{width:22px;height:22px;padding:0;font-size:12px;line-height:1;
+  background:var(--raised);border:1px solid var(--hair);color:var(--text2);
+  border-radius:4px;cursor:pointer;font-family:var(--sans)}
+.ai-g-zb:hover{color:var(--ai);border-color:var(--ai)}
+
+/* The minimap: the world at a scale that fits, with the viewport as a
+   rectangle that can be dragged. At this size a card is a smudge, and
+   what is read off it is the shape and where one is in it. */
+.ai-mini{position:absolute;bottom:6px;right:6px;width:132px;height:84px;
+  background:var(--raised);border:1px solid var(--hair);border-radius:4px;
+  overflow:hidden}
+.ai-mini-svg{display:block;width:100%;height:100%;cursor:move}
+.ai-mini-card{fill:rgba(208,212,220,0.3)}
+.ai-mini-vp{fill:rgba(255,102,0,0.12);stroke:var(--ai);stroke-width:1}
+
+/* The legend is the filter: one toggle per edge family, each naming the
+   column it rests on. */
+.ai-leg{display:flex;flex-wrap:wrap;gap:4px 10px;padding-top:5px;
+  border-top:1px solid var(--hair)}
+.ai-leg-row{display:inline-flex;align-items:center;gap:4px;font-size:10px;
+  color:var(--text2);cursor:pointer}
+.ai-leg-row.off{opacity:0.45;text-decoration:line-through}
+.ai-leg-box{margin:0;accent-color:var(--orange)}
+.ai-leg-line{width:14px;height:0;border-top:2px solid rgba(255,255,255,0.3)}
+.ai-leg-line.f-phase,.ai-leg-line.f-dispatch{border-top-color:rgba(255,102,0,0.5)}
+.ai-leg-line.f-calls{border-top-color:#5566aa}
+.ai-leg-line.f-gate,.ai-leg-line.f-decision{border-top-color:var(--yellow)}
+.ai-leg-line.f-not-taken{border-top-color:var(--yellow);border-top-style:dashed}
+.ai-leg-line.f-wrote{border-top-color:var(--green-dim);border-top-style:dashed}
+.ai-leg-line.f-cites{border-top-color:var(--olive)}
+.ai-leg-line.f-unplaced{border-top-style:dotted}
+.ai-leg-name{color:var(--text)}
+.ai-leg-basis{font-family:var(--mono);font-size:9px;color:var(--text2)}
+
+/* What a card opens: what the store holds about it, and the column it
+   came from. The heavy text arrives here when the card is opened. */
+.ai-g-detail{border:1px solid var(--hair);border-radius:5px;
+  background:var(--surface2);padding:6px 9px;display:flex;
+  flex-direction:column;gap:5px;min-height:52px}
+.ai-g-detail h5{margin:0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--ai)}
+.ai-g-rows{display:flex;flex-direction:column;gap:2px;margin:0;font-size:10px}
+.ai-g-row{display:flex;gap:10px;justify-content:space-between}
+.ai-g-row dt{color:var(--text2);margin:0}
+.ai-g-row dd{margin:0;font-family:var(--mono);color:var(--text);
+  overflow-wrap:anywhere;text-align:right}
+.ai-g-fetched{display:flex;flex-direction:column;gap:5px}
+.ai-g-calltext{display:flex;flex-direction:column;gap:4px;width:100%}
+
+/* A goal's state, answered from the canvas. Writing a goal is done where
+   its evidence is; answering one is done where the operator is looking. */
+.ai-goal-box{display:flex;flex-direction:column;gap:4px}
+.ai-goal-set{display:inline-flex;gap:3px;flex-wrap:wrap}
+.ai-goal-state{font-size:9px;padding:1px 6px;border-radius:3px;cursor:pointer;
+  background:var(--sunken);border:1px solid var(--border);color:var(--text2);
+  font-family:var(--sans);text-transform:uppercase;letter-spacing:0.05em}
+.ai-goal-state:hover{border-color:var(--ai);color:var(--ai)}
+.ai-goal-state.on{border-color:var(--olive);color:var(--olive);
+  background:rgba(135,175,106,0.12)}
+.ai-goal-state:disabled{opacity:0.5;cursor:default}
+
+/* ── Goals, where their evidence is ──
+   A band above the findings list: add one, answer one, cite the row being
+   read. The olive is this page's operator accent, the same one the agent
+   action groups wear, because a goal is the one judgement in the record
+   that is a person's. */
+.ai-goals{border:1px solid rgba(135,175,106,0.3);border-radius:5px;
+  background:rgba(135,175,106,0.05);padding:6px 9px;display:flex;
+  flex-direction:column;gap:5px}
+.ai-goals-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.ai-goals-head h5{margin:0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--olive)}
+.ai-goals-list{display:flex;flex-direction:column;gap:5px}
+.ai-goal{border:1px solid var(--hair);border-radius:4px;padding:4px 7px;
+  background:var(--surface2);display:flex;flex-direction:column;gap:3px}
+.ai-goal.busy{opacity:0.6}
+.ai-goal-head{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline}
+.ai-goal-text{color:var(--text);overflow-wrap:anywhere;flex:1;min-width:160px}
+.ai-goal-scope{font-size:9px;color:var(--text2)}
+.ai-goal-chip{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;padding:0 5px;border-radius:3px;
+  border:1px solid var(--text2);color:var(--text2)}
+.ai-goal-chip.s-met{border-color:var(--green);color:var(--green)}
+.ai-goal-chip.s-open{border-color:var(--yellow);color:var(--yellow)}
+.ai-goal-chip.s-missed{border-color:#cc3333;color:#ff6666}
+.ai-goal-chip.s-abandoned{border-color:var(--text2);color:var(--text2)}
+.ai-goal-why{color:var(--text2);font-size:10px;line-height:1.45}
+.ai-goal-why b{color:var(--olive);text-transform:uppercase;
+  letter-spacing:0.06em;font-size:9px}
+.ai-goal-cites{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.ai-goal-cite{display:inline-flex;align-items:baseline;gap:3px;font-size:9px;
+  padding:0 4px;border:1px solid rgba(135,175,106,0.45);border-radius:3px;
+  color:var(--text);font-family:var(--mono)}
+.ai-goal-cite b{color:var(--olive);font-family:var(--sans);
+  text-transform:uppercase;letter-spacing:0.05em;font-weight:400}
+/* A citation whose row has left the store. Dashed and said, not dropped. */
+.ai-goal-cite.gone{border-style:dashed;border-color:var(--yellow);
+  color:var(--text2)}
+.ai-goal-x{background:none;border:none;color:var(--text2);cursor:pointer;
+  font-size:11px;line-height:1;padding:0 2px;font-family:var(--sans)}
+.ai-goal-x:hover{color:var(--red)}
+.ai-goal-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ai-goal-add{display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  padding-top:4px;border-top:1px solid var(--hair)}
+.ai-goal-in,.ai-goal-note-in{background:var(--sunken);color:var(--text);
+  border:1px solid var(--border);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}
+.ai-goal-in{min-width:220px;flex:1}
+.ai-goal-note-in{min-width:180px;flex:1}
+/* Citing the row being read: one click when there is one goal, a picker
+   when there are several. */
+.ai-goal-cite-btn{background:rgba(135,175,106,0.12);color:var(--olive);
+  border:1px solid rgba(135,175,106,0.5);border-radius:5px;padding:2px 8px;
+  font-size:11px;cursor:pointer;font-family:var(--sans)}
+.ai-goal-cite-btn:hover{border-color:var(--olive);
+  background:rgba(135,175,106,0.2)}
+.ai-goal-cite-btn:disabled{opacity:0.5;cursor:default}
+.ai-goal-pick{display:inline-flex}
+.ai-goal-pick select{background:var(--sunken);color:var(--text);
+  border:1px solid rgba(135,175,106,0.45);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}

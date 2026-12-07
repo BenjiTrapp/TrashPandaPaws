@@ -9,7 +9,7 @@
   <a href="https://benjitrapp.github.io/trashpandapaws-network-implant/"><img src="https://img.shields.io/badge/write--up-the%20why%20behind%20it-ff8c00?logo=jekyll&logoColor=white" alt="Write-up"></a>
   <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%204%20%7C%20CM4-c51a4a?logo=raspberrypi&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/OS-ParrotOS%20ARM64-00e5ff?logo=linux&logoColor=white" alt="OS">
-  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-39%20stills%20%2B%202%20GIFs-blueviolet" alt="C2 Demo"></a>
+  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-44%20stills%20%2B%203%20GIFs-blueviolet" alt="C2 Demo"></a>
   <img src="https://img.shields.io/badge/transport-HTTPS%20%7C%20DNS%20%7C%20SMB%20%7C%20QUIC%20%7C%20gsocket-blue" alt="Transports">
   <img src="https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen" alt="No Dependencies">
   <img src="https://img.shields.io/badge/license-use%20responsibly-red" alt="License">
@@ -51,7 +51,7 @@ or an HP network printer to blend into enterprise infrastructure.
 | **Egress Proxy** | Auto-discovery (env, registry, PAC/WPAD) plus pure-stdlib NTLMv2 proxy authentication via loopback relay |
 | **Persistence** | 5 independent autorun layers (systemd, crontab, rc.local, udev, watchdog timer) with PID lock dedup |
 | **SMBLoot** | Pure-Python SMB2 browser for remote share enumeration, file read, and download — no impacket on target |
-| **Automated Attack** | Optional LLM agent mode inside the operator GUI: eight-phase campaigns, a gate where eight irreversible actions are refused outright and eleven are asked about every time, fail-closed scope, a provider chain so one dead key does not end a run, and a Markdown report with every finding's proof basis and every refusal |
+| **Automated Attack** | Optional LLM agent mode inside the operator GUI: eight-phase campaigns, a gate where eight irreversible actions are refused outright and eleven are asked about every time, fail-closed scope, a provider chain so one dead key does not end a run, four views that read any campaign in the store back — its path, its findings with your triage, what the model cost, and the whole campaign as a canvas — goals you set and cite rows for, and a Markdown report with every finding's proof basis and every refusal |
 | **Two listening sockets** | The agent endpoint (`--port`, `8443`) and the operator interface (`--operator-port`, `8444`, loopback only) are separate sockets, and the server decides by the socket a request arrived on, not by its path — so a request arriving on the agent side **cannot** reach the interface or the `/api/*` routes. A valid operator token does not help it, and neither does anything else: it gets the same cover reply as an unrecognised request. The token is never served in the page either; the GUI asks for it once. See [`docs/REDIRECTOR.md`](docs/REDIRECTOR.md) for putting a redirector in front of it |
 | **What is still open** | A hardening pass closed most of what an audit of the C2 found. What it did not close is written down, grouped by consequence, in *Known limits* in [`docs/AGENT.md`](docs/AGENT.md#known-limits) — and for the four of those the code can answer for, a test fails if one is fixed and its entry left in the list |
 
@@ -913,7 +913,7 @@ says the tool is absent, and the CI job for that architecture goes red.
 
 </details>
 
-> **Full walkthrough:** [`docs/C2_DEMO.md`](docs/C2_DEMO.md) — 26 sections covering every feature, command reference, Mermaid diagrams, and a full attack flow sequence diagram.
+> **Full walkthrough:** [`docs/C2_DEMO.md`](docs/C2_DEMO.md) — 27 sections covering every feature, command reference, Mermaid diagrams, and a full attack flow sequence diagram.
 
 ### C2: Automated Attack (autonomous agent)
 
@@ -946,6 +946,9 @@ question.
 | **Never permitted** | Eight irreversible actions are refused in every mode and cannot be approved by anyone: beacon lifecycle, power, networking, firewall, disk, and anything touching the bridge or the cover. |
 | **Scope** | Fail-closed. A target that cannot be positively matched to an allowed range is refused — including a range that merely overlaps a denied address. |
 | **Phases** | Wire Intel → Orientation → Port/Service Enum → OS/Vuln Fingerprint → Exploitation. The quietest source first; exploitation off by default. |
+| **Read it back** | Three views over any campaign in the store, running or finished: the **path** (run → phase → task → model calls), the **findings** (grouped, with their evidence, proof basis and a triage you set, which travels into the report), and the **model** (what it cost, which link of the chain answered, against which budget). Each is a tab beside the stream and a button in the status panel; a finished run can be put back in the pane and stays there. Each attribution says which column carries it, and the four the agent does not record are named rather than guessed from timestamps. |
+| **The canvas** | A fifth tab draws the same campaign as a pannable, zoomable graph: fifteen kinds of card, nine edge families, and every edge labelled with the column it rests on. The legend is the filter, the minimap carries a draggable viewport, and the cap is itself a card that says how many rows are not drawn. Inline SVG, no library, no new asset. |
+| **Goals you set** | A goal is a row *you* write — your sentence, your verdict (`open`, `met`, `missed`, `abandoned`), and citations pointing at findings, tasks, decisions or detections that already exist. Set beside the findings, drawn on the canvas, carried into the report. Nothing derives a goal's state from the rows and the model is never told the goals: *met* is your word, and a goal met with nothing cited is shown as exactly that. |
 | **Providers** | Anthropic, Amazon Bedrock, OpenRouter, OpenCode Zen, or a local server (Ollama, LM Studio, llama.cpp). No vendor SDK is installed. |
 | **Nothing changes without it** | The C2 and the beacon run exactly as they do today with no model configured. A test suite asserts it rather than a sentence promising it. |
 

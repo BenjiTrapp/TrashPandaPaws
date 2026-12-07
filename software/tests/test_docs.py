@@ -4673,5 +4673,573 @@ class TestTheDeadFlagsAreNoLongerDocumentedAsDead(unittest.TestCase):
             self.assertIn(flag, beacon_mod._EGRESS_FLAG_BITS, flag)
 
 
+class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
+    """The three views, against the code that answers for them.
+
+    The facts here are the ones a reader will act on: the triage
+    vocabulary they will type, the routes they will curl, and -- the one
+    worth most -- which attributions these views refuse to invent. A page
+    that listed a fourth triage status, or promised a finding's phase,
+    would be confidently wrong about the thing the whole feature is
+    careful about.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.agent_doc = (root / "docs" / "AGENT.md").read_text()
+        cls.demo = (root / "docs" / "C2_DEMO.md").read_text()
+        cls.readme = (root / "README.md").read_text()
+
+    def test_the_agent_page_lists_the_triage_statuses_the_store_takes(self):
+        from software.agent.store import queries as q
+
+        section = self.agent_doc.split("## Reading a campaign back", 1)
+        self.assertEqual(len(section), 2,
+                         "docs/AGENT.md has no section on reading a "
+                         "campaign back")
+        # Bounded to its own section. Unbounded it read every table to the
+        # end of the page, so a later section's vocabulary -- the canvas's
+        # node kinds, the goal states -- arrived here as triage statuses
+        # the store refuses.
+        body = section[1].split("\n## ", 1)[0]
+        for status in q.TRIAGE_STATUSES:
+            with self.subTest(status=status):
+                self.assertIn("`%s`" % status, body)
+        # And none that the service would refuse with a 400.
+        offered = set(re.findall(r"^\| `([a-z-]+)` \|", body, re.M))
+        self.assertEqual(offered - set(q.TRIAGE_STATUSES), set(),
+                         "the page offers a triage status the store "
+                         "refuses")
+
+    def test_the_agent_page_lists_the_routes_the_service_serves(self):
+        from software.agent import service as service_mod
+
+        body = self.agent_doc.split("## Reading a campaign back", 1)[1]
+        for route in ("campaign/<id>/path", "campaign/<id>/findings",
+                      "campaign/<id>/llm", "finding/<id>/triage",
+                      "store/runs", "store/findings", "store/llm"):
+            with self.subTest(route=route):
+                self.assertIn(route, body)
+        # The module's own docstring carries the same list, and the two
+        # drift apart silently.
+        for route in ("/campaign/<id>/path", "/store/runs",
+                      "/finding/<id>/triage"):
+            self.assertIn(route, service_mod.__doc__)
+
+    def test_the_agent_page_names_every_gap_the_views_report(self):
+        from software.agent import views as views_mod
+
+        body = self.agent_doc.split("## Reading a campaign back", 1)[1]
+        # Each gap's own column, by name, so a reader can check the claim
+        # against the schema rather than taking the prose on trust.
+        for column in ("findings", "score_events", "tasks.beacon_agent_id",
+                       "tasks.c2_task_id", "caller_context"):
+            with self.subTest(column=column):
+                self.assertIn(column, body)
+        self.assertGreaterEqual(len(views_mod.GAPS), 5,
+                                "the views report fewer gaps than this "
+                                "section describes")
+        # The promise itself, in the page's own words.
+        self.assertIn("named where it does not", body)
+
+    def test_the_agent_page_does_not_promise_a_findings_phase(self):
+        body = self.agent_doc.split("## Reading a campaign back", 1)[1]
+        self.assertIn("a finding has no phase", body.lower())
+
+    def test_the_known_limits_record_the_four_unwritten_columns(self):
+        limits = self.agent_doc.split("## Known limits", 1)[1]
+        self.assertIn("beacon_agent_id", limits)
+        self.assertIn("score_events", limits)
+
+    def test_the_tour_shows_all_three_views(self):
+        for shot in ("38_agent_path.png", "39_agent_findings.png",
+                     "40_agent_llm.png"):
+            with self.subTest(shot=shot):
+                self.assertIn("screenshots/" + shot, self.demo)
+                self.assertTrue(
+                    (Path(__file__).resolve().parents[2] / "docs"
+                     / "screenshots" / shot).is_file(),
+                    "the tour embeds a figure that is not in the "
+                    "repository")
+
+    def test_the_tour_says_the_figures_come_from_a_run(self):
+        section = self.demo.split("## 26. Automated Attack — reading a "
+                                  "campaign back", 1)
+        self.assertEqual(len(section), 2, "the tour has no section 26")
+        body = section[1].split("\n## ", 1)[0]
+        for claim in ("tools/capture_figures.sh", "agent_views.json",
+                      "scripted_model.py", "SQLite"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+        # The storyboard the sentence names has to exist and name the
+        # three files the section embeds.
+        board = (Path(__file__).resolve().parents[2] / "tools"
+                 / "storyboards" / "agent_views.json").read_text()
+        for shot in ("38_agent_path", "39_agent_findings", "40_agent_llm"):
+            self.assertIn(shot, board)
+
+    def test_the_tour_says_which_llm_log_level_the_figure_shows(self):
+        # The figure shows the default, where no prompt text was written.
+        # A reader who took it for the only state would conclude the
+        # feature cannot show a prompt at all.
+        body = self.demo.split("## 26. Automated Attack — reading a "
+                               "campaign back", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("llm_log_level", body)
+        self.assertIn("shipped default", body)
+
+    def test_the_readme_mentions_the_views_without_overclaiming(self):
+        self.assertIn("Read it back", self.readme)
+        row = [line for line in self.readme.splitlines()
+               if line.startswith("| **Read it back**")][0]
+        self.assertIn("running or finished", row)
+        self.assertIn("named rather than guessed", row)
+
+    def test_the_pages_say_a_finished_run_can_be_put_back_in_the_pane(self):
+        # The tab surface has to serve a finished campaign, not only a
+        # live one, and the two halves of that pane have different
+        # memories -- so the pages that describe it have to say which one
+        # runs out.
+        body = self.agent_doc.split("## Reading a campaign back", 1)[1]
+        self.assertIn("A finished campaign in the pane", body)
+        for claim in ("Show", "campaign manager", "the store forgets nothing"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+        demo = self.demo.split("## 26. Automated Attack — reading a "
+                               "campaign back", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("**Show**", demo)
+        # And the number of finished campaigns the manager keeps is the
+        # code's, not a guess in the prose.
+        from software.agent import orchestrator as orch
+
+        self.assertEqual(orch.KEEP_FINISHED, 20)
+        self.assertIn("last twenty finished", demo)
+        self.assertIn("last 20 finished", body)
+
+    def test_the_tour_embeds_the_graph_and_says_where_it_comes_from(self):
+        root = Path(__file__).resolve().parents[2]
+        shot = "41_agent_campaign_graph.png"
+        self.assertIn("screenshots/" + shot, self.demo)
+        self.assertTrue((root / "docs" / "screenshots" / shot).is_file(),
+                        "the tour embeds a graph that is not in the "
+                        "repository")
+        body = self.demo.split("### The same campaign as a graph", 1)
+        self.assertEqual(len(body), 2, "the tour has no graph section")
+        body = body[1].split("\n## ", 1)[0]
+        # A figure of a campaign is worth nothing unless the thing that
+        # drew it can be pointed at.
+        self.assertIn("tools/campaign_graph.py", body)
+        self.assertTrue(
+            (root / "tools" / "campaign_graph.py").is_file(),
+            "the tour names a generator that is not in the repository")
+        # And the four claims the picture is read for.
+        for claim in ("Phase 3 is absent", "not a row in the database",
+                      "tasks.phase", "costs it"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+
+    def test_the_tour_embeds_the_third_gif_and_its_board_exists(self):
+        root = Path(__file__).resolve().parents[2]
+        self.assertIn("screenshots/agent_views.gif", self.demo)
+        self.assertTrue(
+            (root / "docs" / "screenshots" / "agent_views.gif").is_file())
+        self.assertIn("three figures", self.demo,
+                      "the intro still counts two GIFs")
+        self.assertIn("views-gif", self.demo)
+        board = root / "tools" / "storyboards" / "agent_views_gif.json"
+        self.assertTrue(board.is_file())
+        steps = json.loads(board.read_text())
+        shot = [s for s in steps if s.get("shoot", True)]
+        self.assertGreaterEqual(len(shot), 12,
+                                "the GIF board has only %d frames, so it no "
+                                "longer walks the three views" % len(shot))
+        # Every photographed frame carries a caption: a GIF of this length
+        # with silent frames is a GIF nobody can follow.
+        self.assertEqual([s for s in shot if not s.get("caption")], [])
+
+
+class TestTheCampaignGraphDrawsWhatTheRowsSay(unittest.TestCase):
+    """The figure generator, run against a store it has never seen.
+
+    A drawing of a campaign that nobody can reproduce is a claim about a
+    campaign. So this builds a store with one run in it and checks that
+    what comes out is that run: every task, every knock, the decision and
+    the branch that was not taken, the gap sentences from
+    `views.GAPS` rather than a second copy of them -- and no secret.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from tools import campaign_graph
+
+        cls.mod = campaign_graph
+
+    def _store(self):
+        conn = db.open_store(":memory:")
+        cfg = json.dumps({
+            "beacons": ["raccoon-bandit"], "restore_interval": 300,
+            "campaign": {"mode": "supervised", "phases": [1, 2, 3, 4, 5],
+                         "max_tokens_total": 500000,
+                         "scope_allow": ["10.0.1.0/24"],
+                         "opsec_profile": "normal"},
+            "agent": {"provider": "local", "model": "scripted",
+                      "capability_tier": "full"}})
+        run_id = queries.create_run(conn, "campaign", None, "supervised", cfg)
+        queries.set_run_phase(conn, run_id, 5)
+        for name, phase in (("host and neighbours", 2),
+                            ("proposed exploitation", 5)):
+            task = queries.create_task(conn, run_id, name, "do it", "agent",
+                                       phase)
+            queries.update_task(conn, task, "completed", "it said this")
+            for _ in range(2):
+                queries.log_llm_interaction(
+                    conn, run_id=run_id, provider="local", model="scripted",
+                    caller_context="executor:" + name, input_tokens=100,
+                    output_tokens=10, latency_ms=5, status="success")
+        queries.log_llm_interaction(
+            conn, run_id=run_id, provider="local", model="scripted",
+            caller_context="orchestrator", input_tokens=100, output_tokens=10,
+            latency_ms=5, status="success")
+        queries.log_finding(conn, run_id, "10.0.1.5", "service", "a service",
+                            "executor", evidence="2121/tcp open",
+                            proof_basis="executed-live")
+        queries.log_finding(conn, run_id, "10.0.1.5", "note", "a note",
+                            "orchestrator", proof_basis="inferred")
+        approval = queries.create_approval(
+            conn, run_id, "exploit_known_poc",
+            json.dumps({"tier": 2, "action_key": "exploit_known_poc",
+                        "action_class": "exploitation", "points": 200,
+                        "p_success": 0.6, "p_detect": 0.3, "phase": 5,
+                        "reason": "exploitation against a confirmed version"}),
+            json.dumps({"ev": 110.1, "threshold": 0.0, "points": 200,
+                        "risk_coefficient": 33.0, "p_success_effective": 0.6,
+                        "p_detect_effective": 0.3,
+                        "p_detect_substituted": False,
+                        "override_decisive": False, "detections": 0}))
+        queries.decide_approval(conn, approval, "refused", "operator")
+        return conn, run_id
+
+    def test_every_row_of_the_run_is_a_node(self):
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        keys = set(re.findall(r'data-k="([^"]+)"', page))
+        # run, two phases, two tasks, their calls, the knock, its decision,
+        # the branch not taken, the outcome, the planning loop, two findings.
+        for key in ("run", "p2", "p5", "t1", "t2", "l1", "l2", "k1", "d1",
+                    "n1", "out", "orch", "f1", "f2"):
+            with self.subTest(key=key):
+                self.assertIn(key, keys)
+
+    def test_the_decision_and_the_branch_not_taken_are_both_drawn(self):
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        self.assertIn("refused", page)
+        self.assertIn("by operator", page)
+        # The counterfactual is labelled as one, and marked as not a row.
+        self.assertIn("approved \u2014 not taken", page)
+        self.assertIn("not in the database", page)
+
+    def test_the_arithmetic_is_split_into_what_it_is_worth_and_what_it_costs(self):
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        self.assertIn("worth it:", page)
+        self.assertIn("costs it:", page)
+        self.assertIn("+110.1", page)
+        self.assertIn("exploitation against a confirmed version", page)
+
+    def test_the_gap_sentences_are_the_views_own(self):
+        from software.agent import views as views_mod
+
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        # Not a second copy: the figure prints what the interface prints.
+        for gap in ("task-beacon", "finding-task"):
+            with self.subTest(gap=gap):
+                head = views_mod.GAPS[gap].replace("`", "")[:60]
+                self.assertIn(head, page)
+
+    def test_a_phase_no_task_carries_is_not_invented(self):
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        keys = set(re.findall(r'data-k="(p\d+)"', page))
+        self.assertEqual(keys, {"p2", "p5"},
+                         "the graph drew a phase no task carries")
+
+    def test_an_unknown_run_is_refused_rather_than_drawn_empty(self):
+        conn, _ = self._store()
+        with self.assertRaises(SystemExit):
+            self.mod.render(conn, 999)
+
+    def test_the_page_loads_nothing_from_anywhere_and_hides_no_secret(self):
+        conn, run_id = self._store()
+        page = self.mod.render(conn, run_id)
+        self.assertEqual(re.findall(r'(?:src|href)\s*=\s*"https?://', page), [])
+        self.assertNotIn("@import", page)
+        self.assertNotIn("<script src", page)
+        # The store this builds has no key in it; what matters is that the
+        # generator passes a named handful through rather than the column.
+        self.assertNotIn("config_json", page.split("<script>")[0])
+
+    def test_a_run_with_no_knock_still_draws(self):
+        conn = db.open_store(":memory:")
+        run_id = queries.create_run(conn, "campaign", None, "auto",
+                                    json.dumps({"campaign": {}, "agent": {}}))
+        page = self.mod.render(conn, run_id)
+        self.assertIn('data-k="run"', page)
+        self.assertEqual(re.findall(r'data-k="k\d+"', page), [])
+
+
+class TestTheCampaignGraphDrawsWhatTheRowsSayHelpers(unittest.TestCase):
+    """The two pieces of the generator that are easy to get subtly wrong."""
+
+    @classmethod
+    def setUpClass(cls):
+        from tools import campaign_graph
+
+        cls.mod = campaign_graph
+
+    def test_wrapping_elides_rather_than_dropping_the_rest(self):
+        lines = self.mod._wrap("one two three four five six seven", 10, 2)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[-1].endswith("\u2026"),
+                        "a clipped line does not say it was clipped: %r"
+                        % lines)
+
+    def test_wrapping_a_short_string_leaves_it_alone(self):
+        self.assertEqual(self.mod._wrap("one two", 20, 2), ["one two"])
+
+    def test_the_arithmetic_says_when_nothing_was_weighed(self):
+        hard = self.mod._ev_block({"refused_outright": True,
+                                   "no_ev_reason": "irreversible"})
+        self.assertIn("Nothing was weighed", " ".join(hard))
+        skipped = self.mod._ev_block({"skipped": True,
+                                      "no_ev_reason": "no operator"})
+        self.assertIn("Skipped", " ".join(skipped))
+        none = self.mod._ev_block({"ev": {}})
+        self.assertIn("No expected value", " ".join(none))
+
+    def test_a_substituted_prior_and_a_decisive_override_are_said(self):
+        block = " ".join(self.mod._ev_block({"ev": {
+            "ev": 1.0, "threshold": 0.0, "points": 10,
+            "p_success_effective": 0.5, "risk_coefficient": 10.0,
+            "p_detect_effective": 0.4, "p_detect_substituted": True,
+            "override_decisive": True, "detections": 2}}))
+        self.assertIn("configured prior", block)
+        self.assertIn("own P(success) estimate", block)
+        self.assertIn("2 detection(s)", block)
+
+
+class TestTheCampaignGraphDrawsWhatTheRowsSayFromAFile(unittest.TestCase):
+    """The command line, end to end, against a store on disk."""
+
+    def test_it_writes_a_page_for_a_run_it_is_pointed_at(self):
+        from tools import campaign_graph
+
+        path = Path(tempfile.mkdtemp()) / "agent.db"
+        conn = db.open_store(str(path))
+        run_id = queries.create_run(conn, "campaign", None, "auto",
+                                    json.dumps({"campaign": {}, "agent": {}}))
+        conn.commit()
+        out = path.parent / "graph.html"
+        self.assertEqual(campaign_graph.main(
+            ["--db", str(path), "--run", str(run_id), "--out", str(out)]), 0)
+        self.assertTrue(out.is_file())
+        self.assertIn("<svg", out.read_text())
+
+    def test_a_store_that_is_not_there_is_a_clean_refusal(self):
+        from tools import campaign_graph
+
+        with self.assertRaises(SystemExit):
+            campaign_graph.main(["--db", "/nope/agent.db", "--out", "/tmp/x.html"])
+
+
+class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
+    """The canvas and the goals, against the code that answers for them.
+
+    Two kinds of fact are pinned here. The first is a vocabulary a reader
+    will type or curl: the goal states, the citation kinds, the eight new
+    routes, every node kind and every edge family. A page that offered a
+    fifth state the service refuses would send an operator to a 400.
+
+    The second is the one sentence that must not be lost: *met* is the
+    operator's word. Nothing derives a goal's state from the rows and the
+    model is never told the goals, and a page that left that out would
+    let the next reader build the classifier nobody asked for.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.root = root
+        cls.agent_doc = (root / "docs" / "AGENT.md").read_text()
+        cls.demo = (root / "docs" / "C2_DEMO.md").read_text()
+        cls.readme = (root / "README.md").read_text()
+
+    def _section(self):
+        parts = self.agent_doc.split("## The campaign canvas, and the goals", 1)
+        self.assertEqual(len(parts), 2,
+                         "docs/AGENT.md has no section on the canvas and "
+                         "the goals")
+        return parts[1].split("\n## ", 1)[0]
+
+    def test_the_page_lists_the_goal_states_the_store_takes(self):
+        from software.agent.store import queries as q
+
+        section = self._section()
+        for state in q.GOAL_STATES:
+            with self.subTest(state=state):
+                self.assertIn("`%s`" % state, section)
+        for refused in ("partially", "unmet", "pending", "done"):
+            self.assertNotIn("`%s`" % refused, section,
+                             "the page offers a state the service refuses")
+
+    def test_the_page_lists_the_citation_kinds_the_store_takes(self):
+        from software.agent.store import queries as q
+
+        section = self._section()
+        for kind in q.CITATION_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn("`%s`" % kind, section)
+        self.assertNotIn("`memory`", section)
+
+    def test_the_page_lists_the_eight_new_routes(self):
+        section = self._section()
+        for route in ("GET /api/ai/campaign/<id>/graph",
+                      "GET /api/ai/store/graph",
+                      "GET /api/ai/goals",
+                      "POST /api/ai/goals",
+                      "POST /api/ai/goals/<id>",
+                      "POST /api/ai/goals/<id>/delete",
+                      "POST /api/ai/goals/<id>/cite",
+                      "POST /api/ai/goals/<id>/uncite"):
+            with self.subTest(route=route):
+                self.assertIn("`%s`" % route, section)
+
+    def test_the_page_names_no_verb_the_proxy_cannot_forward(self):
+        # The C2 forwards GET and POST only, which is why
+        # `DELETE /schedules/<id>` is already unreachable from the GUI.
+        section = self._section()
+        for verb in ("DELETE /api/ai", "PUT /api/ai", "PATCH /api/ai"):
+            self.assertNotIn(verb, section)
+
+    def test_the_page_lists_every_node_kind_and_every_family(self):
+        from software.agent import graph
+
+        section = self._section()
+        for kind in graph.NODE_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn("`%s`" % kind, section,
+                              "a node kind the canvas draws is undocumented")
+        for family in graph.FAMILIES:
+            with self.subTest(family=family["id"]):
+                self.assertIn("`%s`" % family["id"], section)
+                self.assertIn(family["basis"].split(" \u2014 ")[0], section,
+                              "the family's basis is not on the page")
+
+    def test_the_page_states_the_caps_the_module_holds(self):
+        from software.agent import graph
+
+        # Parsed out of the cap table's own rows, not looked for anywhere
+        # in the section: "20", "12" and "10" each occur in the prose as
+        # well, so three of the four numbers could have been documented
+        # wrongly and still passed.
+        section = self._section()
+        table = re.search(r"\| kind \| cards drawn, at most \|\n\|-+\|-+\|\n"
+                          r"((?:\|.*\|\n)+)", section)
+        self.assertIsNotNone(table, "the page has no cap table")
+        documented = {}
+        for row in table.group(1).strip().splitlines():
+            kinds, cap = row.strip("| ").split("|")[:2]
+            for kind in re.findall(r"`([a-z-]+)`", kinds):
+                documented[kind] = int(cap.strip())
+        self.assertEqual(documented, dict(graph.CAPS),
+                         "the cap table and graph.CAPS disagree")
+
+    def test_the_page_says_that_met_is_the_operators_word(self):
+        section = self._section().lower()
+        self.assertIn("operator", section)
+        self.assertRegex(section, r"nothing[^.]{0,60}derive")
+        self.assertIn("never told", section)
+        self.assertRegex(section, r"met with nothing cited|cited by nothing")
+
+    def test_the_page_says_the_citation_count_agrees_with_the_edges(self):
+        section = self._section()
+        self.assertIn("elsewhere", section)
+        self.assertRegex(section.lower(),
+                         r"count[^.]{0,80}edge|edge[^.]{0,80}count")
+
+    def test_figure_42_is_referenced_and_present(self):
+        shot = "42_agent_graph.png"
+        self.assertIn("screenshots/" + shot, self.demo)
+        self.assertTrue(
+            (self.root / "docs" / "screenshots" / shot).is_file(),
+            "the tour embeds a canvas figure that is not in the repository")
+        board = self.root / "tools" / "storyboards" / "agent_graph.json"
+        self.assertTrue(board.is_file(),
+                        "figure 42 has no storyboard, so nobody can shoot "
+                        "it again")
+        steps = json.loads(board.read_text())
+        self.assertTrue([s for s in steps if s.get("shoot", True)])
+        script = (self.root / "tools" / "capture_figures.sh").read_text()
+        self.assertIn("canvas", script,
+                      "capture_figures.sh has no target for the canvas")
+        self.assertIn("agent_graph.json", script)
+        # On its own ports: the script kills by pattern on its own ports,
+        # and a shared one once shot down a parallel session.
+        for port in ("18910", "18911", "18912"):
+            self.assertIn(port, script)
+
+    def test_the_tour_has_a_walk_through_step_for_the_canvas(self):
+        body = self.demo.split("### The campaign as a canvas", 1)
+        self.assertEqual(len(body), 2, "the tour has no canvas section")
+        body = body[1].split("\n## ", 1)[0]
+        for claim in ("Graph", "legend", "minimap", "goal"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+
+    def test_the_readme_badge_count_matches_the_screenshots(self):
+        shots = self.root / "docs" / "screenshots"
+        found = re.search(r"C2%20Demo-(\d+)%20stills%20%2B%20(\d+)%20GIFs",
+                          self.readme)
+        self.assertIsNotNone(found, "the README no longer counts the figures")
+        self.assertEqual(int(found.group(1)),
+                         len(list(shots.glob("*.png"))), "stills")
+        self.assertEqual(int(found.group(2)),
+                         len(list(shots.glob("*.gif"))), "GIFs")
+
+    def test_campaign_graph_and_figure_41_are_still_documented_unchanged(self):
+        # The offline tool is not touched by this round: a portrait,
+        # static, fully-expanded document figure and a landscape,
+        # pannable, condensed canvas want different layouts, and forcing
+        # one on both would have served neither.
+        self.assertIn("screenshots/41_agent_campaign_graph.png", self.demo)
+        self.assertTrue(
+            (self.root / "docs" / "screenshots"
+             / "41_agent_campaign_graph.png").is_file())
+        body = self.demo.split("### The same campaign as a graph", 1)
+        self.assertEqual(len(body), 2)
+        body = body[1].split("\n## ", 1)[0]
+        self.assertIn("tools/campaign_graph.py", body)
+        for claim in ("Phase 3 is absent", "not a row in the database",
+                      "tasks.phase", "costs it"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+
+    def test_the_readme_names_the_canvas_and_the_goals(self):
+        # A row each, not the words somewhere on a 1,700-line page: the
+        # README's feature table is what a reader scans, and `"goal" in
+        # readme` was already true six times over before this round.
+        rows = [line for line in self.readme.splitlines()
+                if line.startswith("| **")]
+        canvas = [r for r in rows if r.startswith("| **The canvas**")]
+        goals = [r for r in rows if r.startswith("| **Goals you set**")]
+        self.assertEqual(len(canvas), 1, "the README has no canvas row")
+        self.assertEqual(len(goals), 1, "the README has no goals row")
+        for claim in ("legend", "cap", "SVG"):
+            self.assertIn(claim, canvas[0], claim)
+        for claim in ("met", "never told", "cited"):
+            self.assertIn(claim, goals[0], claim)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,216 @@
+[
+  {
+    "note": "Setup, not a frame. The page is served without the operator token and asks for it once; this hands it over the way the prompt does -- into the tab's sessionStorage, never a URL -- and reloads.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "sessionStorage.setItem('raccoon_token', '{{TOKEN}}'); window.__raccoonReloading = true; setTimeout(() => location.reload(), 0); true",
+    "wait": "!window.__raccoonReloading && document.querySelector('#agent-list .agent-card')"
+  },
+  {
+    "note": "Setup. Toasts removed, the side panel widened -- the form is long and the findings view mounts in the same panel later -- and confirm() stubbed, because Unleash asks and headless Chrome would block on the dialog forever.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); const st = document.createElement('style'); st.textContent = '.side-panel{width:62% !important;max-width:62% !important}'; document.head.appendChild(st); window.confirm = () => true; true"
+  },
+  {
+    "hold": 3.5,
+    "js": "selectAgent('{{BEACON_ID}}'); true",
+    "caption": "One beacon checked in — Automated Attack is live, top right",
+    "wait": ".ai-btn:not([disabled])",
+    "settle": 1.5
+  },
+  {
+    "hold": 4.5,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "caption": "The form's first row reads the store — the panel, and the three views across every campaign",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "settle": 1.6
+  },
+  {
+    "note": "Setup. Scope and phase 5: without phase 5 nothing is ever proposed, and the knock is what the Path view hangs a decision off.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const i = document.querySelector('#ai-form .ai-tags input'); i.value = '127.0.0.0/8'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); const row = [...document.querySelectorAll('#ai-form .ai-phase')].find(e => /^5 /.test(e.textContent.trim())); row.querySelector('input').click(); true",
+    "wait": "#ai-form .ai-phase input:checked"
+  },
+  {
+    "note": "Setup. Unleash, then close the form and give the pane room the way its own grip does.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "const b = [...document.querySelectorAll('#ai-form button')].find(e => /Unleash/.test(e.textContent)); b.click(); true",
+    "wait": ".ai-pane, .ai-drawer",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "closePanel(); document.querySelector('.ai-pane').style.setProperty('--ai-pane-h', '540px'); true"
+  },
+  {
+    "hold": 4.0,
+    "caption": "A real nmap, rewritten by the OpSec profile — the stream is unchanged",
+    "wait": "document.querySelector('.ai-pane-body') && /nmap/.test(document.querySelector('.ai-pane-body').textContent)",
+    "timeout": 180,
+    "settle": 1.6,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true"
+  },
+  {
+    "note": "Setup. Wait for the gate: phase 5 proposing something is what gives the Path view a decision to draw.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": ".ai-knock",
+    "timeout": 240
+  },
+  {
+    "hold": 6.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('.ai-tab[data-tab=\"path\"]').click(); true",
+    "caption": "Path — run, phase, task, and the model calls each task spent",
+    "wait": ".ai-tree .ai-node",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "hold": 6.0,
+    "js": "const v = document.querySelector('.ai-pane .ai-view'); v.scrollTop = v.scrollHeight; true",
+    "caption": "What the store cannot carry is named, once, with the column that would carry it",
+    "settle": 1.6
+  },
+  {
+    "hold": 5.0,
+    "js": "document.querySelector('.ai-tab[data-tab=\"llm\"]').click(); true",
+    "caption": "LLM — the spend against the budget, and which link of the chain answered",
+    "wait": ".ai-v-table tbody tr button",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 5.5,
+    "js": "document.querySelector('.ai-v-table tbody tr button').click(); true",
+    "caption": "Prompt and response only where llm_log_level wrote them — otherwise, why not",
+    "wait": ".ai-view .ai-v-group .ai-gap",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 5.5,
+    "js": "document.querySelector('.ai-tab[data-tab=\"findings\"]').click(); true",
+    "caption": "Findings — grouped, filtered, and exported as what the filter shows",
+    "wait": ".ai-pane .ai-f",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 6.0,
+    "js": "document.querySelector('.ai-pane .ai-f .ai-f-controls button').click(); true",
+    "caption": "The evidence verbatim, with the proof basis on the row rather than inside it",
+    "wait": ".ai-pane .ai-ev-box pre",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "note": "The triage, typed the way an operator types it: the field gets an input event as well as a value, because the view keeps typed text in its own state.",
+    "hold": 6.0,
+    "js": "const card = document.querySelector('.ai-pane .ai-f'); const field = card.querySelector('.ai-f-note-in'); field.value = 'reproduced against the lab FTP'; field.dispatchEvent(new Event('input', {bubbles: true})); const sel = card.querySelector('.ai-f-triage-set select'); sel.value = 'confirmed'; sel.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "caption": "Your triage — two nullable columns the agent never writes, and the report reads them",
+    "wait": ".ai-pane .ai-f.triaged .ai-f-note",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 6.0,
+    "js": "const s = document.querySelector('.ai-pane .ai-v-select'); s.value = 'phase'; s.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "caption": "Grouped by phase — a finding carries none, so the buckets say what the store does hold",
+    "wait": ".ai-pane .ai-v-group .ai-gap",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 4.5,
+    "js": "document.querySelector('.ai-knock button.deny').click(); true",
+    "caption": "Denied — refused by operator, and the run carries on without the action",
+    "wait": "!document.querySelector('.ai-knock')",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "note": "Setup. The pane goes when the grace period ends, which is how this waits for a finished run without asking the service directly.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.5,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "!document.querySelector('.ai-pane')",
+    "timeout": 300
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "timeout": 60
+  },
+  {
+    "hold": 5.0,
+    "js": "document.querySelector('#ai-form .ai-form-nav button[data-panel=\"service\"]').click(); true",
+    "caption": "Finished — Show, Report, and the three views, for a run the manager has let go of",
+    "wait": "#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"]",
+    "timeout": 60,
+    "settle": 1.8
+  },
+  {
+    "hold": 5.5,
+    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"all\"] button[data-view=\"path\"]').click(); true",
+    "caption": "Across all campaigns — every run in the store, with its counts and its spend",
+    "wait": "#ai-detail .ai-v-table tbody tr",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "hold": 5.5,
+    "js": "document.querySelector('#ai-detail .ai-tab[data-tab=\"llm\"]').click(); true",
+    "caption": "Every link that ever answered — a fallback is visible even if it only served once",
+    "wait": "#ai-detail .ai-v-list li",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.8,
+    "js": "document.querySelector('#ai-form .ai-form-nav button[data-panel=\"service\"]').click(); true",
+    "wait": "#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"]",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Show on the finished run: the pane and its tabs come back and stay, instead of the twelve seconds of grace a run that ended under the operator's nose gets.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "const rows = [...document.querySelectorAll('#ai-detail div')]; const r = rows.find(d => d.querySelector('.ai-v-buttons[data-run=\"{{RUN_ID}}\"]')); [...r.querySelectorAll('button')].find(b => b.textContent === 'Show').click(); true",
+    "wait": ".ai-pane .ai-tab",
+    "timeout": 60
+  },
+  {
+    "hold": 7.0,
+    "js": "closePanel(); document.querySelector('.ai-pane').style.setProperty('--ai-pane-h', '520px'); document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('.ai-pane .ai-tab[data-tab=\"path\"]').click(); true",
+    "caption": "A finished campaign back in the pane, with its tabs — Pause and Stop grey out, ✕ is the way out",
+    "wait": ".ai-tree .ai-node",
+    "timeout": 60,
+    "settle": 2.0
+  }
+]

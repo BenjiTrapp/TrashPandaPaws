@@ -39,6 +39,13 @@ def _probe_fts5(conn: sqlite3.Connection) -> bool:
 _ADDED_COLUMNS = (
     ("findings", "evidence", "TEXT"),
     ("findings", "proof_basis", "TEXT"),
+    # The operator's own triage, set from the findings view. Nullable and
+    # written by nobody but the operator: NULL is "never triaged", which
+    # has to stay distinguishable from a triage that concluded nothing.
+    # The agent never reads or writes these, so a store that predates them
+    # loses nothing by having them added empty.
+    ("findings", "triage_status", "TEXT"),
+    ("findings", "triage_note", "TEXT"),
 )
 
 

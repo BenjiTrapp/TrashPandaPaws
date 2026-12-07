@@ -10,6 +10,7 @@ in the browser is checked by hand against a running C2.
 """
 
 import os
+import json
 import re
 import shutil
 import sys
@@ -1135,6 +1136,873 @@ class TestTheFallbackChainIsVisible(unittest.TestCase):
 
     def test_a_single_provider_is_not_dressed_up_as_a_chain(self):
         self.assertRegex(self.js, r"fallbacks[\s\S]{0,200}length")
+
+
+# ── The campaign canvas: the half that decides content ──
+#
+# The renderer is split so that the half deciding *content* can be run
+# without a browser, because that is where every label and every edge
+# lives. These run that half under node against a layout the real
+# `software/agent/graph.py` produced, so a shape change on either side
+# fails here rather than in the browser.
+#
+# The agent.js helpers come from `test_agent_views`, which already
+# extracts named functions and consts out of that file; this module's own
+# `_run_in_node` reads the page's inline script instead, and two copies of
+# one harness is one copy too many.
+
+
+def _layout(**over):
+    """A layout from the real producer: every kind and every family in it."""
+    from software.agent import graph
+    from software.agent.store import queries
+    from software.tests.test_agent_graph import _conn, _full_campaign
+
+    conn = _conn()
+    try:
+        rows = _full_campaign(conn)
+        # So that every node is reached by some edge with nothing switched
+        # off: the engagement goal's only citation points into the other
+        # campaign, and a goal nothing on this canvas reaches was never
+        # stranded by the filter.
+        queries.add_citation(conn, rows["engagement"], "finding",
+                             rows["findings"][1])
+        for key, value in over.items():
+            rows[key] = value
+        return graph.campaign(conn, rows["run_id"]), rows
+    finally:
+        conn.close()
+
+
+class TestTheGraphDrawList(unittest.TestCase):
+    """The draw list, the strand walk and the pan-zoom arithmetic."""
+
+    NAMES = ["graphReached", "graphStranded", "graphDrawList",
+             "graphScreenToWorld", "graphWorldToScreen", "graphZoomAt",
+             "graphFitAll"]
+    CONSTS = ["GRAPH_ZOOM", "GRAPH_ROOTS"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.layout, cls.rows = _layout()
+
+    def run_js(self, call):
+        from software.tests.test_agent_views import _run_in_node
+        return _run_in_node(self.NAMES, self.CONSTS, call)
+
+    def draw(self, state="{}", layout=None):
+        return self.run_js("graphDrawList(%s, %s)"
+                           % (json.dumps(layout or self.layout), state))
+
+    def test_every_node_and_edge_of_a_layout_reaches_the_draw_list(self):
+        drawn = self.draw()
+        self.assertEqual(len(drawn["nodes"]), len(self.layout["nodes"]))
+        self.assertEqual(len(drawn["edges"]), len(self.layout["edges"]))
+        self.assertEqual([label["text"] for label in drawn["labels"]],
+                         [edge["label"] for edge in self.layout["edges"]])
+        self.assertEqual([node["title"] for node in drawn["nodes"]],
+                         [node["title"] for node in self.layout["nodes"]])
+        for node in drawn["nodes"]:
+            self.assertIn("k-" + node["kind"], node["cls"])
+            self.assertFalse(node["dim"],
+                             "nothing is dim with no family switched off")
+
+    def test_every_edge_carries_its_family_and_its_style_as_a_class(self):
+        for edge in self.draw()["edges"]:
+            self.assertIn("f-" + edge["family"], edge["cls"])
+            self.assertRegex(edge["cls"], r"s-(solid|dashed|dotted)")
+            self.assertRegex(edge["d"], r"^M[-\d.]+ [-\d.]+ C")
+
+    def test_switching_a_family_off_strands_exactly_the_right_nodes(self):
+        stranded = set(self.run_js('graphStranded(%s, {"cites": true})'
+                                   % json.dumps(self.layout)))
+        expected = {node["id"] for node in self.layout["nodes"]
+                    if node["kind"] in ("goal", "elsewhere")}
+        self.assertEqual(stranded, expected)
+        drawn = self.draw('{off: {"cites": true}}')
+        self.assertEqual({n["id"] for n in drawn["nodes"] if n["dim"]},
+                         expected)
+        self.assertEqual([e for e in drawn["edges"]
+                          if e["family"] == "cites"], [])
+
+    def test_switching_everything_off_leaves_the_run_and_the_authorisation(self):
+        off = {family["id"]: True for family in self.layout["families"]}
+        stranded = set(self.run_js("graphStranded(%s, %s)"
+                                   % (json.dumps(self.layout),
+                                      json.dumps(off))))
+        standing = {node["id"] for node in self.layout["nodes"]
+                    if node["id"] not in stranded}
+        self.assertEqual(
+            {node["kind"] for node in self.layout["nodes"]
+             if node["id"] in standing},
+            {"run", "authorisation"})
+
+    def test_a_node_no_edge_ever_reached_is_not_called_stranded(self):
+        # A goal met with nothing cited has no edge at all. Dimming it on
+        # first paint would mark a verdict nobody has supported as though
+        # the operator had hidden it.
+        layout = {"world": {"width": 400, "height": 200},
+                  "families": [], "edges": [],
+                  "nodes": [{"id": "run-1", "kind": "run", "x": 0, "y": 0,
+                             "w": 10, "h": 10, "title": "r", "lines": [],
+                             "badge": "run", "accent": "none", "gap": None,
+                             "detail": {}},
+                            {"id": "goal-1", "kind": "goal", "x": 50, "y": 0,
+                             "w": 10, "h": 10, "title": "g", "lines": [],
+                             "badge": "goal", "accent": "ok", "gap": None,
+                             "detail": {}}]}
+        self.assertEqual(self.run_js("graphStranded(%s, {})"
+                                     % json.dumps(layout)), [])
+        self.assertEqual([n["dim"] for n in self.draw("{}", layout)["nodes"]],
+                         [False, False])
+
+    def test_screen_to_world_and_back_round_trip(self):
+        got = self.run_js(
+            "[[{s:1,x:0,y:0}, 10, 20], [{s:0.4,x:-120,y:35}, 311, 7],"
+            " [{s:2.2,x:640,y:-480}, 0, 0]].map(function(c){"
+            " const w = graphScreenToWorld(c[0], c[1], c[2]);"
+            " const back = graphWorldToScreen(c[0], w.x, w.y);"
+            " return [Math.abs(back.x - c[1]), Math.abs(back.y - c[2])]; })")
+        for dx, dy in got:
+            self.assertLess(dx, 1e-9)
+            self.assertLess(dy, 1e-9)
+
+    def test_the_zoom_is_clamped_at_both_ends(self):
+        got = self.run_js(
+            "(function(){ let inward = {s:1,x:0,y:0}, outward = {s:1,x:0,y:0};"
+            " for(let i = 0; i < 10; i++){"
+            "   inward = graphZoomAt(inward, 400, 300, 1.5);"
+            "   outward = graphZoomAt(outward, 400, 300, 1/1.5); }"
+            " return [inward.s, outward.s, GRAPH_ZOOM.min, GRAPH_ZOOM.max];"
+            "})()")
+        self.assertEqual(got[0], got[3])
+        self.assertEqual(got[1], got[2])
+
+    def test_zooming_keeps_the_point_under_the_cursor(self):
+        got = self.run_js(
+            "[1.12, 1/1.12, 1.9].map(function(k){"
+            " const cam = {s:0.8, x:-140, y:55};"
+            " const before = graphScreenToWorld(cam, 310, 190);"
+            " const after = graphScreenToWorld("
+            "   graphZoomAt(cam, 310, 190, k), 310, 190);"
+            " return [Math.abs(after.x - before.x),"
+            "         Math.abs(after.y - before.y)]; })")
+        for dx, dy in got:
+            self.assertLess(dx, 1e-9)
+            self.assertLess(dy, 1e-9)
+
+    def test_fit_all_puts_a_world_inside_a_viewport(self):
+        got = self.run_js(
+            "[[{width: 3000, height: 400}, 900, 500],"
+            " [{width: 400, height: 4000}, 900, 500],"
+            " [{width: 1250, height: 4700}, 820, 430]].map(function(c){"
+            " const cam = graphFitAll(c[0], c[1], c[2]);"
+            " const tl = graphWorldToScreen(cam, 0, 0);"
+            " const br = graphWorldToScreen(cam, c[0].width, c[0].height);"
+            " return [cam.s, tl.x, tl.y, br.x, br.y, c[1], c[2]]; })")
+        for scale, left, top, right, bottom, vw, vh in got:
+            self.assertGreater(scale, 0)
+            self.assertLessEqual(scale, 2.2)
+            self.assertGreaterEqual(round(left, 6), 0)
+            self.assertGreaterEqual(round(top, 6), 0)
+            self.assertLessEqual(round(right, 6), vw)
+            self.assertLessEqual(round(bottom, 6), vh)
+
+    def test_fit_all_survives_a_world_with_one_node(self):
+        # Review Focus 1: the empty campaign's two-card world. No division
+        # by zero, and a scale the wheel could also have reached.
+        from software.agent import graph
+        from software.agent.store import queries
+        from software.tests.test_agent_graph import _conn, _run
+
+        conn = _conn()
+        self.addCleanup(conn.close)
+        empty = graph.campaign(conn, _run(conn))
+        got = self.run_js(
+            "[graphFitAll(%s, 900, 500), graphFitAll({width:0,height:0},"
+            " 900, 500), graphFitAll(null, 900, 500)]"
+            % json.dumps(empty["world"]))
+        for cam in got:
+            for value in (cam["s"], cam["x"], cam["y"]):
+                self.assertTrue(isinstance(value, (int, float)))
+                self.assertEqual(value, value)      # not NaN
+        self.assertGreaterEqual(got[0]["s"], 0.35)
+        self.assertLessEqual(got[0]["s"], 2.2)
+
+    def test_zooming_out_after_fit_all_does_not_zoom_in(self):
+        # Found by the final review. Fit-all is deliberately allowed past
+        # the wheel's own minimum, because a campaign larger than the pane
+        # has to be able to shrink to fit. `graphZoomAt` clamped both
+        # ends, so from a fitted large campaign both zoom controls and
+        # both wheel directions landed on GRAPH_ZOOM.min -- and "zoom out"
+        # made the drawing 3.8 times bigger.
+        got = self.run_js(
+            "(function(){ const world = {width: 1250, height: 4700};"
+            " const fit = graphFitAll(world, 820, 430);"
+            " const out = graphZoomAt(fit, 410, 215, 1 / 1.25);"
+            " const back = graphZoomAt(out, 410, 215, 1.25);"
+            " const far = Array.from({length: 30}).reduce(function(c){"
+            "   return graphZoomAt(c, 410, 215, 1.25); }, fit);"
+            " return [fit.s, out.s, back.s, far.s]; })()")
+        fit, out, back, far = got
+        self.assertLess(fit, 0.35, "the fixture no longer fits below the "
+                                   "wheel's minimum, so this proves nothing")
+        self.assertLessEqual(out, fit,
+                             "zooming out from a fitted large campaign "
+                             "made it bigger")
+        self.assertGreater(back, out, "zooming in from a fitted large "
+                                      "campaign does nothing")
+        self.assertEqual(far, 2.2, "zooming in no longer reaches the ceiling")
+
+    def test_the_zoom_bounds_are_the_ones_the_module_names(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn("min: 0.35", _const("GRAPH_ZOOM"))
+        self.assertIn("max: 2.2", _const("GRAPH_ZOOM"))
+
+    def test_the_pure_half_touches_no_browser(self):
+        from software.tests.test_agent_views import _function
+        for name in self.NAMES:
+            body = _function(name)
+            for forbidden in ("document", "window", "innerHTML",
+                              "getElementById"):
+                self.assertNotIn(forbidden, body,
+                                 "%s reaches for the browser, so it cannot "
+                                 "be checked without one" % name)
+
+
+# ── The fifth tab ──
+
+
+def _graph_block():
+    """The canvas's own stretch of agent.js, between two headings."""
+    js = AGENT_JS.read_text()
+    start = js.index("// \u2500\u2500 The campaign canvas:")
+    end = js.index("// \u2500\u2500 The path \u2500\u2500", start)
+    return js[start:end]
+
+
+class TestTheGraphTab(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+        cls.css = AGENT_CSS.read_text()
+        cls.layout, cls.rows = _layout()
+
+    def run_js(self, names, consts, call):
+        from software.tests.test_agent_views import _run_in_node
+        return _run_in_node(names, consts, call)
+
+    def test_the_strip_has_five_tabs_and_stream_is_still_default(self):
+        from software.tests.test_agent_views import _js_list
+        self.assertEqual(_js_list("TABS"),
+                         ["stream", "path", "findings", "llm", "graph"])
+
+    def test_the_fifth_tab_has_a_label_and_a_sentence(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn('graph: "Graph"', _const("TAB_LABELS"))
+        self.assertRegex(_const("TAB_HELP"), r"graph:\s*\"[^\"]{20,}\"")
+
+    def test_both_the_pane_and_the_panel_carry_the_fifth_tab(self):
+        from software.tests.test_agent_views import _function
+        # The pane's strip is the whole of TABS, so the fifth rides along.
+        self.assertIn("kinds || TABS", _function("tabStrip"))
+        # The panel's strip and the per-run buttons name their kinds.
+        for name in ("viewBar", "viewButtons"):
+            self.assertIn('"graph"', _function(name),
+                          "%s does not offer the canvas, so a finished "
+                          "campaign cannot be drawn" % name)
+
+    def test_the_view_state_keeps_the_viewport_and_the_filter(self):
+        from software.tests.test_agent_views import _function
+        state = _function("newGraphState")
+        for field in ("cam", "off", "sel", "hash"):
+            self.assertIn(field + ":", state)
+        self.assertIn("newGraphState()", _function("newView"))
+
+    def test_the_state_control_offers_exactly_what_the_store_takes(self):
+        from software.agent.store import queries
+        from software.tests.test_agent_views import _js_list
+        self.assertEqual(_js_list("GOAL_STATES"), list(queries.GOAL_STATES))
+
+    def test_every_state_has_a_sentence_saying_what_it_means(self):
+        from software.agent.store import queries
+        from software.tests.test_agent_views import _const
+        helps = re.findall(r'"([a-z-]+)":', _const("GOAL_HELP"))
+        self.assertEqual(sorted(helps), sorted(queries.GOAL_STATES))
+
+    def test_the_canvas_can_change_a_goals_state(self):
+        # Setting a goal is not done here -- that is the Findings band --
+        # but answering one while looking at the canvas is what an
+        # operator wants, so the detail panel of a goal node offers the
+        # closed list and posts it.
+        from software.tests.test_agent_views import _function
+        detail = _function("graphGoalControls")
+        self.assertIn("GOAL_STATES", detail)
+        self.assertIn("setGoalState(", detail)
+        self.assertIn("goalWrite(", _function("setGoalState"))
+
+    def test_an_elsewhere_stub_opens_the_run_it_names(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphOpenRun(", _function("graphDetailFill"))
+        opener = _function("graphOpenRun")
+        self.assertIn("openViewPanel(", opener)
+        self.assertIn("loadView(", opener)
+
+    def test_server_py_names_nothing_of_the_canvas(self):
+        # The existing fence, widened to this round: server.py may not
+        # carry the agent layer's markup, handlers or function names.
+        source = SERVER_PY.read_text()
+        for name in ("drawGraph", "graphDrawList", "graphFitAll", "svgEl",
+                     "ai-g-", "ai-mini", "ai-leg", "ai-goal"):
+            self.assertNotIn(name, source)
+
+    def test_no_svg_text_goes_through_inner_html(self):
+        # Comments stripped: the block's own heading explains why innerHTML
+        # is barred here, and the fence is about the code.
+        code = re.sub(r"//.*$", "", _graph_block(), flags=re.M)
+        self.assertFalse("innerHTML" in code,
+                         "the canvas writes markup; node titles carry "
+                         "hostnames and finding data from the target "
+                         "network")
+        from software.tests.test_agent_views import _function
+        builder = _function("svgEl")
+        self.assertIn("createElementNS", builder)
+        self.assertIn("textContent", builder)
+
+    def test_the_legend_lists_one_toggle_per_family_with_its_basis(self):
+        from software.tests.test_agent_views import _function
+        legend = _function("graphLegend")
+        self.assertIn("families", legend)
+        self.assertIn(".label", legend)
+        self.assertIn(".basis", legend)
+        self.assertIn("checkbox", legend)
+        self.assertIn("v.graph.off", legend)
+
+    def test_an_unchanged_hash_does_not_redraw(self):
+        got = self.run_js(
+            ["graphShouldDraw"], [],
+            '[graphShouldDraw({hash: "abc"}, {hash: "abc"}, true),'
+            ' graphShouldDraw({hash: "abc"}, {hash: "def"}, true),'
+            ' graphShouldDraw({hash: "abc"}, {hash: "abc"}, false),'
+            ' graphShouldDraw({hash: ""}, null, true)]')
+        self.assertEqual(got, [False, True, True, False])
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphShouldDraw(", _function("renderView"))
+
+    def test_the_transform_and_the_filter_survive_a_redraw(self):
+        grown = dict(self.layout)
+        grown["world"] = {"width": 9000, "height": 9000}
+        got = self.run_js(
+            ["graphFitAll", "graphCamFor"], ["GRAPH_ZOOM"],
+            '[graphCamFor({cam: {s: 1.4, x: -220, y: 60}, off: {"cites": true}},'
+            ' %s, 820, 430), graphCamFor({cam: null, off: {}}, %s, 820, 430)]'
+            % (json.dumps(grown), json.dumps(grown)))
+        self.assertEqual(got[0], {"s": 1.4, "x": -220, "y": 60},
+                         "a world that grew refitted under the operator's "
+                         "cursor")
+        self.assertNotEqual(got[1]["s"], 1.4)
+
+    def test_a_campaign_with_no_tasks_renders_without_throwing(self):
+        # Review Focus 1, as far as node reaches: the draw list, the
+        # camera and the focus order over a campaign that died at launch.
+        from software.agent import graph
+        from software.tests.test_agent_graph import _conn, _run
+        conn = _conn()
+        self.addCleanup(conn.close)
+        empty = graph.campaign(conn, _run(conn))
+        got = self.run_js(
+            ["graphReached", "graphStranded", "graphDrawList", "graphFitAll",
+             "graphCamFor", "graphTabOrder", "graphScreenToWorld"],
+            ["GRAPH_ZOOM", "GRAPH_ROOTS"],
+            '(function(){ const l = %s;'
+            ' return {list: graphDrawList(l, {off: {}, sel: null}),'
+            '         cam: graphCamFor({cam: null}, l, 820, 430),'
+            '         order: graphTabOrder(l)}; })()'
+            % json.dumps(empty))
+        self.assertEqual(len(got["list"]["nodes"]), 2)
+        self.assertEqual(got["list"]["edges"], [])
+        self.assertEqual(got["list"]["labels"], [])
+        self.assertGreater(got["cam"]["s"], 0)
+        self.assertEqual(len(got["order"]), 2)
+
+    def test_the_keyboard_reaches_every_node_in_rank_order(self):
+        order = self.run_js(["graphTabOrder"], [],
+                            "graphTabOrder(%s)" % json.dumps(self.layout))
+        at = {n["id"]: n for n in self.layout["nodes"]}
+        self.assertEqual(sorted(order), sorted(at))
+        places = [(at[nid]["x"], at[nid]["y"]) for nid in order]
+        self.assertEqual(places, sorted(places),
+                         "the focus order does not run left to right and "
+                         "then down, so tabbing through the canvas jumps")
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphTabOrder(", _function("graphPaint"))
+        self.assertIn("tabindex", _function("graphCard"))
+        self.assertIn("Enter", _function("graphCard"))
+
+    def test_the_canvas_keeps_following_the_run_once_it_is_clicked(self):
+        # The canvas's own <svg> takes focus so the arrow keys can pan it.
+        # The poll's guard against redrawing under a typing operator has
+        # to be about fields, or clicking the canvas would stop the one
+        # tab that is supposed to follow the campaign.
+        from software.tests.test_agent_views import _function
+        poll = _function("pollView")
+        self.assertIn("host.contains(document.activeElement)", poll)
+        for field in ("INPUT", "TEXTAREA", "SELECT"):
+            self.assertIn(field, poll)
+        self.assertIn('tabindex: "0"', _function("drawGraph"))
+
+    def test_the_heavy_text_is_fetched_and_not_polled(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("aiCall(", _function("graphFetch"))
+        for route in ("/findings", "/llm", "/path"):
+            self.assertTrue(route in _function("graphDetailRoute"),
+                            "the detail panel does not reach %s, so some "
+                            "card's own text has nowhere to come from"
+                            % route)
+        # And the poll's own answer carries none of it: the layout's nodes
+        # name a table and an id for the capped kinds and nothing more.
+        from software.agent import graph
+        for node in self.layout["nodes"]:
+            if node["kind"] in graph._FETCHED_KINDS:
+                self.assertNotIn("facts", node["detail"])
+
+    def test_a_card_stripped_of_its_facts_has_a_route_to_fill_it(self):
+        # Found by the final review: `detection`, `elsewhere` and `phase`
+        # were marked as fetched -- so `_Canvas.node` dropped their facts
+        # from the poll -- while no branch of the fetch matched them. Two
+        # had an empty detail panel for good and the phase card printed
+        # "the path answer carries no row for this card" after spending a
+        # request. The pairing is what this holds, over every card of a
+        # real layout, in both directions.
+        routes = self.run_js(
+            ["graphDetailRoute"], [],
+            "%s.nodes.map(function(n){"
+            " return [n.kind, n.detail.fetched === true,"
+            "         graphDetailRoute(4, n.detail)]; })"
+            % json.dumps(self.layout))
+        self.assertTrue(routes)
+        for kind, fetched, route in routes:
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    fetched, route is not None,
+                    "%s is %s and its route is %r" % (
+                        kind, "stripped of its facts" if fetched
+                        else "carrying its facts", route))
+        self.assertTrue([r for r in routes if r[1]],
+                        "no card in this layout is fetched at all, so this "
+                        "fence guards nothing")
+
+    def test_a_fetched_card_finds_its_own_row_in_the_answer(self):
+        # The other half: a route that answers, and a reader that finds
+        # the row in it. Run against the real `views.findings` answer.
+        from software.agent import views
+        from software.tests.test_agent_graph import _conn, _full_campaign
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rows = _full_campaign(conn)
+        answer = views.findings(conn, run_id=rows["run_id"])
+        card = [n for n in self.layout["nodes"]
+                if n["kind"] == "finding"][0]
+        found = _run_with_dom(
+            ["graphFindingText", "evidenceBox", "h", "addKids"], [],
+            "(function(){ const slot = new El('div');"
+            " graphFindingText(slot, %s, %d);"
+            " return texts(tree(slot)); })()"
+            % (json.dumps(answer),
+               answer["findings"][0]["id"]))
+        self.assertTrue(found)
+        self.assertFalse(any("no longer in the store" in t for t in found),
+                         "the reader did not find the row the route "
+                         "serves: %r" % found)
+        self.assertTrue(card["detail"]["finding_id"])
+
+    def test_the_canvas_reaches_the_service_only_through_the_choke_point(self):
+        block = _graph_block()
+        self.assertNotIn("fetch(", block)
+        self.assertIn("aiCall(", block)
+
+    def test_the_canvas_brings_no_library(self):
+        block = _graph_block()
+        for forbidden in ("<script", "d3.", "cytoscape", "vis.", "mermaid",
+                          "require("):
+            self.assertNotIn(forbidden, block)
+
+    def test_every_class_the_canvas_wears_has_a_rule(self):
+        worn = set()
+        for literal in re.findall(r'class: "([^"]+)"', _graph_block()):
+            for token in literal.replace("+", " ").split():
+                if token.startswith(("ai-g-", "ai-goal", "ai-mini",
+                                     "ai-leg")):
+                    worn.add(token)
+        self.assertGreater(len(worn), 8,
+                           "only %d canvas classes found, so this reader "
+                           "has stopped finding them" % len(worn))
+        styled = set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                                re.sub(r"/\*.*?\*/", "", self.css,
+                                       flags=re.S)))
+        self.assertEqual(sorted(worn - styled), [],
+                         "the canvas wears classes no rule draws")
+
+    def test_the_kinds_and_the_accents_the_layout_sends_are_all_drawn(self):
+        from software.agent import graph
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        for kind in graph.NODE_KINDS:
+            self.assertIn(".k-%s" % kind, rules,
+                          "the canvas draws a %s node and the sheet has no "
+                          "rule for it" % kind)
+        for accent in sorted({n["accent"] for n in self.layout["nodes"]}):
+            self.assertIn(".a-%s" % accent, rules)
+        for family in graph.FAMILIES:
+            self.assertIn(".f-%s" % family["id"], rules)
+
+
+# ── The Goals band, built and walked ──
+#
+# A goal is operator work, so it belongs beside the findings rather than
+# inside the canvas's chrome. These run the band's own builders under node
+# against a DOM stub thin enough to read: `h()` writes through
+# `textContent` and nothing else, and walking the tree it produces is the
+# only way to claim that a goal whose text is markup arrives as text.
+
+_DOM_STUB = r"""
+const made = [];
+class El {
+  constructor(tag){
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.className = ''; this.children = []; this.attrs = {};
+    this.style = {setProperty: function(){}};
+    this._text = ''; this.events = [];
+    this.value = ''; this.checked = false; this.disabled = false;
+    this.clientWidth = 800; this.clientHeight = 360;
+    const self = this;
+    const worn = new Set();
+    this.classList = {
+      add: function(c){ worn.add(c); },
+      remove: function(c){ worn.delete(c); },
+      contains: function(c){ return worn.has(c); },
+      toggle: function(c, on){ if(on) worn.add(c); else worn.delete(c); },
+    };
+  }
+  set textContent(v){ this._text = String(v); this.children = []; }
+  get textContent(){ return this._text; }
+  setAttribute(k, v){ this.attrs[k] = String(v); }
+  getAttribute(k){ return this.attrs[k] == null ? null : this.attrs[k]; }
+  appendChild(c){ this.children.push(c); c.parentElement = this; return c; }
+  addEventListener(name, fn){ this.events.push(name); this['on' + name] = fn; }
+  removeEventListener(){}
+  getBoundingClientRect(){ return {left: 0, top: 0, width: 800, height: 360}; }
+  querySelector(){ return null; }
+  querySelectorAll(){ return []; }
+  focus(){}
+  contains(){ return false; }
+}
+const document = {
+  createElement: function(t){ const e = new El(t); made.push(e); return e; },
+  createElementNS: function(ns, t){ const e = new El(t); made.push(e); return e; },
+  createTextNode: function(s){
+    return {nodeType: 3, tagName: '#text', textContent: String(s),
+            children: []};
+  },
+  getElementById: function(){ return null; },
+  querySelector: function(){ return null; },
+  querySelectorAll: function(){ return []; },
+  activeElement: null,
+  addEventListener: function(){}, removeEventListener: function(){},
+};
+const window = {innerHeight: 900, addEventListener: function(){}};
+const guard = function(fn){ return fn; };
+const report = function(){};
+const notify = function(){};
+const sent = [];
+const aiCall = async function(path, opts){
+  sent.push({path: path, body: (opts || {}).body || null,
+             method: (opts || {}).method || 'GET'});
+  return {ok: true, status: 200, data: {goals: [], counts: {}}};
+};
+const reasonOf = function(){ return 'no'; };
+function tree(el){
+  if(el == null || el === false) return null;
+  if(el.nodeType === 3) return {tag: '#text', text: el.textContent};
+  return {tag: el.tagName, cls: el.className, attrs: el.attrs,
+          text: el._text, kids: (el.children || []).map(tree)};
+}
+function texts(node, out){
+  out = out || [];
+  if(!node) return out;
+  if(node.text) out.push(node.text);
+  (node.kids || []).forEach(function(k){ texts(k, out); });
+  return out;
+}
+function tags(node, out){
+  out = out || [];
+  if(!node) return out;
+  if(node.tag) out.push(node.tag);
+  (node.kids || []).forEach(function(k){ tags(k, out); });
+  return out;
+}
+"""
+
+
+def _run_with_dom(names, consts, call, extra=""):
+    """Run agent.js builders under node against the stub above."""
+    import subprocess
+
+    from software.tests.test_agent_views import _const, _function
+
+    script = (_DOM_STUB + extra
+              + "".join(_const(c) for c in consts)
+              + "".join(_function(n) for n in names)
+              + "process.stdout.write(JSON.stringify(%s));\n" % call)
+    done = subprocess.run(["node", "-e", script], capture_output=True,
+                          text=True, timeout=30)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr[-2000:])
+    return json.loads(done.stdout)
+
+
+_NASTY = "<img src=x onerror=1>|`\nsecond line"
+
+
+def _goal(**over):
+    row = {"id": 7, "run_id": 4, "text": "Prove the public FTP service",
+           "state": "open", "note": None, "set_by": "operator",
+           "created_at": "2026-12-07T09:00:00+00:00", "decided_at": None,
+           "scope": "run", "citations": []}
+    row.update(over)
+    return row
+
+
+def _goals_answer(*goals):
+    from software.agent.store import queries
+    counts = {state: 0 for state in queries.GOAL_STATES}
+    for goal in goals:
+        counts[goal["state"]] = counts.get(goal["state"], 0) + 1
+    return {"run_id": 4, "goals": list(goals), "counts": counts,
+            "states": list(queries.GOAL_STATES),
+            "citation_kinds": list(queries.CITATION_KINDS), "gaps": []}
+
+
+def _goals_block():
+    """The Goals band's own stretch of agent.js, between two headings."""
+    js = AGENT_JS.read_text()
+    start = js.index("// \u2500\u2500 Goals, where their evidence is")
+    end = js.index("// \u2500\u2500 The findings \u2500\u2500", start)
+    return js[start:end]
+
+
+class TestTheGoalsBand(unittest.TestCase):
+    BAND = ["goalsBand", "goalRow", "goalAddRow", "goalCiteControl",
+            "goalScopeLabel", "goalStateChip", "goalsSummary", "goalShort",
+            "pick", "h", "addKids"]
+    CONSTS = ["GOAL_STATES", "GOAL_HELP", "GOAL_SHORT"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+
+    def band(self, answer, extra=""):
+        return _run_with_dom(
+            self.BAND, self.CONSTS,
+            "tree(goalsBand({rid: 4, goals: %s, goalText: %s, goalNote: \"\","
+            " goalBusy: false, goalScope: \"run\", citing: {}}, new El(\"div\")))"
+            % (json.dumps(answer), json.dumps(extra)))
+
+    def test_the_findings_tab_carries_a_goals_band(self):
+        from software.tests.test_agent_views import _function
+        draw = _function("drawFindings")
+        self.assertIn("goalsBand(", draw)
+        at = draw.index("goalsBand(")
+        self.assertLess(at, draw.index("groupFindings("),
+                        "the band is drawn below the findings list, and "
+                        "a goal is answered while reading them")
+
+    def test_the_band_draws_a_goal_with_its_state_and_its_citations(self):
+        answer = _goals_answer(_goal(
+            state="met", decided_at="2026-12-07T10:00:00+00:00",
+            citations=[{"id": 1, "kind": "finding", "ref_id": 3,
+                        "run_id": 4, "label": "service \u00b7 10.0.1.5",
+                        "present": True},
+                       {"id": 2, "kind": "task", "ref_id": 9, "run_id": 9,
+                        "label": None, "present": False}]))
+        shown = " ".join(_run_with_dom(
+            self.BAND, self.CONSTS,
+            "texts(tree(goalsBand({rid: 4, goals: %s, goalText: \"\","
+            " goalNote: \"\", goalBusy: false, goalScope: \"run\", citing: {}},"
+            " new El(\"div\"))))" % json.dumps(answer)))
+        self.assertIn("Prove the public FTP service", shown)
+        self.assertIn("met", shown)
+        self.assertIn("service \u00b7 10.0.1.5", shown)
+        self.assertIn("no longer", shown.lower(),
+                      "a citation whose row is gone is not said to be gone")
+
+    def test_a_state_the_service_refuses_is_not_offered(self):
+        from software.agent.store import queries
+        offered = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " const out = []; (function walk(n){ if(!n) return;"
+            "   if(n.tag === 'OPTION' && n.attrs && n.attrs.value)"
+            "     out.push(n.attrs.value);"
+            "   (n.kids||[]).forEach(walk); })(t); return out; })()"
+            % json.dumps(_goals_answer(_goal())))
+        for state in queries.GOAL_STATES:
+            self.assertIn(state, offered)
+        for refused in ("partially", "done", "unmet"):
+            self.assertNotIn(refused, offered)
+
+    def test_a_typed_goal_survives_a_poll(self):
+        # The same guarantee v.notes has: the typed text is in the view's
+        # state, and the band reads it back from there when it is rebuilt.
+        from software.tests.test_agent_views import _function
+        adder = _function("goalAddRow")
+        self.assertIn("v.goalText", adder)
+        self.assertIn("v.goalNote", adder)
+        # And the input handler does not redraw, so a poll arriving
+        # mid-sentence cannot move the caret either.
+        self.assertNotIn("renderView(", adder)
+        self.assertIn("goalText:", _function("newView"))
+        shown = self.band(_goals_answer(), extra="half a sentence")
+        self.assertIn("half a sentence", json.dumps(shown),
+                      "the band does not put the typed text back in its "
+                      "field, so a poll loses it")
+
+    def test_goal_text_from_the_target_network_never_reaches_inner_html(self):
+        # Review Focus 3. A goal's text is the operator's, but a citation
+        # label carries a hostname and a finding type, and both ride the
+        # same path to the screen.
+        answer = _goals_answer(_goal(text=_NASTY, citations=[
+            {"id": 1, "kind": "finding", "ref_id": 3, "run_id": 4,
+             "label": _NASTY, "present": True}]))
+        walked = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " return {texts: texts(t), tags: tags(t)}; })()"
+            % json.dumps(answer))
+        self.assertTrue(any(_NASTY in t for t in walked["texts"]),
+                        "the goal's own text never reaches the screen")
+        self.assertNotIn("IMG", walked["tags"],
+                         "an element was built out of the goal's text")
+        code = re.sub(r"//.*$", "", _goals_block(), flags=re.M)
+        self.assertFalse("innerHTML" in code)
+
+    def test_citing_the_row_being_read_is_one_click(self):
+        from software.tests.test_agent_views import _function
+        row = _function("findingRow")
+        self.assertIn("goalCiteControl(", row)
+        # With one goal in scope the control is a button, so citing the
+        # row being read is a single click and not a menu.
+        one = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: 4, goals: %s,"
+            " citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return {tags: tags(t), texts: texts(t)}; })()"
+            % json.dumps(_goals_answer(_goal())))
+        self.assertIn("BUTTON", one["tags"])
+        self.assertNotIn("SELECT", one["tags"])
+        self.assertTrue(any("ite" in t for t in one["texts"]),
+                        "the control does not say what it does: %r"
+                        % one["texts"])
+
+    def test_with_several_goals_the_control_names_each_one(self):
+        many = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: 4, goals: %s,"
+            " citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return {tags: tags(t), texts: texts(t)}; })()"
+            % json.dumps(_goals_answer(
+                _goal(), _goal(id=8, text="Reach the domain controller"))))
+        self.assertIn("SELECT", many["tags"])
+        self.assertTrue(any("domain controller" in t
+                            for t in many["texts"]))
+
+    def test_the_cite_control_offers_only_goals_that_may_cite_this_row(self):
+        # Found by the final review: in the store-wide findings panel the
+        # control listed every goal in the store, including goals pinned
+        # to other campaigns, whose only possible answer is the service's
+        # 400 for a read across engagements.
+        answer = _goals_answer(
+            _goal(id=7, run_id=4, scope="run", text="this run's"),
+            _goal(id=8, run_id=9, scope="run", text="another run's"),
+            _goal(id=9, run_id=None, scope="engagement",
+                  text="the engagement's"))
+        shown = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: null,"
+            " goals: %s, citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return texts(t); })()" % json.dumps(answer))
+        joined = " ".join(shown)
+        self.assertIn("this run's", joined)
+        self.assertIn("the engagement's", joined)
+        self.assertNotIn("another run's", joined,
+                         "the control offers a goal pinned to run 9 for a "
+                         "finding of run 4")
+
+    def test_a_refresh_rereads_the_goals(self):
+        # Found by the final review: the band was read once per view and
+        # never again, so a goal answered on the canvas left it stale and
+        # the Refresh button in the panel's own bar did not help.
+        got = _run_with_dom(
+            ["viewBar", "viewTitle", "tabStrip", "h", "addKids"],
+            ["TAB_LABELS", "TAB_HELP", "TABS"],
+            "(function(){ const v = {rid: 4, kind: 'findings', panel: true,"
+            " goals: {goals: []}, loading: false};"
+            " const bar = viewBar(v, new El('div'));"
+            " let hit = null;"
+            " (function walk(e){ if(!e || !e.children) return;"
+            "   if(e.tagName === 'BUTTON' && e._text === 'Refresh') hit = e;"
+            "   e.children.forEach(walk); })(bar);"
+            " if(!hit) return {found: false};"
+            " hit.onclick();"
+            " return {found: true, goals: v.goals}; })()",
+            extra="const markTabs = function(){};\n"
+                  "const loadView = async function(){ return {ok: true}; };\n")
+        self.assertTrue(got["found"], "the panel's bar has no Refresh button")
+        self.assertIsNone(got["goals"],
+                          "Refresh does not drop the goals, so the band "
+                          "stays as it was")
+
+    def test_the_control_is_absent_until_a_goal_exists(self):
+        # A cite button with nothing to cite to would be a control that
+        # can only report that there is nothing to do.
+        none = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "String(goalCiteControl({rid: 4, goals: %s, citing: {}},"
+            " new El(\"div\"), {id: 3, run_id: 4}))"
+            % json.dumps(_goals_answer()))
+        self.assertEqual(none, "null")
+
+    def test_the_band_and_the_canvas_write_through_one_function(self):
+        from software.tests.test_agent_views import _function
+        writer = _function("goalWrite")
+        self.assertIn("aiCall(", writer)
+        self.assertIn('"goals/"', writer)
+        for caller in ("goalSet", "setGoalState"):
+            self.assertIn("goalWrite(", _function(caller), caller)
+
+    def test_the_goals_are_fetched_from_their_own_route(self):
+        from software.tests.test_agent_views import _function
+        loader = _function("loadGoals")
+        self.assertIn("aiCall(", loader)
+        self.assertIn('"goals', loader)
+        self.assertIn("run_id=", loader)
+
+    def test_every_class_the_band_wears_has_a_rule(self):
+        worn = set()
+        for literal in re.findall(r'class: "([^"]+)"', _goals_block()):
+            for token in literal.replace("+", " ").split():
+                if token.startswith("ai-goal"):
+                    worn.add(token)
+        self.assertGreater(len(worn), 5,
+                           "only %d band classes found" % len(worn))
+        styled = set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                                re.sub(r"/\*.*?\*/", "",
+                                       AGENT_CSS.read_text(), flags=re.S)))
+        self.assertEqual(sorted(worn - styled), [])
+
 
 if __name__ == "__main__":
     unittest.main()

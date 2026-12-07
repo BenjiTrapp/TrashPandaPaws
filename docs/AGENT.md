@@ -851,6 +851,9 @@ The audit trail without it is the stream, `tasks`, `findings` and
 `approvals` — what was done and what was decided. `full` adds what the model
 was told and said.
 
+All of it is readable back out of a finished campaign, three ways: see
+[Reading a campaign back](#reading-a-campaign-back).
+
 ### What makes something a finding
 
 A finding carries the output that proves it and how it was proven:
@@ -918,6 +921,406 @@ authorising party actually needs.
 A campaign that found nothing still gets a report, and says so against its
 completed task count — "nothing was found" and "nothing was looked for"
 have to be distinguishable.
+
+---
+
+## Reading a campaign back
+
+A finished campaign used to have exactly one readable artefact: the
+report. Everything else — which task spent those forty thousand tokens,
+what the evidence behind a finding actually said, whether the fallback
+provider served — was in SQLite behind a tool call. Every
+`/campaign/<id>/…` route except the report resolves through the campaign
+manager, and the manager knows live campaigns only.
+
+Three views read it back instead, from the store, so a run that ended
+last week answers exactly as the one running now does. Each is reachable
+twice: as a tab beside the stream for one campaign, and from the status
+panel — **Path · Findings · LLM** beside every campaign, every finished
+run, and once more under *Across all campaigns* for the whole store.
+
+> With no campaign running, the toolbar button opens the campaign form,
+> and the form's first row carries **Service panel** and the three
+> store-wide views. That row exists because without it the panel, the
+> finished runs and their reports had no route at all in the state an
+> operator is in most of the time.
+
+### A finished campaign in the pane
+
+**Show** on a finished run brings the pane and its tabs back for it, and
+keeps them: a campaign that ends while being watched gets the twelve
+seconds of grace the design asks for and then the GUI is the old GUI, but
+a run the operator opened on purpose stays open until they close it with
+the **✕** in the pane head. Pause and Stop grey out — on a run that has
+ended both could only earn a 404.
+
+The two halves of that pane have different memories, and it says which
+one it still has:
+
+| region | reads | when it runs out |
+|---|---|---|
+| the stream, the drawer, the knock cards | the campaign manager, which holds the last 20 finished campaigns | the poll stops, the pane stays, and both regions carry *"The agent service no longer holds this campaign's event stream. Its path, findings and model calls are still in the store."* |
+| **Path · Findings · LLM** | the store | never; the store forgets nothing |
+
+The drawer then shows the status and the phase from the run's own row and
+a dash for every live counter, because those genuinely are not held any
+more. A dash is the honest answer; the last number the poll happened to
+see would not be.
+
+### What the store proves, and what it does not
+
+These views read what the agent already writes and add nothing to it. So
+some attributions are there to be drawn and some are not, and the
+difference is the discipline the whole feature rests on: **shown where
+the store proves it, named where it does not.** Nothing is placed by
+timestamp to stand in for a missing column — a view that guessed would be
+read as one that knew.
+
+| Drawn, because | Carried by |
+|---|---|
+| a task belongs to a phase | `tasks.phase` |
+| a model call belongs to a task | `llm_interactions.caller_context` is `executor:<the task's name>` |
+| a model call belongs to the planning loop | the same column, reading `orchestrator` |
+| a knock belongs to a phase | `approvals.classification_json.phase`, written when the request was made |
+| a finding belongs to the planning loop, or to some task | `findings.source` — `remember_finding` is an orchestrator tool, `log_discovery` an executor one |
+| this link answered, not the one configured first | `llm_interactions.provider` and `.model` are whichever link served that turn |
+| the spend stands against this budget | `runs.config_json.campaign.max_tokens_total` |
+
+| Named, because | What the view does |
+|---|---|
+| **which** task wrote a finding is not recorded — `findings` has `run_id`, `host` and `source` and no task id | the finding hangs on the run under *Not attributable to a task*, with the sentence |
+| a finding has no phase | grouping by phase splits on `source` instead, and every bucket says the phase is not in the store |
+| a task's beacon is not recorded — `tasks.beacon_agent_id` and `c2_task_id` are in the schema and nothing writes them | the task row reads *beacon not recorded*, and the campaign's beacons are shown on the run, where the fact lives |
+| a detection has no task and no phase — `score_events` has `run_id` and nothing narrower | it hangs on the run, with the column named |
+| two tasks of one run with the same name share their calls | both get the whole count and both say the split is not in the store — halving them would be an invention |
+
+The service sends one sentence per gap and the views print it where the
+gap is, so this table is the feature's own content and not only this
+page's.
+
+### The path
+
+Run → phase → task → model calls, as a tree. The run node carries the
+mode, the phases it reached, its beacons and the primary model; each task
+carries its lane, its status, its result's size and its model-call
+rollup; knocks hang off the phase their classification names, with the EV
+line and the decider. The last node is *Not attributable to a task*: the
+planning loop's own calls, the findings, the detections.
+
+Drawn as a nested list, not on a canvas. What it holds is task names,
+counts and sentences, and those want to be selectable, findable with the
+browser's own search and reachable by a screen reader. The canvas pivot
+map stays this repository's starting point for a real graph — one with
+edges that cross.
+
+### The findings
+
+A working list rather than a report appendix: grouped by host, phase,
+type or proof basis, with the evidence one click away and the
+`proof_basis` on the row, because whether something was executed or read
+off a banner is the first thing to know about it. The filter takes free
+text plus host, type, proof basis and triage; the export button says how
+many rows it will write, because an export of a filtered list that
+claimed to be everything would be worse than none.
+
+**Triage is the operator's own column.** Two nullable fields the agent
+never reads or writes:
+
+| status | means |
+|---|---|
+| `confirmed` | reproduced, or accepted as real on the evidence recorded |
+| `needs-proof` | plausible and not yet proven; the evidence is not enough |
+| `false-positive` | checked, and not real |
+| `out-of-scope` | real, and outside what this engagement authorises |
+| `reported` | written into the deliverable |
+
+A closed list for the reason `proof_basis` is one: the column exists to
+make triage comparable across runs and across operators, and free text is
+not comparable. Clearing a triage takes its note with it, so "never
+triaged" and "triaged and concluded nothing" stay distinguishable.
+
+The Markdown report reads both. A triaged finding carries
+`· triage: confirmed` beside its proof basis and its note as an indented
+line, and the summary counts how many findings carry a triage at all. An
+untriaged one is not labelled — the same rule the proof basis follows.
+
+```markdown
+- **service** · executed-live · triage: confirmed — vsftpd 2.3.4 on 2121
+  - operator's note: reproduced against the lab FTP
+```
+
+The two columns are registered in `_ADDED_COLUMNS` in
+`software/agent/store/db.py`, so a store written before they existed opens,
+gains them in place and keeps every row. An agent that cannot open its
+store cannot start, with the operator's whole history inside it.
+
+### The model
+
+Per run: calls, tokens in and out, the spend against the budget as a
+gauge, errors, and **which link of the chain actually answered** — the
+provider and model on an interaction row are the ones that served that
+turn, so a fallback is marked rather than left to be noticed. Per caller:
+one line per `caller_context`, resolved to the task it names. Per call: a
+table of time, link, caller, tokens, latency and status.
+
+Prompt and response are shown **only where `llm_log_level` really wrote
+them**, and where they are absent the view says which absence it is:
+
+| what the row shows | why |
+|---|---|
+| `no text stored` | `llm_log_level` was not `full` when the call was made, so neither was written |
+| `prompt, no response (the call failed)` | the provider never answered; its error is on the row |
+| `prompt + response` | both are in the store |
+
+The text is fetched for the one call the operator opened, not with the
+list: a campaign's prompts run to megabytes and the view polls every few
+seconds. The same split `/campaign/<id>/event/<seq>` already makes against
+the stream.
+
+### The endpoints
+
+All in the agent service, all through the C2's existing `/api/ai/<path>`
+proxy. Nothing is added to the beacon-side socket.
+
+| Route | Answers |
+|---|---|
+| `GET /api/ai/campaign/<id>/path` | the path for one run |
+| `GET /api/ai/campaign/<id>/findings` | that run's findings, with evidence and triage |
+| `GET /api/ai/campaign/<id>/llm` | that run's model telemetry |
+| `GET /api/ai/campaign/<id>/llm/<call>` | one call's prompt and response, or the reason there is none |
+| `POST /api/ai/finding/<id>/triage` | `{"status", "note"}`; `status: null` clears both |
+| `GET /api/ai/store/runs` | every run in the store with its counts |
+| `GET /api/ai/store/findings` | every run's findings, capped, with the cap reported |
+| `GET /api/ai/store/llm` | every run's spend, and every link that ever answered |
+
+The `/store` prefix says what those three do: they read SQLite and answer
+for runs the manager has never heard of. A store that cannot be read is a
+503 with a reason — never a stacktrace, and never the failing statement's
+column list in a toast; `/status` reports `db_ready`, which is where the
+condition belongs. One campaign's findings carry their evidence; the
+store-wide list carries only its size, because one run is bounded by the
+run and the store is bounded by nothing. Both are capped at 500 findings
+per answer and both say so against the true count — a single run's answer
+carries the evidence with it, and 500 findings each citing the stored
+4,000 characters is two megabytes on a view that refreshes every few
+seconds.
+
+---
+
+## The campaign canvas, and the goals
+
+The three views read a campaign back as text. The **Graph** tab reads it
+back as a drawing: `Stream · Path · Findings · LLM · Graph`, in the pane
+beside a running campaign and in the status panel for any run in the
+store. The run is on the left, its phases and tasks fan out, the gated
+action is a fork with the branch that was taken and the one that was not,
+and the goals the operator set close it on the right.
+
+Nothing new is loaded for it. The page's four assets are unchanged, the
+drawing is inline SVG in the stylesheet's own palette, and the layout is
+computed in Python — `software/agent/graph.py`, beside `views.py`, where
+the attribution rules already are.
+
+### The cards
+
+Fifteen kinds, each from rows and nothing else.
+
+| kind | from |
+|---|---|
+| `run` | `runs` — the leftmost card, the whole run on it |
+| `authorisation` | `runs.config_json`: the phases, the scope and the budgets it was **allowed**. This is the honest stand-in for an intent the store does not hold, and the card says so. |
+| `phase` | `DISTINCT tasks.phase` |
+| `task` | `tasks` — lane, status, its model-call rollup |
+| `calls` | `llm_interactions` grouped by `caller_context` |
+| `knock` | `approvals` — the classifier's reason and the EV arithmetic |
+| `decision` | `approvals.decision` and `decided_by` |
+| `counterfactual` | **nothing.** Dashed, labelled *not taken*, and its detail panel says it is not a row |
+| `finding` | `findings` — the proof basis and your triage on the card |
+| `detection` | `score_events` where `detected = 1` |
+| `orphan-calls` | a `caller_context` no task of the run carries |
+| `odd-finding` | a `findings.source` neither tool writes |
+| `goal` | `goals` — the state as a chip, the citation count beside it |
+| `elsewhere` | a cited row this canvas does not draw: another campaign's, one beyond the cap for its kind, one this canvas draws no card for at all, or one that is no longer there — and the stub says which |
+| `omitted` | the cap, when it bites — a card saying how many cards of which kind are not drawn |
+
+The last three are the ones a canvas is tempted to leave out, and each is
+there for a measured reason. `omitted` exists because an absence nobody
+names is the failure this whole discipline is written against, and a
+canvas is exactly where a silent cap would hide. `elsewhere` exists so a
+goal's stated citation count never disagrees with the edges drawn beneath
+it: every citation produces exactly one `cites` edge, from the cited
+row's own card when the canvas draws it and from a stub when it does not.
+A count of three with one edge under it is the quiet disagreement this
+design exists against.
+
+### The edges, and what carries each one
+
+The legend lists them and the legend **is** the filter: switching a
+family off hides its edges and greys the cards nothing then reaches —
+greyed and not hidden, because a card that vanished would read as a card
+the store does not hold.
+
+| family | edge | carried by |
+|---|---|---|
+| `phase` | run → phase | `tasks.phase` |
+| `dispatch` | phase → task | `tasks.phase` |
+| `calls` | task → calls, and run → the planning loop's calls | `llm_interactions.caller_context` |
+| `gate` | phase → knock | `approvals.classification_json.phase` |
+| `decision` | knock → the answer it was given | `approvals.decision` |
+| `not-taken` | knock → the branch not taken | **nothing**; dashed, and said |
+| `wrote` | run → finding | `findings.source` |
+| `cites` | a cited row → goal | `goal_citations` |
+| `unplaced` | run → detection, and everything else that hangs on the run | `score_events.run_id` and the column each card names |
+
+`wrote` is the one that is half a guess and must not look whole. A finding
+with `source = 'executor'` came from *some* dispatched task and the store
+does not record which, so the edge runs from the **run**, dashed, with
+the sentence. A finding the planning loop wrote needs no caveat:
+`remember_finding` is an orchestrator tool, so that edge is exact.
+Nothing on the canvas is placed by timestamp.
+
+### What the answer carries, and what it does not
+
+A card's payload is short: its title, a handful of lines, its badge, the
+column its edge rests on and its gap. The heavy text — a finding's
+evidence, a task's whole closing answer, a model call's prompt — is
+**not** in it. Clicking a card fetches it through the three routes that
+already serve that text, and no new per-card route exists.
+
+The reason is measured. The tab joins the existing four-second view poll,
+so the answer is sent again every four seconds whether or not anything
+moved, and the previous round had already found what the alternative
+costs: 500 findings each citing the stored 4,000 characters is two
+megabytes on a view that refreshes every few seconds. So the card count
+is capped per kind, and the cap is itself a card:
+
+| kind | cards drawn, at most |
+|---|---|
+| `task`, `finding`, `goal`, `run` | 20 |
+| `calls`, `detection` | 12 |
+| `phase`, `knock` | 10 |
+| `orphan-calls`, `odd-finding` | 6 |
+
+`run` is the store-wide canvas's own kind — `GET /store/graph` draws one
+card per campaign, and an engagement accumulates them. Each card the cap
+leaves out is counted by the `omitted` card for that kind, whose "in the
+store" is asked of the store rather than of whatever the drawing had
+collected: a cap card that under-reports is the silent truncation the cap
+card exists against.
+
+Citations are deliberately not capped: the operator writes them one at a
+time, and a capped citation list would put a goal's stated count out of
+step with the edges beneath it. A campaign over every cap measured
+100,358 characters of layout — 157 cards, already more than a reader pans
+through — and a test holds the answer under 128 KiB.
+
+Two more things make the poll bearable, and both are the design rather
+than an afterthought. The answer carries a **content hash**, so an
+unchanged campaign is a poll that costs one request and touches no DOM.
+And the pan-zoom transform and the switched-off families live in the
+view's own state, not in the DOM: when the world grows because a task was
+dispatched, the viewport stays where it was. No refit under the cursor,
+which would move what someone was reading.
+
+Pan on drag, zoom on the wheel about the cursor, buttons for in, out and
+fit-all, a minimap whose viewport rectangle can be dragged, and a
+keyboard: the cards are focusable left to right by rank, Enter opens one,
+the arrow keys pan, `+` and `-` zoom and `0` fits. Fit-all is allowed
+past the wheel's own minimum, because a campaign larger than the pane has
+to be able to shrink to fit.
+
+### A goal is a row you write
+
+The agent store had no goal, no objective and no met/unmet anywhere. A
+campaign's brief is *generated* from its configuration at launch and
+stored nowhere, so a green *met* drawn on a canvas with nothing behind it
+would have been exactly the failure the attribution discipline exists to
+prevent. So goals are real rows, and they are yours:
+
+| column | means |
+|---|---|
+| `text` | your sentence for what this engagement is for |
+| `state` | your verdict: `open`, `met`, `missed` or `abandoned` |
+| `note` | why, or how you will know — free text |
+| `run_id` | `NULL` is the engagement's goal, which outlives any one campaign; a value pins it to that run |
+| `set_by` | `operator`, always, this round |
+
+| state | means |
+|---|---|
+| `open` | set, and not yet answered |
+| `met` | you say it was reached, and the rows you cited are why |
+| `missed` | you say it was not reached |
+| `abandoned` | no longer wanted; kept so the record shows it was dropped rather than forgotten |
+
+What makes *met* more than an opinion is that it cites rows which already
+exist. A citation points at one of four kinds of row — `finding`, `task`,
+`approval` or `score_event` — and the canvas draws those citations as
+edges. A citation whose row has left the store is reported as exactly
+that, in the band, on the canvas and in the report: *the row is no longer
+there*. It is still counted and still named, because what was cited is
+part of the record even once the row has gone.
+
+**The two sentences that must not be lost.** *met* is the **operator's**
+word: nothing in this system derives a goal's state from the rows, and
+the model is **never told** the goals. A rule that said "met when a
+finding of type X exists" would be a classifier nobody asked for, and its
+mistakes would wear the operator's name. A goal marked met with nothing
+cited is therefore drawn, written and reported as exactly that — met,
+cited by nothing — rather than hidden or quietly corrected.
+
+`set_by` exists so that a later automatic check could be told apart from
+a person, which is the same reason `approvals.decided_by` exists. It is
+not writable through the API this round.
+
+### Where a goal is set
+
+Beside the findings, not inside the canvas's chrome: the **Findings** tab
+grows a *Goals* band above the list. Add a goal, answer one, and cite the
+finding you are reading in a single click — one click exactly when there
+is one goal in scope, a picker when there are several, and no control at
+all until a goal exists. That is where an operator is standing when they
+decide a goal is met.
+
+The canvas draws them and can answer one, because an operator looking at
+the drawing is exactly who decides. A goal pinned to one run may not cite
+another run's row: that is a read across engagements in a store that
+holds several, and the refusal names both runs. A goal with no run of its
+own may cite any campaign — its citations reaching several is what makes
+it the engagement's.
+
+The Markdown report grows a **Goals** section above Findings, carrying
+this run's goals and the engagement's, the latter marked as the
+engagement's. A report with neither gets no section, the same rule the
+triage follows. Pipes in your own text are escaped so the table survives.
+
+### The endpoints
+
+Eight more, all in the agent service, all through the C2's existing
+`/api/ai/<path>` proxy. GET and POST only — the proxy forwards nothing
+else, which is why `DELETE /schedules/<id>` is already unreachable from
+the GUI and why `/delete`, `/cite` and `/uncite` are POSTs here.
+
+| Route | Answers |
+|---|---|
+| `GET /api/ai/campaign/<id>/graph` | one campaign as a layout, with its content hash |
+| `GET /api/ai/store/graph` | every campaign as a card, and the goals citing across them |
+| `GET /api/ai/goals` | every goal, citations resolved; `?run_id=N` is that run's and the engagement's |
+| `POST /api/ai/goals` | `{"text", "run_id"?, "note"?}` → the new goal, open |
+| `POST /api/ai/goals/<id>` | `{"state"?, "text"?, "note"?}`; partial, and a body naming none of the three is a 400 |
+| `POST /api/ai/goals/<id>/delete` | removes the goal and its citations |
+| `POST /api/ai/goals/<id>/cite` | `{"kind", "ref_id"}` |
+| `POST /api/ai/goals/<id>/uncite` | `{"citation_id"}` |
+
+A state outside the closed list is a 400 that names the list. A body that
+names none of the three recognised fields is a 400 too, rather than a 200
+that changed nothing — an operator reads a 200 as a saved verdict. An
+unknown goal, or a row to cite that is not in the store, is a 404. A
+store that cannot be read is a 503 with a reason, never a stacktrace.
+
+The offline reader `tools/campaign_graph.py` is unchanged by all of this,
+and so is its figure: a portrait, static, fully expanded document figure
+and a landscape, pannable, condensed canvas want different layouts, and
+forcing one on both would have served neither.
 
 ---
 
@@ -1023,6 +1426,18 @@ have to be distinguishable.
   re-reaches the action — with `pause` still configured it suspends again,
   so switch the behaviour to `decide` or `skip` before resuming, or stop the
   run. The record is complete either way.
+- **Four attributions a campaign could record and does not.** A finding
+  carries no task and no phase (`findings` has `run_id`, `host` and
+  `source`); a scored detection carries no task and no phase
+  (`score_events` has `run_id` and nothing narrower); a task carries no
+  beacon, although `tasks.beacon_agent_id` and `tasks.c2_task_id` are in
+  the schema with nothing writing them; and a model call names its task by
+  name rather than by id, so two tasks of one run with the same name cannot
+  have their calls split. The three [campaign views](#reading-a-campaign-back)
+  name every one of these where it bites, and place nothing by timestamp to
+  cover for it. Each would be fixed by the agent writing one more column at
+  the moment it already writes the row — a change to what a campaign
+  records, which the views deliberately are not.
 
 
 ### The gsocket leg

@@ -1,0 +1,178 @@
+[
+  {
+    "note": "Setup, not a frame. The page is served without the operator token and asks for it once; this hands it over the way the prompt does -- into the tab's sessionStorage, never a URL -- and reloads, so the startup requests carry it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "sessionStorage.setItem('raccoon_token', '{{TOKEN}}'); window.__raccoonReloading = true; setTimeout(() => location.reload(), 0); true",
+    "wait": "!window.__raccoonReloading && document.querySelector('#agent-list .agent-card')"
+  },
+  {
+    "note": "Setup, not a frame. Toasts removed, the side panel widened -- the campaign form is long and 420px wraps every line, and the findings view is mounted in the same panel later -- and confirm() stubbed, because Unleash asks for confirmation and headless Chrome would block on the dialog forever.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); const st = document.createElement('style'); st.textContent = '.side-panel{width:66% !important;max-width:66% !important}'; document.head.appendChild(st); window.confirm = () => true; true"
+  },
+  {
+    "note": "Setup. The campaign the three views are read from has to be started here: the views read this run's SQLite, so a fixture would not be a run.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "selectAgent('{{BEACON_ID}}')",
+    "wait": ".ai-btn:not([disabled])"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-sec h4"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const i = document.querySelector('#ai-form .ai-tags input'); i.value = '127.0.0.0/8'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true",
+    "wait": "#ai-form .ai-tag"
+  },
+  {
+    "note": "Phase 5 on, because the knock the path view hangs off its phase only exists if exploitation is proposed.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const row = [...document.querySelectorAll('#ai-form .ai-phase')].find(e => /^5 /.test(e.textContent.trim())); row.querySelector('input').click(); true",
+    "wait": "#ai-form .ai-phase input:checked"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "const b = [...document.querySelectorAll('#ai-form button')].find(e => /Unleash/.test(e.textContent)); b.click(); true",
+    "wait": ".ai-pane, .ai-drawer",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The form stays open behind the pane and covers the lower half of every frame; closing it is what an operator does next anyway. The pane is grown the way its own grip grows it: 190px is the stream's height and these three views are tables.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "closePanel(); document.querySelector('.ai-pane').style.setProperty('--ai-pane-h', '560px'); true"
+  },
+  {
+    "note": "Setup. Waiting for the gate rather than for a fixed time: the path frame is meant to show a knock hanging off the phase its stored classification names, and that only exists once phase 5 proposes something.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": ".ai-knock",
+    "timeout": 240
+  },
+  {
+    "note": "Setup. The knock is denied so the campaign finishes. A denied gate is what puts both arms of the fork on the canvas: the `decision` card reads refused, and the dashed `counterfactual` beside it reads \"approved — not taken\", which is the only card in the drawing that is not a row.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelector('.ai-knock button.deny').click(); true",
+    "wait": "!document.querySelector('.ai-knock')",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The pane is removed once the campaign has ended and its grace period has passed, so its absence is how this waits for a finished run without reading the service directly. The canvas is then drawn from the store, for a run the manager has let go of -- which is the property these views exist for.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.5,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "!document.querySelector('.ai-pane')",
+    "timeout": 300
+  },
+  {
+    "note": "Setup. The status panel, reached from the campaign form's own way out: with the service up and no campaign running the one button opens the form, so without that row the panel has no route at all.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('#ai-form .ai-form-nav button[data-panel=\"service\"]').click(); true",
+    "wait": "#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"]",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The finished run's own Findings view, because that is where a goal is written: the band sits above the list, which is where an operator is standing when they decide one is met.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"findings\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-add input",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The first goal, written through the band's own field. The input event matters: the band keeps the typed sentence in the view's state rather than reading it back out of the DOM, so an assignment nothing dispatched would post an empty goal.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Prove the public FTP service is exploitable'; f.dispatchEvent(new Event('input', {bubbles: true})); const n = band.querySelector('.ai-goal-note-in'); n.value = 'the 2121 banner names vsftpd 2.3.4'; n.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The second goal, the engagement's: run_id NULL, so it outlives this campaign and is drawn on its canvas marked as the engagement's. It is left open and cited by nothing, which is what the figure is for -- a goal nobody has answered has to look different from one that was met.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const s = band.querySelector('.ai-goal-add select'); s.value = 'engagement'; s.dispatchEvent(new Event('change', {bubbles: true})); const f = band.querySelector('.ai-goal-in'); f.value = 'Reach the domain controller'; f.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal:nth-of-type(2)",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Citing the finding being read, through the control on its own row. With two goals in scope that control is a picker, and the value is the goal's id.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "const card = document.querySelector('#ai-detail .ai-f'); const pick = card.querySelector('.ai-goal-pick select'); pick.value = pick.options[1].value; pick.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-cite",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The verdict, set from the band: met, beside the row it was cited for. The state the control offers is the closed list the store takes, so this cannot submit a value the service refuses.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.2,
+    "js": "const goal = document.querySelector('#ai-detail .ai-goals .ai-goal'); const sel = goal.querySelector('.ai-goal-controls select'); sel.value = 'met'; sel.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-chip.s-met",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The Graph tab, and the whole campaign fitted into the region. Fit-all is what the operator presses first, and it is the only state of the viewport a figure can claim is the default.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('#ai-detail .ai-tab[data-tab=\"graph\"]').click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-n",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. One card opened, so the figure shows what a click answers: the goal's own row, its citation count and the sentence that says whose word met is.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.8,
+    "js": "const svg = document.querySelector('#ai-detail .ai-g-svg'); const goal = [...svg.querySelectorAll('.ai-g-n.k-goal')].find(n => /met/.test(n.getAttribute('aria-label') || '')) || svg.querySelector('.ai-g-n.k-goal'); goal.dispatchEvent(new MouseEvent('click', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-g-detail .ai-goal-set",
+    "timeout": 60
+  },
+  {
+    "name": "42_agent_graph",
+    "hold": 6.0,
+    "caption": "The campaign as a canvas — typed cards, labelled edges, and two goals the operator set",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-n.k-goal",
+    "timeout": 60,
+    "settle": 2.0
+  }
+]

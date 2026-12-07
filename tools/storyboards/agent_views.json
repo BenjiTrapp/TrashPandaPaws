@@ -1,0 +1,160 @@
+[
+  {
+    "note": "Setup, not a frame. The page is served without the operator token and asks for it once; this hands it over the way the prompt does -- into the tab's sessionStorage, never a URL -- and reloads, so the startup requests carry it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "sessionStorage.setItem('raccoon_token', '{{TOKEN}}'); window.__raccoonReloading = true; setTimeout(() => location.reload(), 0); true",
+    "wait": "!window.__raccoonReloading && document.querySelector('#agent-list .agent-card')"
+  },
+  {
+    "note": "Setup, not a frame. Toasts removed, the side panel widened -- the campaign form is long and 420px wraps every line, and the findings view is mounted in the same panel later -- and confirm() stubbed, because Unleash asks for confirmation and headless Chrome would block on the dialog forever.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); const st = document.createElement('style'); st.textContent = '.side-panel{width:66% !important;max-width:66% !important}'; document.head.appendChild(st); window.confirm = () => true; true"
+  },
+  {
+    "note": "Setup. The campaign the three views are read from has to be started here: the views read this run's SQLite, so a fixture would not be a run.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "selectAgent('{{BEACON_ID}}')",
+    "wait": ".ai-btn:not([disabled])"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-sec h4"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const i = document.querySelector('#ai-form .ai-tags input'); i.value = '127.0.0.0/8'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true",
+    "wait": "#ai-form .ai-tag"
+  },
+  {
+    "note": "Phase 5 on, because the knock the path view hangs off its phase only exists if exploitation is proposed.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const row = [...document.querySelectorAll('#ai-form .ai-phase')].find(e => /^5 /.test(e.textContent.trim())); row.querySelector('input').click(); true",
+    "wait": "#ai-form .ai-phase input:checked"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "const b = [...document.querySelectorAll('#ai-form button')].find(e => /Unleash/.test(e.textContent)); b.click(); true",
+    "wait": ".ai-pane, .ai-drawer",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The form stays open behind the pane and covers the lower half of every frame; closing it is what an operator does next anyway. The pane is grown the way its own grip grows it: 190px is the stream's height and these three views are tables.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "closePanel(); document.querySelector('.ai-pane').style.setProperty('--ai-pane-h', '560px'); true"
+  },
+  {
+    "note": "Setup. Waiting for the gate rather than for a fixed time: the path frame is meant to show a knock hanging off the phase its stored classification names, and that only exists once phase 5 proposes something.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": ".ai-knock",
+    "timeout": 240
+  },
+  {
+    "name": "38_agent_path",
+    "hold": 6.0,
+    "caption": "The path — run, phase, task, model calls, and every attribution named",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('.ai-tab[data-tab=\"path\"]').click(); true",
+    "wait": ".ai-tree .ai-node",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "note": "Setup. The LLM tab, then the first call opened: the figure's point is the telemetry *and* the sentence that says why there is no prompt text, which is what the shipped llm_log_level produces.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-tab[data-tab=\"llm\"]').click(); true",
+    "wait": ".ai-v-table tbody tr button",
+    "timeout": 60
+  },
+  {
+    "name": "40_agent_llm",
+    "hold": 6.0,
+    "caption": "The model — what it cost, which link answered, and why there is no prompt text",
+    "js": "document.querySelector('.ai-v-table tbody tr button').click(); true",
+    "wait": ".ai-view .ai-v-group .ai-gap",
+    "timeout": 60,
+    "settle": 2.0
+  },
+  {
+    "note": "Setup. The knock is denied so the campaign finishes, and the findings frame below is then read from a run the manager no longer holds -- which is the property these views exist for.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelector('.ai-knock button.deny').click(); true",
+    "wait": "!document.querySelector('.ai-knock')",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The pane is removed once the campaign has ended and its grace period has passed, so its absence is how this waits for a finished run without reading the service directly.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.5,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "!document.querySelector('.ai-pane')",
+    "timeout": 300
+  },
+  {
+    "note": "Setup. The status panel. The agent layer has one button, and with the service up and no campaign running it opens the campaign form -- so the panel is reached from the form's own way out. That route exists because this capture timed out looking for the panel without it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The finished run's own Findings button, addressed by the run it belongs to rather than by position, so a second campaign in the list cannot move it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('#ai-form .ai-form-nav button[data-panel=\"service\"]').click(); true",
+    "wait": "#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"]",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.8,
+    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"findings\"]').click(); true",
+    "wait": "#ai-detail .ai-f",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. A triage, set through the control an operator uses: the status and the note land in the two nullable columns and come back from the service, so what the row shows is what is stored. The note field gets an input event as well as a value -- the view keeps typed text in its own state rather than reading it back out of the DOM, so an assignment nothing dispatched would send an empty note. Found by looking at the figure and not seeing the note.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "const card = document.querySelector('#ai-detail .ai-f'); const field = card.querySelector('.ai-f-note-in'); field.value = 'reproduced against the lab FTP; the banner matches CVE-2011-2523'; field.dispatchEvent(new Event('input', {bubbles: true})); const sel = card.querySelector('.ai-f-triage-set select'); sel.value = 'confirmed'; sel.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-f.triaged .ai-f-note",
+    "timeout": 60
+  },
+  {
+    "name": "39_agent_findings",
+    "hold": 6.0,
+    "caption": "The findings of a finished campaign — evidence, proof basis, and the operator's own triage",
+    "js": "document.querySelector('#ai-detail .ai-f .ai-f-controls button').click(); true",
+    "wait": "#ai-detail .ai-ev-box pre",
+    "timeout": 60,
+    "settle": 2.0
+  }
+]
