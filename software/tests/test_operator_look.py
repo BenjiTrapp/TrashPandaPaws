@@ -1367,5 +1367,157 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
         self.assertEqual(terminal[0]["wait"], "#act-menu")
 
 
+class TestEveryDialogSpeaksTheSameLanguage(unittest.TestCase):
+    """The surface language, read off the page instead of off a list.
+
+    `test_the_blur_is_declared_once_and_the_panes_share_it` names 23
+    panes by hand. That held the day it was written and cannot hold a
+    dialog added after it: a new overlay is simply absent from the list,
+    so the promise goes quiet rather than red -- and "side panels and
+    every overlay share the glass vocabulary" is a promise about *all* of
+    them. These read their subject out of the page.
+
+    Both found something on 2026-12-05, which is why they are shaped as a
+    scan and not as a longer list:
+
+    * `.tc-note` -- two notes in the tunnel console wore a class no rule
+      draws, so they rendered at the panel's own size and colour while
+      the listener console's identical note, `.lc-note`, is 10 px and
+      yellow. One of the two says why no tunnel server is running and
+      the other that stopping it drops every endpoint at once: the two
+      lines in that console an operator most needs to notice, in the one
+      console where they were quietest. The tunnel console already
+      borrows `.lc-new`, `.lc-actions`, `.lc-primary` and `.lc-two` from
+      its sibling, so the note borrows `.lc-note` too -- one rule for one
+      thing, rather than a second that can drift from it.
+    * `.bgen-proto-note` -- the beacon generator's protocol line carried
+      an unstyled class and an inline `style=` holding its size, colour
+      and margin. The class is the page's; the attribute is not, and no
+      re-skin can reach a declaration the stylesheet never sees.
+    """
+
+    # A class in this page is lowercase with dashes. A token ending in a
+    # dash is the static half of a concatenation -- `class="sev-" + level`
+    # -- and not a class anything wears.
+    _NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+
+    @classmethod
+    def _worn(cls):
+        """Every class the page writes into markup, with a line to find it.
+
+        Each attribute is truncated at the first quote, `$` or `+`: past
+        one of those the attribute is JavaScript and not markup, so
+        `class="lc-dot ' + worst + '"` wears `lc-dot` and the variable
+        beside it is not a class. Without that the scan reports `worst`,
+        `cls` and a bare `'` and nobody reads it twice.
+        """
+        worn = {}
+        found = list(re.finditer(r'class="([^"<>]*)"', PAGE))
+        found += list(re.finditer(r'className\s*=\s*"([^"]*)"', PAGE))
+        for attribute in found:
+            static = re.split(r"['\"$+]", attribute.group(1))[0]
+            for token in static.split():
+                if cls._NAME.match(token):
+                    worn.setdefault(
+                        token, PAGE[:attribute.start()].count("\n") + 1)
+        return worn
+
+    @staticmethod
+    def _styled():
+        return set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                              _no_comments(STYLE) + _no_comments(AGENT_CSS)))
+
+    @staticmethod
+    def _handles():
+        """Classes a script reaches for, which need no rule of their own.
+
+        `.tc-new` is the honest case: `showTunnelNew` puts it on a panel
+        that `loot-panel lc-new` already draws, purely so
+        `querySelector(".tc-new")` can find that panel again. A handle is
+        not a lapse in the language, and demanding a rule for one would
+        invite an empty rule written to silence a test.
+        """
+        reach = r'(?:querySelector(?:All)?|closest)\("\.([a-z][a-z0-9-]*)'
+        handles = set(re.findall(reach, SCRIPT))
+        handles |= set(re.findall(reach, AGENT_JS))
+        handles |= set(re.findall(
+            r'getElementsByClassName\("([a-z][a-z0-9-]*)"', SCRIPT))
+        return handles
+
+    def test_every_class_the_page_wears_is_one_the_sheets_draw(self):
+        worn, styled, handles = self._worn(), self._styled(), self._handles()
+        orphans = {name: line for name, line in worn.items()
+                   if name not in styled and name not in handles}
+        self.assertEqual(
+            orphans, {},
+            "a class is worn that no rule draws and no script reaches, so "
+            "whatever wears it falls out of the page's language: %s"
+            % ", ".join(".%s (line %d)" % (name, line)
+                        for name, line in sorted(orphans.items())))
+
+    def test_the_class_scan_reads_the_whole_page(self):
+        """Non-vacuity, in both directions.
+
+        A scan that found nothing, or that counted JavaScript as markup,
+        would pass the test above for the wrong reason.
+        """
+        worn = self._worn()
+        self.assertGreater(len(worn), 250,
+                           "the scan found only %d classes, so it is no "
+                           "longer reading the page" % len(worn))
+        # One pane from each family the objective names, so a slice that
+        # stopped early fails here rather than passing quietly. The
+        # tunnel console is named by `tc-facts`, the strip beside the
+        # note that moved to `lc-note` on 2026-12-05.
+        for pane in ("pcard", "loot-panel", "c2pe-panel", "burp-panel",
+                     "lc-note", "nxc-note", "side-panel", "act-menu",
+                     "agent-header", "bgen-proto-note", "tc-facts"):
+            with self.subTest(pane=pane):
+                self.assertIn(pane, worn)
+        # And the concatenation junk stays out: each of these appears in
+        # a `class="..."` attribute beside a `+`, and none is a class.
+        for junk in ("sev-", "t-", "worst", "cls"):
+            with self.subTest(junk=junk):
+                self.assertNotIn(junk, worn)
+
+    def test_nothing_floats_above_the_page_without_being_glass(self):
+        # What floats and is not a pane, each with the reason it is here.
+        not_a_pane = {
+            "body::after": "the scrim itself -- one gradient under every "
+                           "pane, which is what pays for their translucency",
+            ".toast-container": "a positioning frame that paints nothing "
+                                "and takes no pointer; `.toast` inside it "
+                                "is the glass",
+        }
+        floating = [(selector, body)
+                    for selector, body in _blocks(_no_comments(STYLE))
+                    if "position:fixed" in re.sub(r"\s+", "", body)]
+        self.assertGreaterEqual(
+            len(floating), 6,
+            "only %d rules float, so this is no longer finding the "
+            "overlays" % len(floating))
+        for selector, body in floating:
+            if selector in not_a_pane:
+                continue
+            with self.subTest(overlay=selector):
+                # The lookbehind matters: `-webkit-backdrop-filter:
+                # var(--glass-strong)` contains the unprefixed spelling
+                # as a substring, so a plain `assertIn` passed a rule
+                # that had lost its unprefixed declaration -- found by
+                # taking the blur off `.loot-overlay` on 2026-12-05 and
+                # watching this stay green. The prefixed form beside it
+                # is `test_operator_shell`'s, page-wide.
+                self.assertRegex(
+                    re.sub(r"\s+", "", body),
+                    r"(?<!-)backdrop-filter:var\(--glass",
+                    "%s floats over the page without blurring it, so an "
+                    "overlay was added outside the glass language"
+                    % selector)
+        for named in not_a_pane:
+            self.assertIn(named, [selector for selector, _ in floating],
+                          "%s no longer floats, so its exemption here is "
+                          "stale" % named)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7451,6 +7451,12 @@ header .info{font-size:11px;color:var(--text2)}
 .bgen-layers input[type=range]{flex:1;accent-color:var(--red)}
 .bgen-layers .bgen-lval{font-size:12px;color:var(--red);min-width:18px;text-align:center}
 .bgen-protocols{display:flex;gap:14px;padding:4px 0}
+/* The protocol line's own note. It carried these three declarations in a
+   `style=` attribute until 2026-12-05, which put the look of one line of
+   the beacon generator somewhere no stylesheet reader -- and no re-skin
+   -- can reach. Same size and same secondary tone as every other note in
+   the page. */
+.bgen-proto-note{font-size:10px;color:var(--text2);margin:2px 0 6px}
 .bgen-proto-label{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text);cursor:pointer;flex-direction:row !important}
 .bgen-proto-label input{width:auto;accent-color:var(--cyan,#00b4d8)}
 .bgen-proto-opts{margin:4px 0 2px;padding:4px 0 2px;border-left:2px solid var(--border);padding-left:10px}
@@ -9593,7 +9599,7 @@ async function showBeaconGen(prefill){
     +'<div id="bg-proto-quic-opts" class="bgen-proto-opts" style="display:none">'
     +'<label>QUIC Server <input id="bg-quic-server" placeholder="c2.example.com:4433"></label>'
     +'</div>'
-    +'<p class="bgen-proto-note" id="bg-proto-note" style="font-size:10px;color:var(--text2);margin:2px 0 6px">Primary: HTTPS · Fallback order follows checkbox sequence</p>'
+    +'<p class="bgen-proto-note" id="bg-proto-note">Primary: HTTPS · Fallback order follows checkbox sequence</p>'
     +'<label>Encryption Key (base64) <input id="bg-key" value="'+esc(cfg.enc_key)+'" placeholder="auto-filled from server config"></label>'
     +'<div style="display:flex;gap:8px">'
     +'<label style="flex:1">Interval (sec) <input id="bg-interval" value="300" type="number" min="10" max="86400"></label>'
@@ -12160,7 +12166,14 @@ function drawTunnelServer(srv, rows, data){
   if(!box) return;
   if(srv.state === "unconfigured" || !srv.state){
     box.innerHTML = '<div class="tc-facts"><span><b>No tunnel server</b></span></div>'
-      + '<div class="tc-note">' + esc(String(data.detail || "")) + '</div>'
+      // `lc-note`, the listener console's: 10px and yellow, which is
+      // what a note looks like everywhere else in the page. This wore
+      // `tc-note` until 2026-12-05 -- a class no rule drew, so the one
+      // line saying why there is no server rendered at the panel's own
+      // size and colour. The console already borrows `lc-new`,
+      // `lc-actions`, `lc-primary` and `lc-two` from its sibling; one
+      // rule for one thing beats a second that drifts from it.
+      + '<div class="lc-note">' + esc(String(data.detail || "")) + '</div>'
       // Why the file in the data directory is not running one, when
       // there is a file and it is not. Without this the console said
       // "No tunnel server yet" over a block it had refused, offered
@@ -12218,7 +12231,7 @@ function drawTunnelServer(srv, rows, data){
   }
   let html = '<div class="tc-facts">' + facts.join("") + '</div>';
   if(running && live){
-    html += '<div class="tc-note">Stopping it drops every endpoint at once '
+    html += '<div class="lc-note">Stopping it drops every endpoint at once '
       + '&mdash; ' + esc(String(live)) + ' connected now.</div>';
   }
   // The one setting this console will not write, said in the one place
