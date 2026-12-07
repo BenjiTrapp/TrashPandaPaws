@@ -1303,6 +1303,12 @@ function newView(rid, kind){
           // would be lost on the next redraw.
           notes: {},
           graph: newGraphState(),
+          // The goals in scope, their own answer, and the sentence being
+          // typed. In the view's state for the reason the notes are: the
+          // poll rebuilds this view, and a half-written goal read back
+          // out of an input would be gone.
+          goals: null, goalText: "", goalNote: "", goalBusy: false,
+          goalScope: "run", citing: {},
           open: {}, triaging: {}, call: null, callBody: null,
           scrollToCall: false, panel: false};
 }
@@ -2093,14 +2099,13 @@ async function setGoalState(v, node, state){
   if(id == null || v.graph.busy[node.id]) return;
   v.graph.busy[node.id] = true;
   graphDetailFill(v);
-  const r = await aiCall("goals/" + id, {
-    method: "POST", body: JSON.stringify({state: state})});
+  const host = v.graph.el && v.graph.el.host;
+  const r = await goalWrite(v, host, id, {state: state});
   delete v.graph.busy[node.id];
   if(r.ok && r.data && typeof r.data === "object"){
     notify("success", "Goal " + state, "Goal " + id + " is now " + state, 3000);
     // Reread rather than patched in place: the store stamps decided_at
     // and the layout's hash moves, which is what makes the redraw happen.
-    const host = v.graph.el && v.graph.el.host;
     if(host) loadView(v, host).catch(report);
   } else {
     notify("error", "Goal not changed", reasonOf(r), 7000);
@@ -2486,6 +2491,269 @@ function drawRunIndex(v, body){
   });
 }
 
+// ── Goals, where their evidence is ──
+//
+// A goal is operator work, so it is set beside the findings rather than
+// inside the canvas's chrome: add one, answer one, and cite the row you
+// are reading in a single click, because that is where an operator is
+// when they decide a goal is met.
+//
+// The typed text lives in the view's state the way a triage note does,
+// and for the same reason: this view is rebuilt by its own poll and by
+// every filter change, and a sentence that only existed in the input
+// would be gone by the time the operator reached the button.
+
+// How much of a goal's sentence fits on a chip or in a picker.
+const GOAL_SHORT = 44;
+
+function goalShort(text){
+  const flat = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+  return flat.length > GOAL_SHORT ? flat.slice(0, GOAL_SHORT - 1) + "\u2026"
+                                  : flat;
+}
+
+async function loadGoals(v, host){
+  if(v.goalBusy) return;
+  v.goalBusy = true;
+  const r = await aiCall(v.rid == null ? "goals" : "goals?run_id=" + v.rid);
+  v.goalBusy = false;
+  v.goals = (r.ok && r.data && typeof r.data === "object")
+    ? r.data : {goals: [], counts: {}, error: reasonOf(r)};
+  renderView(v, host);
+}
+
+function goalsSummary(answer){
+  if(!answer) return "reading\u2026";
+  const counts = answer.counts || {};
+  const parts = [];
+  GOAL_STATES.forEach(function(state){
+    if(counts[state]) parts.push(counts[state] + " " + state);
+  });
+  return parts.length ? parts.join(" \u00B7 ") : "none set";
+}
+
+function goalStateChip(goal){
+  return h("span", {class: "ai-goal-chip s-" + goal.state,
+                    title: GOAL_HELP[goal.state] || "", text: goal.state});
+}
+
+function goalScopeLabel(goal){
+  return goal.scope === "engagement"
+    ? "the engagement's \u00B7 outlives any one campaign"
+    : "run " + goal.run_id;
+}
+
+function goalsBand(v, host){
+  const answer = v.goals;
+  const box = h("div", {class: "ai-goals"},
+    h("div", {class: "ai-goals-head"},
+      h("h5", {text: "Goals"}),
+      h("span", {class: "ai-note", text: goalsSummary(answer)})));
+  if(!answer){
+    box.appendChild(h("p", {class: "ai-note",
+      text: "Reading the goals you set\u2026"}));
+    return box;
+  }
+  if(answer.error){
+    box.appendChild(h("p", {class: "ai-bad", text: answer.error}));
+    return box;
+  }
+  const rows = answer.goals || [];
+  if(!rows.length){
+    box.appendChild(h("p", {class: "ai-note",
+      text: "No goal is set. A goal is your own sentence and its state is "
+            + "your verdict: nothing derives one from the rows, and the "
+            + "model is never told them."}));
+  } else {
+    box.appendChild(h("div", {class: "ai-goals-list"},
+      rows.map(function(goal){ return goalRow(v, host, goal); })));
+  }
+  box.appendChild(goalAddRow(v, host));
+  return box;
+}
+
+function goalRow(v, host, goal){
+  const busy = !!v.citing[goal.id];
+  const cites = goal.citations || [];
+  const row = h("div", {class: "ai-goal" + (busy ? " busy" : "")},
+    h("div", {class: "ai-goal-head"},
+      goalStateChip(goal),
+      h("span", {class: "ai-goal-text", text: goal.text || ""}),
+      h("span", {class: "ai-goal-scope", text: goalScopeLabel(goal)})));
+  if(goal.note){
+    row.appendChild(h("div", {class: "ai-goal-why"},
+      h("b", {text: "your note"}), h("span", {text: " " + goal.note})));
+  }
+  row.appendChild(h("div", {class: "ai-goal-cites"},
+    cites.length
+      ? cites.map(function(c){
+          // A citation whose row is gone says so. It is still counted and
+          // still named: what was cited is part of the record even once
+          // the row has left the store.
+          return h("span", {class: "ai-goal-cite" + (c.present ? "" : " gone"),
+                            title: c.present
+                              ? "The row this goal rests on"
+                              : "The row this citation names is no longer "
+                                + "in the store"},
+            h("b", {text: c.kind}),
+            h("span", {text: " " + (c.present ? c.label
+                                    : "the row is no longer there")}),
+            h("button", {class: "ai-goal-x", type: "button", text: "\u00D7",
+              title: "Remove this citation", disabled: busy,
+              onclick: function(){
+                goalUncite(v, host, goal, c).catch(report);
+              }}));
+        })
+      : h("span", {class: "ai-note",
+                   text: goal.state === "met"
+                     ? "met, and cited by nothing"
+                     : "no row is cited for it yet"})));
+  row.appendChild(h("div", {class: "ai-goal-controls"},
+    pick([{value: "", label: busy ? "saving\u2026" : "set state\u2026"}]
+         .concat(GOAL_STATES.map(function(state){
+           return {value: state, label: state};
+         })), "", function(value){
+      if(value) goalSet(v, host, goal, value).catch(report);
+    }),
+    h("button", {class: "ai-btn-inline", type: "button", text: "Delete",
+      title: "Remove this goal and its citations", disabled: busy,
+      onclick: function(){ goalDelete(v, host, goal).catch(report); }})));
+  return row;
+}
+
+function goalAddRow(v, host){
+  // No redraw on input: the value is kept in the view's state and read
+  // back when the button is pressed, so the caret is never moved by a
+  // poll that arrived mid-sentence.
+  const text = h("input", {type: "text", class: "ai-goal-in",
+                           placeholder: "a goal, in your own words",
+                           value: v.goalText, disabled: v.goalBusy});
+  text.addEventListener("input", guard(function(e){
+    v.goalText = e.target.value;
+  }));
+  const note = h("input", {type: "text", class: "ai-goal-note-in",
+                           placeholder: "why, or how you will know (optional)",
+                           value: v.goalNote, disabled: v.goalBusy});
+  note.addEventListener("input", guard(function(e){
+    v.goalNote = e.target.value;
+  }));
+  return h("div", {class: "ai-goal-add"}, text, note,
+    v.rid == null ? null
+      : pick([{value: "run", label: "this campaign"},
+              {value: "engagement", label: "the engagement"}],
+             v.goalScope, function(value){ v.goalScope = value; }),
+    h("button", {class: "ai-btn-inline", type: "button", text: "Add a goal",
+      disabled: v.goalBusy,
+      title: "A goal is your sentence; its state is your verdict",
+      onclick: function(){ goalAdd(v, host).catch(report); }}));
+}
+
+// The cite control on a finding's own row. One click when there is one
+// goal to cite for, a picker when there are several, and nothing at all
+// until a goal exists -- a control whose only answer is "there is nothing
+// to do" is worse than no control.
+function goalCiteControl(v, host, row){
+  const goals = (v.goals && v.goals.goals) || [];
+  if(!goals.length) return null;
+  if(goals.length === 1){
+    const only = goals[0];
+    return h("button", {class: "ai-goal-cite-btn", type: "button",
+      text: "Cite for \u201C" + goalShort(only.text) + "\u201D",
+      disabled: !!v.citing[only.id],
+      title: "Point that goal at this finding",
+      onclick: function(){ goalCite(v, host, only, row).catch(report); }});
+  }
+  return h("span", {class: "ai-goal-pick"},
+    pick([{value: "", label: "cite for\u2026"}].concat(
+           goals.map(function(goal){
+             return {value: String(goal.id), label: goalShort(goal.text)};
+           })), "", function(value){
+      if(!value) return;
+      const picked = goals.filter(function(goal){
+        return String(goal.id) === value;
+      })[0];
+      if(picked) goalCite(v, host, picked, row).catch(report);
+    }));
+}
+
+// The one place a goal is written. The band and the canvas both come
+// through here, so the route, the verb and the body are in one place.
+async function goalWrite(v, host, id, patch){
+  return await aiCall("goals/" + id, {
+    method: "POST", body: JSON.stringify(patch)});
+}
+
+async function goalAfter(v, host, r, title, said){
+  if(r.ok && (r.data == null || typeof r.data === "object")){
+    notify("success", title, said, 3000);
+    v.goals = null;
+    await loadGoals(v, host);
+    return true;
+  }
+  notify("error", title + " failed", reasonOf(r), 7000);
+  return false;
+}
+
+async function goalAdd(v, host){
+  const text = String(v.goalText || "").trim();
+  if(!text){
+    notify("info", "A goal needs a sentence",
+           "A goal is your own words for what this engagement is for.", 5000);
+    return;
+  }
+  v.goalBusy = true;
+  renderView(v, host);
+  const body = {text: text};
+  if(v.goalNote) body.note = v.goalNote;
+  if(v.rid != null && v.goalScope !== "engagement") body.run_id = v.rid;
+  const r = await aiCall("goals", {method: "POST",
+                                   body: JSON.stringify(body)});
+  v.goalBusy = false;
+  if(await goalAfter(v, host, r, "Goal set", text)){
+    v.goalText = "";
+    v.goalNote = "";
+    renderView(v, host);
+  } else {
+    renderView(v, host);
+  }
+}
+
+async function goalSet(v, host, goal, state){
+  v.citing[goal.id] = true;
+  renderView(v, host);
+  const r = await goalWrite(v, host, goal.id, {state: state});
+  delete v.citing[goal.id];
+  await goalAfter(v, host, r, "Goal " + state, goalShort(goal.text));
+}
+
+async function goalDelete(v, host, goal){
+  v.citing[goal.id] = true;
+  renderView(v, host);
+  const r = await aiCall("goals/" + goal.id + "/delete", {method: "POST"});
+  delete v.citing[goal.id];
+  await goalAfter(v, host, r, "Goal deleted", goalShort(goal.text));
+}
+
+async function goalCite(v, host, goal, row){
+  v.citing[goal.id] = true;
+  renderView(v, host);
+  const r = await aiCall("goals/" + goal.id + "/cite", {
+    method: "POST",
+    body: JSON.stringify({kind: "finding", ref_id: row.id})});
+  delete v.citing[goal.id];
+  await goalAfter(v, host, r, "Cited",
+                  goalShort(goal.text) + " \u2190 finding " + row.id);
+}
+
+async function goalUncite(v, host, goal, citation){
+  v.citing[goal.id] = true;
+  renderView(v, host);
+  const r = await aiCall("goals/" + goal.id + "/uncite", {
+    method: "POST", body: JSON.stringify({citation_id: citation.id})});
+  delete v.citing[goal.id];
+  await goalAfter(v, host, r, "Citation removed", goalShort(goal.text));
+}
+
 // ── The findings ──
 
 // `Object.create(null)` rather than `{}`: the key is a host name, a finding
@@ -2612,6 +2880,10 @@ function drawFindings(v, body, host){
   const shown = all.filter(function(row){
     return findingMatches(row, v.filter);
   });
+  // Above the list, because a goal is answered while the evidence for it
+  // is being read. Its own route, fetched once per view.
+  if(v.goals === null && !v.goalBusy) loadGoals(v, host).catch(report);
+  body.appendChild(goalsBand(v, host));
   body.appendChild(findingControls(v, host, all, shown));
   if(v.data.capped){
     body.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "capped"}),
@@ -2759,7 +3031,8 @@ function findingRow(v, host, row){
         v.open[row.id] = !v.open[row.id];
         renderView(v, host);
       }}),
-    triageControls(v, host, row));
+    triageControls(v, host, row),
+    goalCiteControl(v, host, row));
   card.appendChild(controls);
   if(open){
     if(row.evidence != null){

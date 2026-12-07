@@ -512,3 +512,64 @@
 .ai-goal-state.on{border-color:var(--olive);color:var(--olive);
   background:rgba(135,175,106,0.12)}
 .ai-goal-state:disabled{opacity:0.5;cursor:default}
+
+/* ── Goals, where their evidence is ──
+   A band above the findings list: add one, answer one, cite the row being
+   read. The olive is this page's operator accent, the same one the agent
+   action groups wear, because a goal is the one judgement in the record
+   that is a person's. */
+.ai-goals{border:1px solid rgba(135,175,106,0.3);border-radius:5px;
+  background:rgba(135,175,106,0.05);padding:6px 9px;display:flex;
+  flex-direction:column;gap:5px}
+.ai-goals-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.ai-goals-head h5{margin:0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--olive)}
+.ai-goals-list{display:flex;flex-direction:column;gap:5px}
+.ai-goal{border:1px solid var(--hair);border-radius:4px;padding:4px 7px;
+  background:var(--surface2);display:flex;flex-direction:column;gap:3px}
+.ai-goal.busy{opacity:0.6}
+.ai-goal-head{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline}
+.ai-goal-text{color:var(--text);overflow-wrap:anywhere;flex:1;min-width:160px}
+.ai-goal-scope{font-size:9px;color:var(--text2)}
+.ai-goal-chip{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;padding:0 5px;border-radius:3px;
+  border:1px solid var(--text2);color:var(--text2)}
+.ai-goal-chip.s-met{border-color:var(--green);color:var(--green)}
+.ai-goal-chip.s-open{border-color:var(--yellow);color:var(--yellow)}
+.ai-goal-chip.s-missed{border-color:#cc3333;color:#ff6666}
+.ai-goal-chip.s-abandoned{border-color:var(--text2);color:var(--text2)}
+.ai-goal-why{color:var(--text2);font-size:10px;line-height:1.45}
+.ai-goal-why b{color:var(--olive);text-transform:uppercase;
+  letter-spacing:0.06em;font-size:9px}
+.ai-goal-cites{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.ai-goal-cite{display:inline-flex;align-items:baseline;gap:3px;font-size:9px;
+  padding:0 4px;border:1px solid rgba(135,175,106,0.45);border-radius:3px;
+  color:var(--text);font-family:var(--mono)}
+.ai-goal-cite b{color:var(--olive);font-family:var(--sans);
+  text-transform:uppercase;letter-spacing:0.05em;font-weight:400}
+/* A citation whose row has left the store. Dashed and said, not dropped. */
+.ai-goal-cite.gone{border-style:dashed;border-color:var(--yellow);
+  color:var(--text2)}
+.ai-goal-x{background:none;border:none;color:var(--text2);cursor:pointer;
+  font-size:11px;line-height:1;padding:0 2px;font-family:var(--sans)}
+.ai-goal-x:hover{color:var(--red)}
+.ai-goal-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ai-goal-add{display:flex;flex-wrap:wrap;gap:6px;align-items:center;
+  padding-top:4px;border-top:1px solid var(--hair)}
+.ai-goal-in,.ai-goal-note-in{background:var(--sunken);color:var(--text);
+  border:1px solid var(--border);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}
+.ai-goal-in{min-width:220px;flex:1}
+.ai-goal-note-in{min-width:180px;flex:1}
+/* Citing the row being read: one click when there is one goal, a picker
+   when there are several. */
+.ai-goal-cite-btn{background:rgba(135,175,106,0.12);color:var(--olive);
+  border:1px solid rgba(135,175,106,0.5);border-radius:5px;padding:2px 8px;
+  font-size:11px;cursor:pointer;font-family:var(--sans)}
+.ai-goal-cite-btn:hover{border-color:var(--olive);
+  background:rgba(135,175,106,0.2)}
+.ai-goal-cite-btn:disabled{opacity:0.5;cursor:default}
+.ai-goal-pick{display:inline-flex}
+.ai-goal-pick select{background:var(--sunken);color:var(--text);
+  border:1px solid rgba(135,175,106,0.45);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}

@@ -1414,8 +1414,7 @@ class TestTheGraphTab(unittest.TestCase):
         detail = _function("graphGoalControls")
         self.assertIn("GOAL_STATES", detail)
         self.assertIn("setGoalState(", detail)
-        self.assertIn('"goals/"', _function("setGoalState"))
-        self.assertIn("aiCall(", _function("setGoalState"))
+        self.assertIn("goalWrite(", _function("setGoalState"))
 
     def test_an_elsewhere_stub_opens_the_run_it_names(self):
         from software.tests.test_agent_views import _function
@@ -1581,6 +1580,308 @@ class TestTheGraphTab(unittest.TestCase):
             self.assertIn(".a-%s" % accent, rules)
         for family in graph.FAMILIES:
             self.assertIn(".f-%s" % family["id"], rules)
+
+
+# ── The Goals band, built and walked ──
+#
+# A goal is operator work, so it belongs beside the findings rather than
+# inside the canvas's chrome. These run the band's own builders under node
+# against a DOM stub thin enough to read: `h()` writes through
+# `textContent` and nothing else, and walking the tree it produces is the
+# only way to claim that a goal whose text is markup arrives as text.
+
+_DOM_STUB = r"""
+const made = [];
+class El {
+  constructor(tag){
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.className = ''; this.children = []; this.attrs = {};
+    this.style = {setProperty: function(){}};
+    this._text = ''; this.events = [];
+    this.value = ''; this.checked = false; this.disabled = false;
+    this.clientWidth = 800; this.clientHeight = 360;
+    const self = this;
+    const worn = new Set();
+    this.classList = {
+      add: function(c){ worn.add(c); },
+      remove: function(c){ worn.delete(c); },
+      contains: function(c){ return worn.has(c); },
+      toggle: function(c, on){ if(on) worn.add(c); else worn.delete(c); },
+    };
+  }
+  set textContent(v){ this._text = String(v); this.children = []; }
+  get textContent(){ return this._text; }
+  setAttribute(k, v){ this.attrs[k] = String(v); }
+  getAttribute(k){ return this.attrs[k] == null ? null : this.attrs[k]; }
+  appendChild(c){ this.children.push(c); c.parentElement = this; return c; }
+  addEventListener(name, fn){ this.events.push(name); this['on' + name] = fn; }
+  removeEventListener(){}
+  getBoundingClientRect(){ return {left: 0, top: 0, width: 800, height: 360}; }
+  querySelector(){ return null; }
+  querySelectorAll(){ return []; }
+  focus(){}
+  contains(){ return false; }
+}
+const document = {
+  createElement: function(t){ const e = new El(t); made.push(e); return e; },
+  createElementNS: function(ns, t){ const e = new El(t); made.push(e); return e; },
+  createTextNode: function(s){
+    return {nodeType: 3, tagName: '#text', textContent: String(s),
+            children: []};
+  },
+  getElementById: function(){ return null; },
+  querySelector: function(){ return null; },
+  querySelectorAll: function(){ return []; },
+  activeElement: null,
+  addEventListener: function(){}, removeEventListener: function(){},
+};
+const window = {innerHeight: 900, addEventListener: function(){}};
+const guard = function(fn){ return fn; };
+const report = function(){};
+const notify = function(){};
+const sent = [];
+const aiCall = async function(path, opts){
+  sent.push({path: path, body: (opts || {}).body || null,
+             method: (opts || {}).method || 'GET'});
+  return {ok: true, status: 200, data: {goals: [], counts: {}}};
+};
+const reasonOf = function(){ return 'no'; };
+function tree(el){
+  if(el == null || el === false) return null;
+  if(el.nodeType === 3) return {tag: '#text', text: el.textContent};
+  return {tag: el.tagName, cls: el.className, attrs: el.attrs,
+          text: el._text, kids: (el.children || []).map(tree)};
+}
+function texts(node, out){
+  out = out || [];
+  if(!node) return out;
+  if(node.text) out.push(node.text);
+  (node.kids || []).forEach(function(k){ texts(k, out); });
+  return out;
+}
+function tags(node, out){
+  out = out || [];
+  if(!node) return out;
+  if(node.tag) out.push(node.tag);
+  (node.kids || []).forEach(function(k){ tags(k, out); });
+  return out;
+}
+"""
+
+
+def _run_with_dom(names, consts, call):
+    """Run agent.js builders under node against the stub above."""
+    import subprocess
+
+    from software.tests.test_agent_views import _const, _function
+
+    script = (_DOM_STUB
+              + "".join(_const(c) for c in consts)
+              + "".join(_function(n) for n in names)
+              + "process.stdout.write(JSON.stringify(%s));\n" % call)
+    done = subprocess.run(["node", "-e", script], capture_output=True,
+                          text=True, timeout=30)
+    if done.returncode != 0:
+        raise AssertionError(done.stderr[-2000:])
+    return json.loads(done.stdout)
+
+
+_NASTY = "<img src=x onerror=1>|`\nsecond line"
+
+
+def _goal(**over):
+    row = {"id": 7, "run_id": 4, "text": "Prove the public FTP service",
+           "state": "open", "note": None, "set_by": "operator",
+           "created_at": "2026-12-07T09:00:00+00:00", "decided_at": None,
+           "scope": "run", "citations": []}
+    row.update(over)
+    return row
+
+
+def _goals_answer(*goals):
+    from software.agent.store import queries
+    counts = {state: 0 for state in queries.GOAL_STATES}
+    for goal in goals:
+        counts[goal["state"]] = counts.get(goal["state"], 0) + 1
+    return {"run_id": 4, "goals": list(goals), "counts": counts,
+            "states": list(queries.GOAL_STATES),
+            "citation_kinds": list(queries.CITATION_KINDS), "gaps": []}
+
+
+def _goals_block():
+    """The Goals band's own stretch of agent.js, between two headings."""
+    js = AGENT_JS.read_text()
+    start = js.index("// \u2500\u2500 Goals, where their evidence is")
+    end = js.index("// \u2500\u2500 The findings \u2500\u2500", start)
+    return js[start:end]
+
+
+class TestTheGoalsBand(unittest.TestCase):
+    BAND = ["goalsBand", "goalRow", "goalAddRow", "goalCiteControl",
+            "goalScopeLabel", "goalStateChip", "goalsSummary", "goalShort",
+            "pick", "h", "addKids"]
+    CONSTS = ["GOAL_STATES", "GOAL_HELP", "GOAL_SHORT"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+
+    def band(self, answer, extra=""):
+        return _run_with_dom(
+            self.BAND, self.CONSTS,
+            "tree(goalsBand({rid: 4, goals: %s, goalText: %s, goalNote: \"\","
+            " goalBusy: false, goalScope: \"run\", citing: {}}, new El(\"div\")))"
+            % (json.dumps(answer), json.dumps(extra)))
+
+    def test_the_findings_tab_carries_a_goals_band(self):
+        from software.tests.test_agent_views import _function
+        draw = _function("drawFindings")
+        self.assertIn("goalsBand(", draw)
+        at = draw.index("goalsBand(")
+        self.assertLess(at, draw.index("groupFindings("),
+                        "the band is drawn below the findings list; a goal "
+                        "is set while reading them")
+
+    def test_the_band_draws_a_goal_with_its_state_and_its_citations(self):
+        answer = _goals_answer(_goal(
+            state="met", decided_at="2026-12-07T10:00:00+00:00",
+            citations=[{"id": 1, "kind": "finding", "ref_id": 3,
+                        "run_id": 4, "label": "service \u00b7 10.0.1.5",
+                        "present": True},
+                       {"id": 2, "kind": "task", "ref_id": 9, "run_id": 9,
+                        "label": None, "present": False}]))
+        shown = " ".join(_run_with_dom(
+            self.BAND, self.CONSTS,
+            "texts(tree(goalsBand({rid: 4, goals: %s, goalText: \"\","
+            " goalNote: \"\", goalBusy: false, goalScope: \"run\", citing: {}},"
+            " new El(\"div\"))))" % json.dumps(answer)))
+        self.assertIn("Prove the public FTP service", shown)
+        self.assertIn("met", shown)
+        self.assertIn("service \u00b7 10.0.1.5", shown)
+        self.assertIn("no longer", shown.lower(),
+                      "a citation whose row is gone is not said to be gone")
+
+    def test_a_state_the_service_refuses_is_not_offered(self):
+        from software.agent.store import queries
+        offered = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " const out = []; (function walk(n){ if(!n) return;"
+            "   if(n.tag === 'OPTION' && n.attrs && n.attrs.value)"
+            "     out.push(n.attrs.value);"
+            "   (n.kids||[]).forEach(walk); })(t); return out; })()"
+            % json.dumps(_goals_answer(_goal())))
+        for state in queries.GOAL_STATES:
+            self.assertIn(state, offered)
+        for refused in ("partially", "done", "unmet"):
+            self.assertNotIn(refused, offered)
+
+    def test_a_typed_goal_survives_a_poll(self):
+        # The same guarantee v.notes has: the typed text is in the view's
+        # state, and the band reads it back from there when it is rebuilt.
+        from software.tests.test_agent_views import _function
+        adder = _function("goalAddRow")
+        self.assertIn("v.goalText", adder)
+        self.assertIn("v.goalNote", adder)
+        # And the input handler does not redraw, so a poll arriving
+        # mid-sentence cannot move the caret either.
+        self.assertNotIn("renderView(", adder)
+        self.assertIn("goalText:", _function("newView"))
+        shown = self.band(_goals_answer(), extra="half a sentence")
+        self.assertIn("half a sentence", json.dumps(shown),
+                      "the band does not put the typed text back in its "
+                      "field, so a poll loses it")
+
+    def test_goal_text_from_the_target_network_never_reaches_inner_html(self):
+        # Review Focus 3. A goal's text is the operator's, but a citation
+        # label carries a hostname and a finding type, and both ride the
+        # same path to the screen.
+        answer = _goals_answer(_goal(text=_NASTY, citations=[
+            {"id": 1, "kind": "finding", "ref_id": 3, "run_id": 4,
+             "label": _NASTY, "present": True}]))
+        walked = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " return {texts: texts(t), tags: tags(t)}; })()"
+            % json.dumps(answer))
+        self.assertTrue(any(_NASTY in t for t in walked["texts"]),
+                        "the goal's own text never reaches the screen")
+        self.assertNotIn("IMG", walked["tags"],
+                         "an element was built out of the goal's text")
+        code = re.sub(r"//.*$", "", _goals_block(), flags=re.M)
+        self.assertFalse("innerHTML" in code)
+
+    def test_citing_the_row_being_read_is_one_click(self):
+        from software.tests.test_agent_views import _function
+        row = _function("findingRow")
+        self.assertIn("goalCiteControl(", row)
+        # With one goal in scope the control is a button, so citing the
+        # row being read is a single click and not a menu.
+        one = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: 4, goals: %s,"
+            " citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return {tags: tags(t), texts: texts(t)}; })()"
+            % json.dumps(_goals_answer(_goal())))
+        self.assertIn("BUTTON", one["tags"])
+        self.assertNotIn("SELECT", one["tags"])
+        self.assertTrue(any("ite" in t for t in one["texts"]),
+                        "the control does not say what it does: %r"
+                        % one["texts"])
+
+    def test_with_several_goals_the_control_names_each_one(self):
+        many = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: 4, goals: %s,"
+            " citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return {tags: tags(t), texts: texts(t)}; })()"
+            % json.dumps(_goals_answer(
+                _goal(), _goal(id=8, text="Reach the domain controller"))))
+        self.assertIn("SELECT", many["tags"])
+        self.assertTrue(any("domain controller" in t
+                            for t in many["texts"]))
+
+    def test_the_control_is_absent_until_a_goal_exists(self):
+        # A cite button with nothing to cite to would be a control that
+        # can only report that there is nothing to do.
+        none = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "String(goalCiteControl({rid: 4, goals: %s, citing: {}},"
+            " new El(\"div\"), {id: 3, run_id: 4}))"
+            % json.dumps(_goals_answer()))
+        self.assertEqual(none, "null")
+
+    def test_the_band_and_the_canvas_write_through_one_function(self):
+        from software.tests.test_agent_views import _function
+        writer = _function("goalWrite")
+        self.assertIn("aiCall(", writer)
+        self.assertIn('"goals/"', writer)
+        for caller in ("goalSet", "setGoalState"):
+            self.assertIn("goalWrite(", _function(caller), caller)
+
+    def test_the_goals_are_fetched_from_their_own_route(self):
+        from software.tests.test_agent_views import _function
+        loader = _function("loadGoals")
+        self.assertIn("aiCall(", loader)
+        self.assertIn('"goals', loader)
+        self.assertIn("run_id=", loader)
+
+    def test_every_class_the_band_wears_has_a_rule(self):
+        worn = set()
+        for literal in re.findall(r'class: "([^"]+)"', _goals_block()):
+            for token in literal.replace("+", " ").split():
+                if token.startswith("ai-goal"):
+                    worn.add(token)
+        self.assertGreater(len(worn), 5,
+                           "only %d band classes found" % len(worn))
+        styled = set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                                re.sub(r"/\*.*?\*/", "",
+                                       AGENT_CSS.read_text(), flags=re.S)))
+        self.assertEqual(sorted(worn - styled), [])
 
 
 if __name__ == "__main__":
