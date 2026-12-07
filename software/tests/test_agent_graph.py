@@ -42,6 +42,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent))
 
 from software.agent import graph, views
 from software.agent.store import db, queries
+from software.tests import test_agent_service as _svc
 from software.tests.test_agent_views import (
     _classification, _config_record, _ev, _llm)
 
@@ -136,6 +137,61 @@ def _full_campaign(conn, findings_over_cap=12):
             "findings": findings, "knock": knock, "detection": detection,
             "pinned": pinned, "engagement": engagement,
             "other_finding": other_finding}
+
+
+def _campaign_at_every_cap(conn):
+    """A run that reaches every cap, for the answer-size ceiling.
+
+    Over the cap in each kind, so the layout is as large as it can ever
+    be and the ceiling is measured against the worst case rather than
+    against a typical campaign.
+    """
+    rid = _run(conn, phases=list(range(1, graph.CAPS["phase"] + 1)))
+    other = _run(conn)
+    for index in range(graph.CAPS["task"] + 5):
+        task = queries.create_task(
+            conn, rid, "task %d" % index, "do it", "agent",
+            1 + (index % graph.CAPS["phase"]))
+        queries.update_task(conn, task, "completed", _HEAVY)
+    for index in range(graph.CAPS["phase"] + 4):
+        queries.create_task(conn, rid, "late %d" % index, "do it", "agent",
+                            100 + index)
+    _llm(conn, rid, "orchestrator")
+    for index in range(graph.CAPS["calls"] + 3):
+        _llm(conn, rid, "executor:task %d" % index)
+    for index in range(graph.CAPS["orphan-calls"] + 3):
+        _llm(conn, rid, "executor:no such task %d" % index)
+    findings = []
+    for index in range(graph.CAPS["finding"] + 10):
+        findings.append(queries.log_finding(
+            conn, rid, "10.0.%d.%d" % (index // 250, index % 250),
+            "service-type-%d" % index,
+            "a finding sentence of a realistic length, number %d" % index,
+            "executor", evidence=_HEAVY, proof_basis="executed-live"))
+    for index in range(graph.CAPS["odd-finding"] + 3):
+        queries.log_finding(conn, rid, "10.9.9.%d" % index, "note",
+                            "imported from a previous engagement %d" % index,
+                            "import")
+    for index in range(graph.CAPS["knock"] + 3):
+        knock = queries.create_approval(
+            conn, rid, "exploit_known_poc_%d" % index,
+            _classification(phase=1 + (index % graph.CAPS["phase"])), _ev())
+        queries.decide_approval(conn, knock, "approved", "operator")
+    for index in range(graph.CAPS["detection"] + 3):
+        queries.log_score(conn, rid, "portscan %d" % index, -20, "high", True)
+    far = queries.log_finding(conn, other, "10.8.8.8", "service",
+                              "a row in another campaign", "executor")
+    for index in range(graph.CAPS["goal"] + 3):
+        goal = queries.create_goal(
+            conn, "A goal sentence the operator wrote, number %d" % index,
+            run_id=rid if index % 2 else None,
+            note="a note of a realistic length")
+        queries.update_goal(conn, goal, state="met")
+        queries.add_citation(conn, goal, "finding",
+                             findings[index % len(findings)])
+        if index % 2 == 0:
+            queries.add_citation(conn, goal, "finding", far)
+    return rid
 
 
 class _LayoutCase(unittest.TestCase):
@@ -545,6 +601,128 @@ class TestTheEdgeCases(unittest.TestCase):
                     if e["to"] == calls[0]["id"]]
         self.assertEqual(len(reaching), 2,
                          "two tasks share the name, so both reach the node")
+
+
+# ── The two routes ──
+#
+# Store-backed like the other view routes: a campaign that ended months
+# ago draws exactly as the one running now does, which is the whole
+# reason these exist. Every other `/campaign/<id>` route resolves through
+# the manager, and the manager knows live campaigns only.
+
+# How large one layout may be, measured rather than chosen: the tab joins
+# the existing four-second `view` poll, so the answer is sent again every
+# four seconds whether or not its hash moved. A run over every cap
+# measured 100,358 characters on 2026-12-07 -- 157 cards, which is already
+# more than a reader pans through -- so 128 KiB is the worst case with
+# room, and a cap raised past it fails this test rather than the operator's
+# connection. For scale, the previous round named 2 MB as the most a view
+# polled every few seconds may send.
+_ANSWER_CEILING = 131072
+
+
+class _GraphCase(_svc._ServiceCase):
+    async def get_application(self):
+        self.rig = _svc._rig()
+        self.conn = self.rig.conn
+        self.rows = _full_campaign(self.conn)
+        self.rid = self.rows["run_id"]
+        return self.rig.app
+
+
+class TestTheGraphRoutes(_GraphCase):
+    async def test_a_finished_run_answers(self):
+        # No campaign was ever started here, so the manager is empty and
+        # these rows are only in SQLite. That is the finished-run case.
+        self.assertEqual(self.rig.manager.active(), [])
+        resp = await self.get("/campaign/%d/graph" % self.rid)
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertEqual(body["run_id"], self.rid)
+        self.assertEqual({n["kind"] for n in body["nodes"]},
+                         set(graph.NODE_KINDS))
+        self.assertEqual(body["hash"],
+                         graph.content_hash(body["nodes"], body["edges"]))
+
+    async def test_an_unknown_run_is_a_404(self):
+        resp = await self.get("/campaign/9999/graph")
+        self.assertEqual(resp.status, 404)
+
+    async def test_the_store_graph_answers_for_every_campaign(self):
+        body = await (await self.get("/store/graph")).json()
+        self.assertEqual(body["scope"], "store")
+        self.assertEqual(len([n for n in body["nodes"]
+                              if n["kind"] == "run"]), 2)
+
+    async def test_no_answer_carries_a_secret(self):
+        for path in ("/campaign/%d/graph" % self.rid, "/store/graph",
+                     "/campaign/9999/graph"):
+            resp = await self.get(path)
+            text = await resp.text()
+            self.assertTrue(text, path)
+            for secret in _svc._SECRETS:
+                self.assertNotIn(secret, text, "%s leaked a secret" % path)
+
+    async def test_a_store_that_cannot_be_read_is_a_503_with_a_reason(self):
+        self.conn.execute("DROP TABLE tasks")
+        self.conn.commit()
+        for path in ("/campaign/%d/graph" % self.rid, "/store/graph"):
+            resp = await self.get(path)
+            self.assertEqual(resp.status, 503, path)
+            text = await resp.text()
+            self.assertNotIn("Traceback", text)
+            self.assertNotIn("SELECT", text)
+            self.assertIn("/status", (await resp.json())["error"])
+
+    async def test_the_answer_stays_under_a_stated_ceiling(self):
+        biggest = _campaign_at_every_cap(self.conn)
+        resp = await self.get("/campaign/%d/graph" % biggest)
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        drawn = {}
+        for node in body["nodes"]:
+            drawn[node["kind"]] = drawn.get(node["kind"], 0) + 1
+        for kind, cap in graph.CAPS.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(drawn.get(kind), cap,
+                                 "the fixture does not reach the cap for %s, "
+                                 "so the ceiling is measured against a "
+                                 "smaller answer than the worst case" % kind)
+        size = len(await resp.text())
+        self.assertLess(size, _ANSWER_CEILING,
+                        "one layout is %d characters, over the ceiling this "
+                        "test names" % size)
+        # Not vacuous in the other direction either: a ceiling an order of
+        # magnitude above the worst case would pass whatever happened.
+        self.assertGreater(size, _ANSWER_CEILING // 4)
+
+    async def test_a_node_whose_row_a_route_serves_carries_no_copy_of_it(self):
+        body = await (await self.get("/campaign/%d/graph" % self.rid)).json()
+        for node in body["nodes"]:
+            with self.subTest(kind=node["kind"]):
+                detail = node["detail"]
+                if node["kind"] in graph._FETCHED_KINDS:
+                    self.assertNotIn("facts", detail,
+                                     "a capped kind carries a copy of its "
+                                     "row on every poll")
+                    self.assertTrue(detail["fetched"])
+                    self.assertTrue(detail["table"])
+                else:
+                    self.assertFalse(detail["fetched"])
+
+
+class TestTheStoreGraphRouteWithNothingInIt(_svc._ServiceCase):
+    async def get_application(self):
+        self.rig = _svc._rig()
+        return self.rig.app
+
+    async def test_the_store_graph_answers_with_no_runs_at_all(self):
+        resp = await self.get("/store/graph")
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertEqual(body["nodes"], [])
+        self.assertGreater(body["world"]["width"], 0)
+        self.assertGreater(body["world"]["height"], 0)
 
 
 if __name__ == "__main__":

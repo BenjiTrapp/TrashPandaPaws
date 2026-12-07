@@ -18,6 +18,7 @@ sit at the root:
     GET  /campaign/<id>/findings         that run's findings, with triage
     GET  /campaign/<id>/llm              that run's model telemetry
     GET  /campaign/<id>/llm/<call_id>    one call's prompt and response
+    GET  /campaign/<id>/graph            the campaign as a layout
     POST /finding/<id>/triage            {"status", "note"}; status null clears
 
     GET  /goals?run_id=N                 goals, citations resolved
@@ -30,13 +31,14 @@ sit at the root:
     GET  /store/runs                     every run in the store, with counts
     GET  /store/findings                 every run's findings, capped
     GET  /store/llm                      every run's spend, and the links
+    GET  /store/graph                    every run, and the goals citing across
 
     GET  /schedules                      every schedule, with its last result
     POST /schedules                      {"schedule", "prompt", "campaign"}
     DELETE /schedules/<id>
     POST /schedules/<id>/pause | resume
 
-The three view routes and the three `/store` routes read SQLite, not the
+The view routes and the `/store` routes read SQLite, not the
 manager, so a **finished** run answers exactly as a running one does --
 which is the whole reason they exist. Every other `/campaign/<id>` route
 resolves through `manager.get()` and therefore knows live campaigns only.
@@ -75,7 +77,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 
-from software.agent import c2client, config, safety, scheduler, views
+from software.agent import c2client, config, graph, safety, scheduler, views
 from software.agent import report as agent_report
 from software.agent.llm import failover, provider
 from software.agent.orchestrator import Campaign, restore_orphans
@@ -606,6 +608,31 @@ class _Service:
             return _error(404, "no such model call in this run")
         return _json(answer)
 
+    async def campaign_graph(self, request):
+        """One campaign as a layout: typed cards, and edges that name a column.
+
+        Store-backed like the other view routes, and capped per node kind
+        with the cap drawn as a node of its own -- the answer joins the
+        four-second view poll, so it carries a content hash and no heavy
+        text. A finding's evidence and a model call's prompt stay behind
+        the routes that already serve them.
+        """
+        run_id = int(request.match_info["run_id"])
+        try:
+            answer = graph.campaign(self.conn, run_id)
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        if answer is None:
+            return _error(404, "no such run")
+        return _json(answer)
+
+    async def store_graph(self, request):
+        """Every campaign as a card, and the goals that cite across them."""
+        try:
+            return _json(graph.store(self.conn))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
     async def triage_finding(self, request):
         """Set or clear the operator's verdict on one finding.
 
@@ -1044,6 +1071,7 @@ def make_app(cfg, conn, c2, manager, *,
         web.get(r"/campaign/{run_id:\d+}/llm", service.campaign_llm),
         web.get(r"/campaign/{run_id:\d+}/llm/{call_id:\d+}",
                 service.campaign_llm_text),
+        web.get(r"/campaign/{run_id:\d+}/graph", service.campaign_graph),
         web.post(r"/finding/{finding_id:\d+}/triage", service.triage_finding),
         web.get("/goals", service.list_goals),
         web.post("/goals", service.create_goal),
@@ -1054,6 +1082,7 @@ def make_app(cfg, conn, c2, manager, *,
         web.get("/store/runs", service.store_runs),
         web.get("/store/findings", service.store_findings),
         web.get("/store/llm", service.store_llm),
+        web.get("/store/graph", service.store_graph),
         web.get("/schedules", service.list_schedules),
         web.post("/schedules", service.create_schedule),
         web.delete(r"/schedules/{sid:\d+}", service.delete_schedule),

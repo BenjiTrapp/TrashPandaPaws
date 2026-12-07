@@ -113,15 +113,15 @@ RANKS = {
 # a goal's stated count out of step with the edges beneath it, which is
 # the one thing this layout may not do.
 CAPS = {
-    "phase": 12,
-    "task": 24,
-    "calls": 16,
-    "knock": 12,
-    "finding": 24,
-    "detection": 16,
-    "orphan-calls": 8,
-    "odd-finding": 8,
-    "goal": 24,
+    "phase": 10,
+    "task": 20,
+    "calls": 12,
+    "knock": 10,
+    "finding": 20,
+    "detection": 12,
+    "orphan-calls": 6,
+    "odd-finding": 6,
+    "goal": 20,
 }
 
 # What the omitted card counts, as a column expression a reader can run.
@@ -143,6 +143,21 @@ _PLURALS = {
     "orphan-calls": "unmatched callers",
     "odd-finding": "odd-source findings", "goal": "goals",
 }
+
+# The kinds whose detail panel is filled from a route that already serves
+# the row: `/campaign/<id>/findings`, `/campaign/<id>/llm` and the path
+# answer. The poll carries their identity -- the table, the id, the gap --
+# and not a copy of the row, because these are exactly the kinds a cap
+# multiplies. Measured on a run at every cap: a facts table on all of
+# them is 131 KB of layout, and the answer is re-sent every four seconds
+# whether or not its hash moved.
+#
+# The kinds not listed here are bounded by small caps and have no route of
+# their own, so their facts ride along: the run, the authorisation, a
+# knock and its answer, a goal, the branch not taken, and the cap's own
+# card.
+_FETCHED_KINDS = ("phase", "task", "calls", "orphan-calls", "finding",
+                  "odd-finding", "detection", "elsewhere")
 
 # No string in a node exceeds this. The ceiling is what makes "a node's
 # payload is short" checkable rather than an intention.
@@ -224,6 +239,12 @@ class _Canvas(object):
         detail.setdefault("is_row", True)
         detail["kind"] = kind
         detail["gap"] = gap
+        if kind in _FETCHED_KINDS:
+            # One rule rather than eight call sites remembering it: a node
+            # whose row an existing route serves carries its identity, not
+            # a copy of the row.
+            detail.pop("facts", None)
+        detail["fetched"] = kind in _FETCHED_KINDS
         self.nodes.append({
             "id": node_id, "kind": kind, "rank": RANKS[kind],
             "title": _clip(title, TITLE_LIMIT),
