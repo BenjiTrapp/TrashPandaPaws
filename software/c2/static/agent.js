@@ -25,7 +25,7 @@
 
 // ── Constants ──
 
-const POLL_MS = {stream: 1500, drawer: 2000, approvals: 1500};
+const POLL_MS = {stream: 1500, drawer: 2000, approvals: 1500, view: 4000};
 // A failing poll waits twice as long each time, up to this. With the base
 // intervals above that is 3s, 6s, 12s, 24s, 30s, 30s... per poll.
 const BACKOFF_MAX_MS = 30000;
@@ -73,6 +73,12 @@ const A = {
   pausePending: false,
   rendered: {sig: "", mode: "", count: 0},
   knockSig: "",
+  tab: "stream",         // which tab the pane shows; "stream" is the old pane
+  paneView: null,        // the view instance the pane's tab is showing
+  panelView: null,       // the one open in the side panel, if any
+  pinned: false,         // the operator opened a finished run on purpose
+  pinnedRow: null,       // its row from /status.recent, for the head and drawer
+  liveGone: false,       // the manager has forgotten it; the store has not
 };
 
 // ── Small helpers ──
@@ -324,11 +330,16 @@ async function downloadReport(rid){
            7000);
     return;
   }
-  const text = r.data || "";
-  const url = URL.createObjectURL(new Blob([text], {type: "text/markdown"}));
+  downloadBlob("campaign-" + rid + "-report.md", r.data || "", "text/markdown");
+}
+
+// One place that hands a file to the browser: the report and the findings
+// export both do it, and both have to revoke the URL afterwards.
+function downloadBlob(name, text, type){
+  const url = URL.createObjectURL(new Blob([text], {type: type}));
   const a = document.createElement("a");
   a.href = url;
-  a.download = "campaign-" + rid + "-report.md";
+  a.download = name;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -391,7 +402,8 @@ function agentOpenPanel(){
         " ",
         h("button", {class: "ai-btn-inline", type: "button", text: "Report",
                      title: "Download this campaign's report as Markdown",
-                     onclick: guard(function(){ downloadReport(c.run_id); })})));
+                     onclick: guard(function(){ downloadReport(c.run_id); })}),
+        viewButtons(c.run_id)));
     });
     // Finished runs, which the campaign list above deliberately omits --
     // it answers for what can still be paused or stopped. Their reports
@@ -404,10 +416,42 @@ function agentOpenPanel(){
         root.appendChild(h("div", {},
           "#" + c.run_id + " " + (c.status || "?")
             + (c.phase == null ? "" : ", reached phase " + c.phase) + " ",
+          // Show, for a run that has ended: the pane and its three tabs
+          // come back for it and stay, instead of the twelve-second grace
+          // period a campaign that ended under the operator's nose gets.
+          // The stream and the drawer are the manager's and it holds the
+          // last twenty finished campaigns; the tabs are the store's and
+          // it holds all of them, so the pane says which half it still
+          // has rather than closing.
+          A.rid === c.run_id ? h("span", {class: "ai-note", text: "(shown)"})
+            : h("button", {class: "ai-btn-inline", type: "button",
+                           text: "Show", title: "Open this finished "
+                                 + "campaign in the pane, with its tabs",
+                           onclick: function(){
+                             startWatching(c.run_id, true, c);
+                           }}),
+          " ",
           h("button", {class: "ai-btn-inline", type: "button", text: "Report",
                        title: "Download this campaign's report as Markdown",
-                       onclick: guard(function(){ downloadReport(c.run_id); })})));
+                       onclick: guard(function(){ downloadReport(c.run_id); })}),
+          // The three views, for a run whose pane is long gone: this is
+          // the only place a finished campaign can be read back from
+          // without opening its pane again.
+          viewButtons(c.run_id)));
       });
+    }
+    // The whole store, not one campaign: the run index, every finding
+    // across every engagement, and what the model has cost in total.
+    //
+    // Only when the service answers. With it down this panel is the one
+    // thing the greyed-out button shows, and three buttons that could
+    // only report the same outage would make a missing service cost more
+    // than the one button the design promises.
+    if(A.avail === "ok"){
+      root.appendChild(h("h4", {text: "Across all campaigns"}));
+      root.appendChild(h("div", {class: "ai-note",
+        text: "Every run in the agent's store, however long ago it ended."}));
+      root.appendChild(viewButtons(null));
     }
   });
   // No agent open means no side panel; say it where the operator is looking.
@@ -422,7 +466,9 @@ function agentOpenPanel(){
 
 function attachFromStatus(){
   const camps = A.status && Array.isArray(A.status.campaigns) ? A.status.campaigns : [];
-  if(A.rid != null && !A.ended){
+  // A pinned run is one the operator opened on purpose; a campaign
+  // starting elsewhere must not take the pane away from it.
+  if(A.rid != null && (!A.ended || A.pinned)){
     const mine = camps.filter(function(c){ return c.run_id === A.rid; })[0];
     if(mine) A.campWarnings = Array.isArray(mine.opsec_warnings) ? mine.opsec_warnings : [];
     return;
@@ -431,7 +477,14 @@ function attachFromStatus(){
   if(pick) startWatching(pick.run_id);
 }
 
-function startWatching(rid){
+// `pinned` is how a **finished** campaign gets the pane and its tabs. The
+// three views read the store, so they answer for a run that ended months
+// ago; the stream and the drawer read the manager, which holds the last
+// KEEP_FINISHED campaigns and then forgets them. So a pinned run keeps
+// the pane, keeps the view poll running, and says plainly when the live
+// side is no longer held instead of being torn down 12 seconds after the
+// operator opened it.
+function startWatching(rid, pinned, row){
   stopTimers();
   clearTimeout(A.graceTimer);
   A.gen++;
@@ -439,6 +492,10 @@ function startWatching(rid){
   A.camp = null; A.events = []; A.since = 0; A.approvals = []; A.answering = {};
   A.opLines = []; A.fails = {}; A.said = false; A.lost = false; A.note = "";
   A.ended = false; A.pausePending = false; A.rendered = {sig: "", mode: "", count: 0}; A.knockSig = "";
+  A.tab = "stream"; A.paneView = null;
+  A.pinned = !!pinned;
+  A.pinnedRow = row || null;
+  A.liveGone = false;
   const camps = A.status && Array.isArray(A.status.campaigns) ? A.status.campaigns : [];
   const mine = camps.filter(function(c){ return c.run_id === rid; })[0];
   A.campWarnings = mine && Array.isArray(mine.opsec_warnings) ? mine.opsec_warnings : [];
@@ -452,6 +509,7 @@ function teardown(){
   clearTimeout(A.graceTimer);
   A.gen++;
   A.rid = null; A.ended = false;
+  A.pinned = false; A.pinnedRow = null; A.liveGone = false;
   const gone = document.querySelectorAll(".ai-pane, .ai-grip, .ai-drawer");
   for(let i = 0; i < gone.length; i++) gone[i].remove();
   renderButtons();
@@ -462,7 +520,8 @@ function teardown(){
 // One setTimeout per poll, re-armed after each answer, instead of a
 // setInterval: the next delay depends on how the last request went.
 
-const POLLS = {stream: pollStream, drawer: pollDrawer, approvals: pollApprovals};
+const POLLS = {stream: pollStream, drawer: pollDrawer, approvals: pollApprovals,
+               view: pollView};
 
 function stopTimers(){
   Object.keys(A.timers).forEach(function(k){ clearTimeout(A.timers[k]); });
@@ -477,10 +536,15 @@ function schedule(name, ms){
 
 async function tick(name, gen){
   try {
-    if(gen !== A.gen || A.ended || A.lost) return;
+    if(gen !== A.gen || A.lost) return;
+    // A finished campaign stops every poll -- except the view poll of a
+    // pinned run, which reads the store and so has something to say long
+    // after the manager has let go.
+    if(A.ended && !(A.pinned && name === "view")) return;
     let r;
     try { r = await POLLS[name](); } catch(e){ report(e); r = {ok: false, status: 0}; }
-    if(gen !== A.gen || A.ended) return;
+    if(gen !== A.gen) return;
+    if(A.ended && !(A.pinned && name === "view")) return;
     settle(name, r);
   } catch(e){ report(e); }
 }
@@ -490,6 +554,20 @@ function settle(name, r){
   // marks unfinished runs aborted on the way up) or the run was pruned. That
   // does not get better by asking again.
   if(r.status === 404){
+    // For a pinned run only the live side is gone. The store still has its
+    // path, its findings and its model calls, so the pane stays and the
+    // three tabs keep working; tearing it down here would close a view the
+    // operator had just opened.
+    if(A.pinned && name !== "view"){
+      clearTimeout(A.timers[name]);
+      delete A.timers[name];
+      A.liveGone = true;
+      A.note = "The agent service no longer holds this campaign's event "
+             + "stream. Its path, findings and model calls are still in the "
+             + "store, and the tabs read them from there.";
+      renderAll();
+      return;
+    }
     stopTimers();
     A.ended = true;
     A.note = "The agent service no longer knows this campaign (it may have restarted).";
@@ -505,7 +583,7 @@ function settle(name, r){
       notify("success", "Agent service back", "Campaign updates resumed.", 4000);
       renderLost();
     }
-    if(!A.ended) schedule(name, POLL_MS[name]);
+    if(!A.ended || (A.pinned && name === "view")) schedule(name, POLL_MS[name]);
     return;
   }
   // A failure. Each poll backs off on its own, so a dead service costs a few
@@ -577,6 +655,26 @@ async function pollApprovals(){
   return r;
 }
 
+// The active tab, refetched on the same timer the other three use, so a
+// failing service backs this off and gives up alongside them. A no-op
+// while the stream is showing: the three views are the only tabs that
+// have anything to refetch, and a poll that asks for nothing should cost
+// nothing.
+async function pollView(){
+  const host = paneViewHost();
+  if(A.tab === "stream" || !host || A.rid == null || !A.paneView){
+    return {ok: true, status: 200, data: null};
+  }
+  // Not while the operator is typing in it. The poll rebuilds the view's
+  // DOM, which takes the caret with it; a triage note is typed a word at
+  // a time and a search box a letter at a time, and neither should have
+  // to race a timer.
+  if(host.contains(document.activeElement)){
+    return {ok: true, status: 200, data: null};
+  }
+  return await loadView(A.paneView, host);
+}
+
 async function finish(){
   const gen = A.gen;
   if(A.ended) return;
@@ -591,6 +689,14 @@ async function finish(){
   notify(c.status === "completed" ? "success" : "warning",
     "Campaign " + c.status, "#" + A.rid + ": score " + c.score + ", " + c.detections + " detection(s).", 10000);
   renderAll();
+  // A pinned run keeps its pane: the operator asked for it, and its three
+  // tabs read the store, which does not forget. Only a run that ended
+  // under the operator's nose gets the grace period and then the old GUI
+  // back, as the design has it.
+  if(A.pinned){
+    schedule("view", 0);
+    return;
+  }
   A.graceTimer = setTimeout(guard(teardown), GRACE_MS);
 }
 
@@ -653,14 +759,20 @@ function mountPane(){
   const toggle = h("span", {class: "ai-toggle"},
     h("button", {type: "button", "data-mode": "agent", text: "Agent", onclick: function(){ setMode("agent"); }}),
     h("button", {type: "button", "data-mode": "all", text: "All", onclick: function(){ setMode("all"); }}));
+  // The stream keeps its own body, untouched: it appends lines and the
+  // three views replace theirs wholesale, and sharing one container
+  // would mean the stream redrew every time a tab was opened.
   const pane = h("div", {class: "ai-pane" + (A.collapsed ? " ai-pane-collapsed" : "")},
     h("div", {class: "ai-pane-head"},
       h("span", {class: "ai-title"}),
+      tabStrip(function(tab){ setTab(tab); }),
       toggle,
       h("button", {type: "button", class: "ai-pause", title: "Pause the campaign", text: "\u23F8", onclick: onPause}),
-      h("button", {type: "button", title: "Stop the campaign", text: "\u23F9", onclick: onStop}),
+      h("button", {type: "button", class: "ai-stop", title: "Stop the campaign", text: "\u23F9", onclick: onStop}),
+      h("button", {type: "button", class: "ai-close", title: "Close this campaign's pane", text: "\u2715", onclick: onClosePane}),
       h("button", {type: "button", class: "ai-fold", title: "Collapse or expand", onclick: onFold})),
-    h("div", {class: "ai-pane-body"}));
+    h("div", {class: "ai-pane-body"}),
+    h("div", {class: "ai-view"}));
   if(A.paneH) pane.style.setProperty("--ai-pane-h", A.paneH + "px");
   const grip = h("div", {class: "ai-grip", title: "Drag to resize"});
   grip.addEventListener("mousedown", guard(function(e){ dragGrip(e, pane, grip); }));
@@ -727,23 +839,51 @@ function renderAll(){
   agentRenderStream(A.events);
   renderKnocks();
   renderLost();
+  const host = paneViewHost();
+  if(host && A.paneView) renderView(A.paneView, host);
 }
 
 function renderPaneHead(){
   const pane = document.querySelector(".ai-pane");
   if(!pane) return;
-  const c = A.camp || {};
+  // A pinned run whose live side the manager has forgotten has no status
+  // body to read; its row from /status.recent carries the two facts the
+  // head needs, and both come from the store rather than from a guess.
+  const c = A.camp || (A.pinnedRow
+    ? {status: A.pinnedRow.status, phase: A.pinnedRow.phase} : {});
   const max = (A.status && A.status.max_phase) || DEFAULT_MAX_PHASE;
   const state = A.ended ? (c.status || "ended") : (c.status || "starting");
   pane.querySelector(".ai-title").textContent = "\u25C6 Agent \u00B7 run " + A.rid
     + (c.phase != null ? " \u00B7 phase " + c.phase + "/" + max : "") + " \u00B7 " + state;
   const btns = pane.querySelectorAll(".ai-toggle button");
   for(let i = 0; i < btns.length; i++) btns[i].classList.toggle("on", btns[i].getAttribute("data-mode") === A.mode);
+  // The Agent/All toggle belongs to the stream: it chooses whose lines
+  // are merged into it, which means nothing for the other three tabs.
+  const toggle = pane.querySelector(".ai-toggle");
+  if(toggle) toggle.style.display = A.tab === "stream" ? "" : "none";
+  markTabs(pane, A.tab);
+  const body = pane.querySelector(".ai-pane-body");
+  const view = pane.querySelector(".ai-view");
+  if(body) body.style.display = A.tab === "stream" ? "" : "none";
+  // "block", not "": the sheet's own rule for .ai-view is display:none, so
+  // clearing the inline style would hide the tab that was just opened.
+  if(view) view.style.display = A.tab === "stream" ? "none" : "block";
   const paused = c.status === "paused";
   const pause = pane.querySelector(".ai-pause");
   pause.textContent = paused ? "\u25B6" : "\u23F8";
   pause.title = paused ? "Resume the campaign" : "Pause the campaign";
   pause.disabled = A.ended || A.pausePending && !paused;
+  // Stop too. On a run that has already ended both controls can only earn
+  // a 404 or a 409, and a control that cannot work should not look as if
+  // it can -- which is what a pinned finished run made visible.
+  const stop = pane.querySelector(".ai-stop");
+  if(stop) stop.disabled = A.ended;
+  // Close, only once there is nothing left to stop. A pinned run keeps its
+  // pane until the operator says otherwise, so it needs a way out; a
+  // running campaign has Stop for that, and a close that merely hid a
+  // running run would be the worse control.
+  const close = pane.querySelector(".ai-close");
+  if(close) close.style.display = A.ended ? "" : "none";
   pane.querySelector(".ai-fold").textContent = A.collapsed ? "\u25BE" : "\u25B4";
 }
 
@@ -771,7 +911,8 @@ function agentRenderStream(events){
   const body = document.querySelector(".ai-pane-body");
   if(!body) return;
   const list = events || [];
-  const sig = A.mode + ":" + list.length + ":" + A.opLines.length;
+  const sig = A.mode + ":" + list.length + ":" + A.opLines.length
+    + (A.liveGone ? ":gone" : "");
   if(sig === A.rendered.sig) return;
   const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
   const items = mergedItems(list);
@@ -779,17 +920,28 @@ function agentRenderStream(events){
   // In the agent view lines only ever arrive at the end, so they are appended
   // and the ones already on screen are left alone: a click is not lost to a
   // redraw. The merged view can interleave, so it redraws when it changed.
-  if(A.mode === "agent" && prev.mode === "agent" && prev.count > 0 && prev.count <= items.length){
+  if(!A.liveGone && A.mode === "agent" && prev.mode === "agent" && prev.count > 0 && prev.count <= items.length){
     items.slice(prev.count).forEach(function(it){ body.appendChild(lineFor(it)); });
     while(body.children.length > MAX_LINES) body.removeChild(body.firstChild);
   } else {
     body.textContent = "";
     if(!items.length){
-      body.appendChild(h("div", {class: "ai-empty", text: A.mode === "all" && !currentAgent()
+      // Three different emptinesses, and an operator who cannot tell them
+      // apart reads the first as the second.
+      body.appendChild(h("div", {class: "ai-empty", text: A.liveGone
+        ? "The agent service no longer holds this campaign's event stream. "
+          + "Its path, findings and model calls are still in the store \u2014 "
+          + "the three tabs above read them from there."
+        : A.mode === "all" && !currentAgent()
         ? "Open an agent to see its operator commands here."
         : "Waiting for the first event..."}));
     }
     items.slice(-MAX_LINES).forEach(function(it){ body.appendChild(lineFor(it)); });
+    if(items.length && A.liveGone){
+      body.appendChild(h("div", {class: "ai-empty",
+        text: "\u2014 the service has let go of this campaign; these are the "
+              + "last events it still held."}));
+    }
   }
   A.rendered = {sig: sig, mode: A.mode, count: items.length};
   if(stick) body.scrollTop = body.scrollHeight;
@@ -869,7 +1021,12 @@ function openItemDetail(item){
 function agentRenderDrawer(status){
   const d = document.querySelector(".ai-drawer");
   if(!d) return;
-  const c = status || {};
+  // The same fallback the head uses: a pinned run the manager has let go
+  // of has no live body, and its /status.recent row carries the status and
+  // the phase the store recorded. Every other row stays "-", because the
+  // live counters genuinely are not held any more.
+  const c = status || (A.pinnedRow
+    ? {status: A.pinnedRow.status, phase: A.pinnedRow.phase} : {});
   const max = (A.status && A.status.max_phase) || DEFAULT_MAX_PHASE;
   const title = d.querySelector(".ai-d-title");
   title.textContent = "";
@@ -1033,6 +1190,1138 @@ function onPause(){
 function onStop(){
   if(!confirm("Stop campaign " + A.rid + "? Beacon intervals are restored and the run ends as aborted.")) return;
   return control("stop");
+}
+
+// Puts the GUI back the way it is without a campaign, which is what the
+// grace period does on its own for a run that ended while being watched.
+// A pinned run has no grace period, so this is its way out.
+function onClosePane(){
+  teardown();
+}
+
+// ── Reading a campaign back: the path, the findings, the model ──
+//
+// Three views over what the agent already wrote, and nothing else. They
+// read the store through the service, so a campaign that finished months
+// ago answers exactly as the one running now does -- which is the whole
+// reason they exist: every other /campaign/<id> route resolves through the
+// manager, and the manager knows live campaigns only.
+//
+// Each is reachable twice. As a tab beside the stream for the campaign
+// being watched, and from the status panel for any run in the store --
+// including a finished one, whose pane was torn down when the grace
+// period ended, so the panel is the only place its tabs can live.
+//
+// The rule the three of them are arranged around: **an attribution is
+// shown where the store proves it, and named where it does not.** A
+// finding's task is not recorded; neither is a finding's phase, a
+// detection's task, or the beacon a task ran against. The service sends
+// one sentence per gap and the views print it at the place the gap is.
+// Nothing is placed by timestamp to cover for a missing column, because a
+// view that guessed would be read as one that knew.
+
+const TABS = ["stream", "path", "findings", "llm"];
+
+const TAB_LABELS = {stream: "Stream", path: "Path", findings: "Findings",
+                    llm: "LLM"};
+
+const TAB_HELP = {
+  stream: "every event the campaign emitted, as it arrives",
+  path: "run, phase, task and the model calls each task spent",
+  findings: "every finding with its evidence, its proof basis and your triage",
+  llm: "what the model cost, which link answered, and against which budget",
+};
+
+// Mirrors queries.TRIAGE_STATUSES. Not a convenience copy: a test
+// compares the two lists, so a status added in Python and not here fails
+// the suite rather than producing a dropdown that submits a value the
+// service refuses.
+const TRIAGE_STATUSES = ["confirmed", "needs-proof", "false-positive",
+                         "out-of-scope", "reported"];
+
+const TRIAGE_HELP = {
+  "confirmed": "reproduced, or accepted as real on the evidence recorded",
+  "needs-proof": "plausible and not yet proven; the evidence is not enough",
+  "false-positive": "checked, and not real",
+  "out-of-scope": "real, and outside what this engagement authorises",
+  "reported": "written into the deliverable",
+};
+
+const FINDING_GROUPS = ["host", "phase", "type", "proof", "run"];
+
+const GROUP_LABELS = {host: "by host", phase: "by phase", type: "by type",
+                      proof: "by proof basis", run: "by campaign"};
+
+// What the CSV export carries, in this order. Every field a row shows is
+// in it: an export that dropped the triage would be the one column the
+// operator typed.
+const CSV_COLUMNS = ["id", "run_id", "host", "finding_type", "proof_basis",
+                     "origin", "triage_status", "triage_note", "timestamp",
+                     "data", "evidence"];
+
+// ── A view instance ──
+//
+// One per mount, not one shared: the pane can be on Findings for run 4
+// while the panel shows the whole store's findings, and a single state
+// object would have the two overwriting each other's filter.
+
+function newView(rid, kind){
+  return {rid: rid, kind: kind, data: null, error: "", loading: false,
+          group: "host",
+          filter: {text: "", host: "", type: "", proof: "", triage: ""},
+          // Typed values live here, not in the DOM, for the reason the
+          // campaign form says: the view is rebuilt by its own poll and
+          // by every filter change, and a note read back out of the input
+          // would be lost on the next redraw.
+          notes: {},
+          open: {}, triaging: {}, call: null, callBody: null,
+          scrollToCall: false, panel: false};
+}
+
+function viewRoute(v){
+  // The cross-run path is the run index: a path drawn through every run in
+  // the store at once would be a shape nobody can read, and what the
+  // operator wants there is which run to open.
+  if(v.rid == null) return v.kind === "path" ? "store/runs" : "store/" + v.kind;
+  return "campaign/" + v.rid + "/" + v.kind;
+}
+
+function viewTitle(v){
+  const scope = v.rid == null ? "all campaigns" : "run " + v.rid;
+  return TAB_LABELS[v.kind] + " \u00B7 " + scope;
+}
+
+async function loadView(v, host){
+  v.loading = true;
+  renderView(v, host);
+  const r = await aiCall(viewRoute(v));
+  v.loading = false;
+  if(r.ok && r.data && typeof r.data === "object"){
+    v.data = r.data;
+    v.error = "";
+  } else {
+    // 404 is final and says so; everything else is the service's own
+    // reason, which reasonOf() already writes for an operator.
+    v.error = r.status === 404 && v.rid != null
+      ? "The agent service has no run " + v.rid + " in its store."
+      : reasonOf(r);
+    v.data = null;
+  }
+  renderView(v, host);
+  return r;
+}
+
+// ── The tab strip, in the pane head and in the panel ──
+//
+// Which tab is current is not a parameter: markTabs() sets it from the
+// DOM after the strip is built, in both mounts, so the strip itself does
+// not need to know.
+
+function tabStrip(onPick, kinds){
+  const names = kinds || TABS;
+  return h("span", {class: "ai-tabs"}, names.map(function(tab){
+    return h("button", {type: "button", class: "ai-tab", "data-tab": tab,
+                        title: TAB_LABELS[tab] + " \u2014 " + TAB_HELP[tab],
+                        text: TAB_LABELS[tab],
+                        onclick: function(){ onPick(tab); }});
+  }));
+}
+
+function markTabs(root, active){
+  const tabs = root.querySelectorAll(".ai-tab");
+  for(let i = 0; i < tabs.length; i++){
+    const on = tabs[i].getAttribute("data-tab") === active;
+    tabs[i].classList.toggle("on", on);
+    tabs[i].setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+function paneViewHost(){
+  return document.querySelector(".ai-pane .ai-view");
+}
+
+function setTab(tab){
+  A.tab = tab;
+  const host = paneViewHost();
+  if(tab !== "stream" && host){
+    if(!A.paneView || A.paneView.kind !== tab || A.paneView.rid !== A.rid){
+      A.paneView = newView(A.rid, tab);
+    }
+    renderPaneHead();
+    loadView(A.paneView, host).catch(report);
+    return;
+  }
+  renderPaneHead();
+  agentRenderStream(A.events);
+}
+
+// ── Rendering: the shell every view shares ──
+
+function renderView(v, host){
+  if(!host) return;
+  host.textContent = "";
+  host.appendChild(viewBar(v, host));
+  // After the bar, because that is what carries the strip: marking a tab
+  // before it exists is how the first version drew three unmarked tabs.
+  if(v.panel) markTabs(host, v.kind);
+  if(v.error){
+    host.appendChild(h("p", {class: "ai-bad", text: v.error}));
+    return;
+  }
+  if(!v.data){
+    host.appendChild(h("p", {class: "ai-note",
+      text: v.loading ? "Reading the campaign store\u2026"
+                      : "Nothing has been read yet."}));
+    return;
+  }
+  const body = h("div", {class: "ai-v-body"});
+  host.appendChild(body);
+  if(v.kind === "path") drawPath(v, body);
+  else if(v.kind === "findings") drawFindings(v, body, host);
+  else drawLlm(v, body, host);
+}
+
+function viewBar(v, host){
+  const bar = h("div", {class: "ai-v-bar"},
+    h("span", {class: "ai-v-title", text: viewTitle(v)}));
+  if(v.panel){
+    // The pane's tab follows the run on its own timer; a view in the panel
+    // is a snapshot, so it carries the way to take another one.
+    bar.appendChild(tabStrip(function(kind){
+      v.kind = kind;
+      v.data = null;
+      v.call = null;
+      v.callBody = null;
+      markTabs(host, kind);
+      loadView(v, host).catch(report);
+    }, ["path", "findings", "llm"]));
+    bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
+      text: "Refresh", title: "Read the campaign store again",
+      onclick: function(){ loadView(v, host).catch(report); }}));
+  }
+  if(v.loading) bar.appendChild(h("span", {class: "ai-note", text: "reading\u2026"}));
+  return bar;
+}
+
+function gapText(data, id){
+  const list = data && Array.isArray(data.gaps) ? data.gaps : [];
+  for(let i = 0; i < list.length; i++){
+    if(list[i] && list[i].id === id) return String(list[i].text || "");
+  }
+  return "";
+}
+
+// A short label per gap, for the row it belongs to. The sentence itself is
+// printed once, in the footer below: the first version put the whole
+// paragraph under every task, which was the same 40 words three times in
+// one screen and taught the reader to skip it.
+const GAP_CHIPS = {
+  "finding-task": "task not recorded",
+  "finding-phase": "phase not recorded",
+  "task-beacon": "beacon not recorded",
+  "detection-task": "task not recorded",
+  "caller-name": "shares its name",
+  "knock-phase": "phase not recorded",
+};
+
+function gapChip(id){
+  if(!id) return null;
+  return h("span", {class: "ai-gap-chip", text: GAP_CHIPS[id] || "not recorded",
+                    title: "The store cannot carry this; see \u201CWhat the "
+                           + "store does not carry\u201D below."});
+}
+
+// Every gap the drawn rows actually hit, once each, in the order the view
+// met them. Not the service's whole list: a sentence about detections on a
+// run that had none is a caveat about nothing.
+function gapFooter(data, ids){
+  const seen = [];
+  (ids || []).forEach(function(id){
+    if(id && seen.indexOf(id) < 0) seen.push(id);
+  });
+  if(!seen.length) return null;
+  return h("div", {class: "ai-v-group"},
+    h("h5", {text: "What the store does not carry"}),
+    h("ul", {class: "ai-v-list"}, seen.map(function(id){
+      return h("li", {}, h("b", {class: "ai-gap-chip",
+                                text: GAP_CHIPS[id] || "not recorded"}),
+                       h("span", {text: " " + gapText(data, id)}));
+    })),
+    h("p", {class: "ai-note",
+      text: "Each of these is a column the agent does not write. Nothing "
+            + "above is placed by timestamp to stand in for one: a view "
+            + "that guessed would be read as one that knew."}));
+}
+
+// A missing attribution, drawn as what it is. Marked up so it reads as a
+// statement about the record and not as a value: the alternative, leaving
+// the field blank, is what makes a reader fill it in themselves.
+function gapNote(data, id){
+  const text = gapText(data, id);
+  if(!text) return null;
+  return h("div", {class: "ai-gap"}, h("b", {text: "not recorded"}),
+           h("span", {text: " " + text}));
+}
+
+// ── The path ──
+
+function fmtRollup(r){
+  if(!r || !r.calls) return "no model calls recorded";
+  const ms = r.latency_ms || 0;
+  const parts = [r.calls + (r.calls === 1 ? " call" : " calls"),
+                 fmtTokens(r.total_tokens) + " tokens",
+                 // Milliseconds below a second: a local model answers in
+                 // single digits, and "0s of model time" reads as a
+                 // missing number rather than a fast one.
+                 (ms < 1000 ? ms + " ms" : fmtDuration(Math.round(ms / 1000)))
+                   + " of model time"];
+  if(r.errors) parts.push(r.errors + " error(s)");
+  const links = (r.links || []).map(function(l){
+    return (l.provider || "?") + "/" + (l.model || "?");
+  });
+  if(links.length) parts.push("via " + links.join(", "));
+  return parts.join(" \u00B7 ");
+}
+
+function runLine(run){
+  if(!run) return [];
+  const out = ["phase reached " + (run.phase == null ? "-" : run.phase)];
+  if((run.beacons || []).length) out.push("beacons " + run.beacons.join(", "));
+  if(run.primary) out.push("primary " + (run.primary.provider || "?") + "/"
+                           + (run.primary.model || "?"));
+  if(run.opsec_profile) out.push("opsec " + run.opsec_profile);
+  if(run.started_at) out.push("started " + run.started_at);
+  if(run.completed_at) out.push("finished " + run.completed_at);
+  return out;
+}
+
+function taskLine(t){
+  const out = [t.lane + " lane", "status " + (t.status || "?")];
+  const result = t.result || {};
+  out.push(result.chars ? "result " + result.chars + " characters"
+                        : "no result recorded");
+  return out;
+}
+
+function knockLine(k){
+  const out = [];
+  if(k.action_class) out.push("class " + k.action_class);
+  if(k.tier != null) out.push("tier " + k.tier);
+  out.push((k.decision || "undecided")
+           + (k.decided_by ? " by " + k.decided_by : ""));
+  const ev = k.ev || {};
+  if(typeof ev.ev === "number"){
+    out.push("EV " + fmtNum(ev.ev, 1, true)
+             + " (threshold " + fmtNum(ev.threshold == null ? 0 : ev.threshold, 1, true) + ")");
+  } else if(k.refused_outright){
+    out.push("refused outright, so nothing was weighed");
+  } else if(k.skipped){
+    out.push("skipped, so nothing was weighed");
+  }
+  return out;
+}
+
+// The tree as a flat list of {depth, kind, label, meta, gap}. Flat because
+// the shape is what is being tested: a renderer that walks nested objects
+// and a reader that walks the same nesting are two chances to disagree,
+// and this way the node tests assert on the shape an operator sees.
+function pathRows(data){
+  const rows = [];
+  if(!data || !data.run) return rows;
+  const run = data.run;
+  rows.push({depth: 0, kind: "run",
+             label: "run " + run.run_id + " \u00B7 " + (run.mode || "?")
+                    + " \u00B7 " + (run.status || "?"),
+             meta: runLine(run), gap: null});
+  (Array.isArray(data.phases) ? data.phases : []).forEach(function(ph){
+    rows.push({depth: 1, kind: "phase",
+               label: ph.phase == null ? "phase not recorded"
+                                       : "phase " + ph.phase,
+               meta: ph.basis ? ["placed by " + ph.basis] : [], gap: null});
+    (ph.tasks || []).forEach(function(t){
+      rows.push({depth: 2, kind: "task",
+                 label: "task #" + t.id + " \u00B7 " + t.name,
+                 meta: taskLine(t), gap: t.beacon_gap || null});
+      rows.push({depth: 3, kind: "llm", label: fmtRollup(t.llm),
+                 meta: t.llm_basis ? ["attributed by " + t.llm_basis] : [],
+                 gap: t.llm_gap || null});
+    });
+    (ph.knocks || []).forEach(function(k){
+      rows.push({depth: 2, kind: "knock",
+                 label: "knock #" + k.id + " \u00B7 " + k.action,
+                 meta: knockLine(k), gap: null});
+    });
+  });
+  const u = data.unplaced || {};
+  rows.push({depth: 1, kind: "unplaced", label: "Not attributable to a task",
+             meta: ["what the store records against the run and nothing "
+                    + "narrower"], gap: null});
+  rows.push({depth: 2, kind: "llm",
+             label: "the planning loop: " + fmtRollup(u.orchestrator_llm),
+             meta: u.orchestrator_llm_basis
+               ? ["attributed by " + u.orchestrator_llm_basis] : [],
+             gap: null});
+  (u.knocks || []).forEach(function(k){
+    rows.push({depth: 2, kind: "knock",
+               label: "knock #" + k.id + " \u00B7 " + k.action,
+               meta: knockLine(k), gap: "knock-phase"});
+  });
+  (u.planning_findings || []).forEach(function(f){
+    rows.push({depth: 2, kind: "finding", label: findingLabel(f),
+               meta: ["written by the planning loop, which runs outside "
+                      + "any task", evidenceMeta(f)],
+               gap: "finding-phase", finding: f});
+  });
+  (u.task_findings || []).forEach(function(f){
+    rows.push({depth: 2, kind: "finding", label: findingLabel(f),
+               meta: ["written by a task", evidenceMeta(f)],
+               gap: "finding-task", finding: f});
+  });
+  (u.unknown_source_findings || []).forEach(function(f){
+    rows.push({depth: 2, kind: "finding", label: findingLabel(f),
+               meta: ["source " + (f.source || "(empty)")
+                      + ", which neither tool writes", evidenceMeta(f)],
+               gap: "finding-task", finding: f});
+  });
+  (u.detections || []).forEach(function(d){
+    rows.push({depth: 2, kind: "detection",
+               label: "detection \u00B7 " + d.action,
+               meta: [d.risk_level + " risk", d.points + " points",
+                      d.timestamp], gap: "detection-task"});
+  });
+  (u.unmatched_callers || []).forEach(function(c){
+    rows.push({depth: 2, kind: "llm",
+               label: c.caller_context + ": " + fmtRollup(c.llm),
+               meta: [c.note], gap: null});
+  });
+  return rows;
+}
+
+function findingLabel(f){
+  return (f.finding_type || "finding")
+    + (f.proof_basis ? " \u00B7 " + f.proof_basis : " \u00B7 no proof basis")
+    + " \u2014 " + (f.host || "(no host)") + " \u2014 " + (f.data || "");
+}
+
+// The path draws the shape; the Findings tab is where evidence is read.
+// So the size is on the row and the text is not: a tree that unrolled
+// every evidence block stopped being a shape after three findings.
+function evidenceMeta(f){
+  return f.evidence_chars ? "evidence " + f.evidence_chars + " characters"
+                          : "no evidence recorded";
+}
+
+function drawPath(v, body){
+  if(v.rid == null){ drawRunIndex(v, body); return; }
+  const rows = pathRows(v.data);
+  if(!rows.length){
+    body.appendChild(h("p", {class: "ai-note",
+      text: "This run recorded nothing to draw a path from."}));
+    return;
+  }
+  const totals = v.data.totals || {};
+  body.appendChild(h("div", {class: "ai-v-sum", text:
+    totals.tasks + " task(s) \u00B7 " + totals.findings + " finding(s) \u00B7 "
+    + totals.knocks + " knock(s) \u00B7 " + totals.detections
+    + " detection(s) \u00B7 " + totals.llm_calls + " model call(s)"}));
+  const tree = h("div", {class: "ai-tree"});
+  const hit = [];
+  rows.forEach(function(row){
+    if(row.gap) hit.push(row.gap);
+    const node = h("div", {class: "ai-node d" + row.depth + " k-" + row.kind},
+      h("span", {class: "ai-node-kind", text: row.kind}),
+      h("span", {class: "ai-node-label", text: row.label}),
+      (row.meta || []).filter(Boolean).length
+        ? h("span", {class: "ai-node-meta",
+                     text: (row.meta || []).filter(Boolean).join(" \u00B7 ")})
+        : null,
+      gapChip(row.gap));
+    tree.appendChild(node);
+  });
+  body.appendChild(tree);
+  const footer = gapFooter(v.data, hit);
+  if(footer) body.appendChild(footer);
+  body.appendChild(h("p", {class: "ai-note",
+    text: "A finding's evidence is read in the Findings tab; here the row "
+          + "says how much of it there is, so the path stays a shape."}));
+}
+
+function drawRunIndex(v, body){
+  const runs = (v.data && v.data.runs) || [];
+  if(!runs.length){
+    body.appendChild(h("p", {class: "ai-note",
+      text: "The agent store holds no campaigns yet."}));
+    return;
+  }
+  body.appendChild(h("div", {class: "ai-v-sum",
+    text: runs.length + " campaign(s) in the store, newest first. Open one "
+          + "to draw its path."}));
+  const table = h("table", {class: "ai-v-table"},
+    h("thead", {}, h("tr", {}, ["run", "status", "mode", "phases", "tasks",
+                                "findings", "knocks", "detections", "tokens",
+                                "started", ""].map(function(head){
+      return h("th", {text: head});
+    }))));
+  const tbody = h("tbody");
+  runs.forEach(function(run){
+    const c = run.counts || {};
+    tbody.appendChild(h("tr", {},
+      h("td", {text: "#" + run.run_id}),
+      h("td", {}, h("span", {class: "ai-state " + (run.status || ""),
+                             text: run.status || "?"})),
+      h("td", {text: run.mode || "?"}),
+      h("td", {text: (run.task_phases || []).join(", ") || "-"}),
+      h("td", {class: "ai-n", text: String(c.tasks == null ? 0 : c.tasks)}),
+      h("td", {class: "ai-n", text: (c.findings == null ? 0 : c.findings)
+                                    + (c.triaged_findings
+                                       ? " (" + c.triaged_findings + " triaged)" : "")}),
+      h("td", {class: "ai-n", text: String(c.knocks == null ? 0 : c.knocks)}),
+      h("td", {class: "ai-n" + (c.detections ? " warn" : ""),
+               text: String(c.detections == null ? 0 : c.detections)}),
+      h("td", {class: "ai-n", text: fmtTokens(run.tokens_used)
+                                    + (run.token_limit
+                                       ? " / " + fmtTokens(run.token_limit) : "")}),
+      h("td", {text: String(run.started_at || "").slice(0, 19)}),
+      h("td", {}, viewButtons(run.run_id))));
+  });
+  table.appendChild(tbody);
+  body.appendChild(h("div", {class: "ai-v-scroll"}, table));
+  (v.data.gaps || []).forEach(function(gap){
+    body.appendChild(gapNote(v.data, gap.id));
+  });
+}
+
+// ── The findings ──
+
+// `Object.create(null)` rather than `{}`: the key is a host name, a finding
+// type or a proof basis, all of them text from the run, and a plain object
+// answers `constructor` out of Object.prototype. The same reason
+// `fbIconFor` in the page does an own-property read.
+function groupFindings(rows, by){
+  const keys = [];
+  const bucket = Object.create(null);
+  (rows || []).forEach(function(row){
+    const k = findingGroupKey(row, by);
+    if(!bucket[k.key]){
+      keys.push(k.key);
+      bucket[k.key] = {key: k.key, label: k.label, note: k.note || "",
+                       rows: []};
+    }
+    bucket[k.key].rows.push(row);
+  });
+  // Alphabetical, with every bucket that exists because something is not
+  // recorded last: those are honest answers and they should not head the
+  // list as if they were the main story.
+  keys.sort(function(a, b){
+    const x = bucket[a], y = bucket[b];
+    if(!!x.note !== !!y.note) return x.note ? 1 : -1;
+    return x.label < y.label ? -1 : x.label > y.label ? 1 : 0;
+  });
+  return keys.map(function(key){ return bucket[key]; });
+}
+
+function findingGroupKey(row, by){
+  if(by === "type"){
+    return {key: "t:" + row.finding_type,
+            label: String(row.finding_type || "(no type)")};
+  }
+  if(by === "proof"){
+    return row.proof_basis
+      ? {key: "p:" + row.proof_basis, label: String(row.proof_basis)}
+      : {key: "p:none", label: "no proof basis recorded",
+         note: "the agent recorded none, and none is invented here"};
+  }
+  if(by === "run") return {key: "r:" + row.run_id, label: "run " + row.run_id};
+  if(by === "phase"){
+    // A finding has no phase column, so this groups by the one thing the
+    // store does say about where it came from: the planning loop wrote it,
+    // or a dispatched task did. The phase itself is named as missing.
+    if(row.phase != null){
+      return {key: "ph:" + row.phase, label: "phase " + row.phase};
+    }
+    if(row.origin === "planning"){
+      return {key: "ph:planning",
+              label: "the planning loop \u2014 no task, no phase",
+              note: "remember_finding is an orchestrator tool, so this "
+                    + "finding belongs to no task and the store records no "
+                    + "phase for it"};
+    }
+    if(row.origin === "task"){
+      return {key: "ph:task",
+              label: "written by a task \u2014 phase not recorded",
+              note: "findings has neither a task id nor a phase, so which "
+                    + "task and which phase is not in the store"};
+    }
+    return {key: "ph:unknown",
+            label: "source " + (row.source || "(empty)")
+                   + " \u2014 not one the tools write",
+            note: "neither remember_finding nor log_discovery writes this "
+                  + "source, so where it came from is not recorded"};
+  }
+  return {key: "h:" + row.host, label: String(row.host || "(no host)")};
+}
+
+function findingMatches(row, filter){
+  const f = filter || {};
+  if(f.host && row.host !== f.host) return false;
+  if(f.type && row.finding_type !== f.type) return false;
+  if(f.proof && String(row.proof_basis || "") !== f.proof) return false;
+  if(f.triage === "(none)"){
+    if(row.triage_status) return false;
+  } else if(f.triage && row.triage_status !== f.triage){
+    return false;
+  }
+  const want = String(f.text || "").trim().toLowerCase();
+  if(!want) return true;
+  const hay = [row.host, row.finding_type, row.data, row.evidence,
+               row.proof_basis, row.triage_status, row.triage_note,
+               row.source]
+    .map(function(x){ return x == null ? "" : String(x); })
+    .join("\n").toLowerCase();
+  // Every word, not the phrase: an operator types "2121 ftp" meaning both.
+  return want.split(/\s+/).every(function(word){
+    return hay.indexOf(word) >= 0;
+  });
+}
+
+// Always quoted, so a newline inside evidence cannot end a row, and a
+// leading =, + or - is prefixed: a spreadsheet reads those as a formula,
+// and a finding's data is text that came from the target.
+function csvCell(value){
+  const text = value == null ? "" : String(value);
+  const body = /^[=+\-@\t\r]/.test(text) ? "'" + text : text;
+  return "\"" + body.replace(/"/g, "\"\"") + "\"";
+}
+
+function findingsCsv(rows){
+  const out = [CSV_COLUMNS.join(",")];
+  (rows || []).forEach(function(row){
+    out.push(CSV_COLUMNS.map(function(column){
+      return csvCell(row[column]);
+    }).join(","));
+  });
+  return out.join("\r\n") + "\r\n";
+}
+
+function distinct(rows, field){
+  const seen = [];
+  (rows || []).forEach(function(row){
+    const value = row[field] == null ? "" : String(row[field]);
+    if(value && seen.indexOf(value) < 0) seen.push(value);
+  });
+  return seen.sort();
+}
+
+function drawFindings(v, body, host){
+  const all = (v.data && v.data.findings) || [];
+  const shown = all.filter(function(row){
+    return findingMatches(row, v.filter);
+  });
+  body.appendChild(findingControls(v, host, all, shown));
+  if(v.data.capped){
+    body.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "capped"}),
+      h("span", {text: v.rid == null
+        ? " the store holds " + v.data.count + " findings and this answer "
+          + "carries the first " + v.data.shown + ". Open one campaign's "
+          + "findings for all of its own."
+        : " this campaign recorded " + v.data.count + " findings and this "
+          + "answer carries the first " + v.data.shown
+          + ", because each one carries its evidence. The rest are in the "
+          + "store and in the campaign's report."})));
+  }
+  if(!v.data.evidence_included){
+    body.appendChild(h("p", {class: "ai-note",
+      text: "Evidence travels with one campaign's findings, not with the "
+            + "whole store's: open a campaign to read it. A row says how "
+            + "many characters it has."}));
+  }
+  if(!all.length){
+    body.appendChild(h("p", {class: "ai-note",
+      text: v.rid == null ? "No campaign in the store has recorded a finding."
+        : "This campaign recorded no findings. With its tasks completed that "
+          + "is a result, not an absence of work."}));
+    return;
+  }
+  if(!shown.length){
+    body.appendChild(h("p", {class: "ai-note",
+      text: "No finding matches the filter; " + all.length + " are hidden."}));
+    return;
+  }
+  groupFindings(shown, v.group).forEach(function(group){
+    body.appendChild(h("div", {class: "ai-v-group"},
+      h("h5", {}, group.label,
+        h("span", {class: "ai-n", text: " " + group.rows.length})),
+      group.note ? h("div", {class: "ai-gap"}, h("b", {text: "not recorded"}),
+                     h("span", {text: " " + group.note})) : null,
+      group.rows.map(function(row){ return findingRow(v, host, row); })));
+  });
+}
+
+function findingControls(v, host, all, shown){
+  const bar = h("div", {class: "ai-v-controls"});
+  bar.appendChild(h("label", {class: "ai-v-field"},
+    h("span", {text: "group"}),
+    pick(FINDING_GROUPS.map(function(key){
+      return {value: key, label: GROUP_LABELS[key]};
+    }), v.group, function(value){ v.group = value; renderView(v, host); })));
+  [["host", "host", distinct(all, "host")],
+   ["type", "finding_type", distinct(all, "finding_type")],
+   ["proof", "proof_basis", distinct(all, "proof_basis")]].forEach(function(spec){
+    bar.appendChild(h("label", {class: "ai-v-field"},
+      h("span", {text: spec[0]}),
+      pick([{value: "", label: "any"}].concat(spec[2].map(function(value){
+        return {value: value, label: value};
+      })), v.filter[spec[0]], function(value){
+        v.filter[spec[0]] = value;
+        renderView(v, host);
+      })));
+  });
+  bar.appendChild(h("label", {class: "ai-v-field"},
+    h("span", {text: "triage"}),
+    pick([{value: "", label: "any"}, {value: "(none)", label: "not triaged"}]
+         .concat(TRIAGE_STATUSES.map(function(value){
+           return {value: value, label: value};
+         })), v.filter.triage, function(value){
+      v.filter.triage = value;
+      renderView(v, host);
+    })));
+  const search = h("input", {type: "text", placeholder: "search text",
+                             value: v.filter.text});
+  search.addEventListener("input", guard(function(e){
+    // The caret's own position, not the end of the line: the field is
+    // rebuilt by the redraw, and forcing the caret to the end makes an
+    // edit in the middle of a word impossible.
+    const at = e.target.selectionStart;
+    v.filter.text = e.target.value;
+    renderView(v, host);
+    const again = host.querySelector(".ai-v-controls input[type=text]");
+    if(again){
+      again.focus();
+      if(again.setSelectionRange) again.setSelectionRange(at, at);
+    }
+  }));
+  bar.appendChild(h("label", {class: "ai-v-field"},
+    h("span", {text: "text"}), search));
+  bar.appendChild(h("span", {class: "ai-note",
+    text: shown.length + " of " + all.length + " shown"}));
+  // Named for what it writes: an export button that said "Export" while
+  // writing only the filtered rows would be the worse kind of accurate.
+  bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
+    text: "CSV of these " + shown.length,
+    title: "Download the rows this filter shows, as CSV",
+    onclick: function(){
+      downloadBlob(exportName(v, "csv"), findingsCsv(shown), "text/csv");
+    }}));
+  bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
+    text: "JSON", title: "Download the rows this filter shows, as JSON",
+    onclick: function(){
+      downloadBlob(exportName(v, "json"), JSON.stringify(shown, null, 2),
+                   "application/json");
+    }}));
+  return bar;
+}
+
+function exportName(v, extension){
+  return (v.rid == null ? "agent-store-findings" : "campaign-" + v.rid + "-findings")
+    + "." + extension;
+}
+
+function pick(options, value, onPick){
+  const select = h("select", {class: "ai-v-select"}, options.map(function(o){
+    return h("option", {value: o.value, text: o.label,
+                        selected: o.value === value});
+  }));
+  select.value = value == null ? "" : value;
+  select.addEventListener("change", guard(function(e){ onPick(e.target.value); }));
+  return select;
+}
+
+function findingRow(v, host, row){
+  const open = !!v.open[row.id];
+  const head = h("div", {class: "ai-f-head"},
+    h("span", {class: "ai-f-type", text: row.finding_type || "finding"}),
+    h("span", {class: "ai-f-proof" + (row.proof_basis ? "" : " none"),
+               title: row.proof_basis
+                 ? "how the agent established this"
+                 : "the agent recorded no proof basis, and none is invented",
+               text: row.proof_basis || "no proof basis"}),
+    h("span", {class: "ai-f-host", text: row.host || "(no host)"}),
+    v.rid == null ? h("span", {class: "ai-f-run", text: "run " + row.run_id}) : null,
+    h("span", {class: "ai-f-data", text: row.data || ""}),
+    triageChip(row));
+  const card = h("div", {class: "ai-f" + (row.triage_status ? " triaged" : "")},
+    head);
+  const controls = h("div", {class: "ai-f-controls"},
+    h("button", {class: "ai-btn-inline", type: "button",
+      text: row.evidence_chars
+        ? (open ? "Hide evidence" : "Evidence (" + row.evidence_chars + " chars)")
+        : "No evidence recorded",
+      disabled: !row.evidence_chars,
+      title: row.evidence_chars
+        ? "The output the agent cited for this finding"
+        : "The agent recorded no evidence for this finding",
+      onclick: function(){
+        v.open[row.id] = !v.open[row.id];
+        renderView(v, host);
+      }}),
+    triageControls(v, host, row));
+  card.appendChild(controls);
+  if(open){
+    if(row.evidence != null){
+      card.appendChild(evidenceBox(row, 0));
+    } else {
+      card.appendChild(h("p", {class: "ai-note",
+        text: "This answer carries " + row.evidence_chars + " characters of "
+              + "evidence for this finding, but not the text: open this "
+              + "campaign's own findings view to read it."}));
+    }
+  }
+  if(row.triage_note){
+    card.appendChild(h("div", {class: "ai-f-note"},
+      h("b", {text: "your note"}), h("span", {text: " " + row.triage_note})));
+  }
+  return card;
+}
+
+function triageChip(row){
+  if(!row.triage_status){
+    return h("span", {class: "ai-f-triage none", text: "not triaged",
+                      title: "You have not recorded a verdict on this finding"});
+  }
+  return h("span", {class: "ai-f-triage t-" + row.triage_status,
+                    title: TRIAGE_HELP[row.triage_status] || "",
+                    text: row.triage_status});
+}
+
+// The note as it stands: what the operator has typed in this view, or
+// what the store holds if they have not touched it. Read at the moment it
+// is needed rather than captured when the control was built -- the first
+// version closed over the value and sent the note as it had been two
+// keystrokes earlier.
+function triageNoteOf(v, row){
+  return Object.prototype.hasOwnProperty.call(v.notes, row.id)
+    ? v.notes[row.id] : (row.triage_note || "");
+}
+
+function triageControls(v, host, row){
+  const busy = !!v.triaging[row.id];
+  const note = h("input", {type: "text", class: "ai-f-note-in",
+                           placeholder: "note (optional)",
+                           maxlength: String((v.data && v.data.triage_note_limit) || 500),
+                           value: triageNoteOf(v, row), disabled: busy});
+  // Kept in the view's state as it is typed: the view redraws on its own
+  // poll and on every filter change, and a note that only existed in the
+  // input would be gone by the time a status was chosen.
+  note.addEventListener("input", guard(function(e){
+    v.notes[row.id] = e.target.value;
+  }));
+  const box = h("span", {class: "ai-f-triage-set"},
+    pick([{value: "", label: busy ? "saving\u2026" : "set triage\u2026"},
+          {value: "(clear)", label: "clear the triage"}]
+         .concat(TRIAGE_STATUSES.map(function(status){
+           return {value: status, label: status};
+         })), "", function(value){
+      if(!value) return;
+      setTriage(v, host, row, value === "(clear)" ? null : value,
+                triageNoteOf(v, row));
+    }),
+    note);
+  return box;
+}
+
+async function setTriage(v, host, row, status, note){
+  if(v.triaging[row.id]) return;
+  v.triaging[row.id] = true;
+  renderView(v, host);
+  const r = await aiCall("finding/" + row.id + "/triage", {
+    method: "POST",
+    body: JSON.stringify({status: status, note: status === null ? null : note})});
+  delete v.triaging[row.id];
+  if(r.ok && r.data && typeof r.data === "object"){
+    // Taken from the answer, not from what was sent: the service caps the
+    // note, and the row should show what is stored. The typed copy is
+    // replaced for the same reason.
+    row.triage_status = r.data.triage_status;
+    row.triage_note = r.data.triage_note;
+    v.notes[row.id] = r.data.triage_note || "";
+    notify("success", status === null ? "Triage cleared" : "Triage saved",
+           "Finding " + row.id + (status === null ? "" : ": " + status), 3000);
+  } else {
+    notify("error", "Triage not saved", reasonOf(r), 7000);
+  }
+  renderView(v, host);
+}
+
+function evidenceBox(row, depth){
+  return h("div", {class: "ai-ev-box" + (depth ? " d" + depth : "")},
+    h("div", {class: "ai-ev-head",
+              text: "evidence \u00B7 " + (row.evidence_chars || 0)
+                    + " characters, as the agent stored it"}),
+    h("pre", {text: row.evidence == null ? "" : String(row.evidence)}));
+}
+
+// ── The model ──
+
+function budgetLabel(budget){
+  const used = fmtTokens(budget && budget.used);
+  if(!budget || budget.limit == null){
+    return used + " used \u00B7 no token budget is recorded for this run";
+  }
+  if(!(budget.limit > 0)){
+    return used + " used \u00B7 the recorded budget is " + budget.limit
+           + ", so no share can be drawn";
+  }
+  return used + " / " + fmtTokens(budget.limit) + " \u00B7 "
+         + Math.round((budget.share || 0) * 100) + "% of the budget";
+}
+
+function callTextLabel(row){
+  if(!row) return "";
+  if(row.has_prompt && row.has_response) return "prompt + response";
+  if(row.has_prompt){
+    return row.status === "error" ? "prompt, no response (the call failed)"
+                                  : "prompt only";
+  }
+  if(row.has_response) return "response only";
+  return "no text stored";
+}
+
+function linkLine(link, primary){
+  const name = (link.provider || "?") + "/" + (link.model || "?");
+  const parts = [link.calls + " call(s)", fmtTokens(link.total_tokens) + " tokens"];
+  if(link.errors) parts.push(link.errors + " error(s)");
+  if(primary){
+    parts.push(link.is_primary
+      ? "the primary this run started with"
+      : "not the primary: a link further down the chain answered");
+  }
+  return name + " \u2014 " + parts.join(" \u00B7 ");
+}
+
+function drawLlm(v, body, host){
+  if(v.rid == null){ drawStoreLlm(v, body); return; }
+  const d = v.data;
+  const t = d.totals || {};
+  body.appendChild(h("div", {class: "ai-v-sum",
+    text: fmtRollup(t) + " \u00B7 " + budgetLabel(d.budget)}));
+  const share = d.budget && d.budget.share;
+  if(typeof share === "number"){
+    body.appendChild(h("div", {class: "ai-gauge" + (share > 0.8 ? " hot" : "")},
+      h("i", {style: "width:" + Math.min(100, Math.round(share * 100)) + "%"})));
+  }
+  body.appendChild(h("p", {class: "ai-note",
+    text: "The budget comes from " + ((d.budget && d.budget.source) || "?")
+          + " \u2014 the campaign's own setting, stored when it started."}));
+
+  body.appendChild(h("h5", {text: "The links that answered"}));
+  const links = d.links || [];
+  if(!links.length){
+    body.appendChild(h("p", {class: "ai-note",
+      text: "No model call was recorded for this run."}));
+  } else {
+    body.appendChild(h("ul", {class: "ai-v-list"}, links.map(function(link){
+      return h("li", {class: link.is_primary ? "" : "warn",
+                      text: linkLine(link, true)});
+    })));
+    body.appendChild(h("p", {class: "ai-note",
+      text: "Each row is whichever link of the chain served those turns: "
+            + "the provider and model on an interaction row are the ones "
+            + "that answered, not the ones configured first."}));
+  }
+
+  body.appendChild(h("h5", {text: "Per task, and per loop"}));
+  body.appendChild(h("ul", {class: "ai-v-list"},
+    (d.callers || []).map(function(caller){
+      const names = caller.task_names || [];
+      const label = caller.kind === "orchestrator"
+        ? "the planning loop"
+        : names.length ? "task " + names.join(", ") : caller.caller_context;
+      return h("li", {},
+        h("span", {class: "ai-node-label", text: label}),
+        h("span", {class: "ai-node-meta", text: fmtRollup(caller.llm)}),
+        caller.note ? h("div", {class: "ai-gap"},
+          h("b", {text: "not recorded"}), h("span", {text: " " + caller.note}))
+          : null);
+    })));
+
+  body.appendChild(h("h5", {text: "Every call"}));
+  // The opened call's detail goes above the table, not after it: the list
+  // runs to eighteen rows on a short campaign and hundreds on a long one,
+  // and a detail appended below it is a detail the operator has to go
+  // looking for. Found by photographing it.
+  if(v.call != null){
+    const box = callBox(v);
+    body.appendChild(box);
+    // Scrolled to once, not on every poll: the table is long enough that
+    // the operator may have been at row 40 when they opened it.
+    if(v.scrollToCall){
+      v.scrollToCall = false;
+      if(box.scrollIntoView) box.scrollIntoView({block: "nearest"});
+    }
+  }
+  const table = h("table", {class: "ai-v-table"},
+    h("thead", {}, h("tr", {}, ["at", "link", "caller", "in", "out", "total",
+                                "latency", "status", "text", ""]
+      .map(function(head){ return h("th", {text: head}); }))));
+  const tbody = h("tbody");
+  (d.calls || []).forEach(function(call){
+    const has = call.has_prompt || call.has_response;
+    tbody.appendChild(h("tr", {class: call.status === "error" ? "bad" : ""},
+      h("td", {text: fmtTs(call.created_at)}),
+      h("td", {text: (call.provider || "?") + "/" + (call.model || "?")}),
+      h("td", {text: call.caller_context || "?"}),
+      h("td", {class: "ai-n", text: fmtTokens(call.input_tokens)}),
+      h("td", {class: "ai-n", text: fmtTokens(call.output_tokens)}),
+      h("td", {class: "ai-n", text: fmtTokens(call.total_tokens)}),
+      h("td", {class: "ai-n", text: (call.latency_ms || 0) + " ms"}),
+      h("td", {text: call.status || "?"}),
+      h("td", {text: callTextLabel(call)}),
+      h("td", {}, h("button", {class: "ai-btn-inline", type: "button",
+        text: has ? "Open" : "Why not",
+        title: has ? "Read what the model was told and what it answered"
+                   : "Why this call has no text in the store",
+        onclick: function(){ openCall(v, host, call); }}))));
+  });
+  table.appendChild(tbody);
+  body.appendChild(h("div", {class: "ai-v-scroll"}, table));
+}
+
+function callBox(v){
+  const detail = v.callBody;
+  const box = h("div", {class: "ai-v-group"},
+    h("h5", {text: "Model call #" + v.call}));
+  if(!detail){
+    box.appendChild(h("p", {class: "ai-note", text: "Reading the call\u2026"}));
+    return box;
+  }
+  if(detail.error){
+    box.appendChild(h("p", {class: "ai-bad", text: detail.error}));
+    return box;
+  }
+  const state = detail.text || {};
+  if(state.state !== "present"){
+    box.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "no text"}),
+      h("span", {text: " " + (state.reason || "the store holds neither a "
+                              + "prompt nor a response for this call")})));
+  }
+  if(detail.error_message){
+    box.appendChild(h("h5", {text: "The provider's error"}));
+    box.appendChild(h("pre", {text: String(detail.error_message)}));
+  }
+  if(detail.prompt_text != null){
+    box.appendChild(h("h5", {text: "What the model was told"}));
+    box.appendChild(h("pre", {text: String(detail.prompt_text)}));
+  }
+  if(detail.response_text != null){
+    box.appendChild(h("h5", {text: "What it answered"}));
+    box.appendChild(h("pre", {text: String(detail.response_text)}));
+  }
+  return box;
+}
+
+async function openCall(v, host, call){
+  if(v.call === call.id){
+    v.call = null;
+    v.callBody = null;
+    renderView(v, host);
+    return;
+  }
+  v.call = call.id;
+  v.callBody = null;
+  v.scrollToCall = true;
+  renderView(v, host);
+  const r = await aiCall("campaign/" + v.rid + "/llm/" + call.id);
+  if(v.call !== call.id) return;        // another row was opened meanwhile
+  v.callBody = r.ok && r.data && typeof r.data === "object"
+    ? r.data
+    : {error: r.status === 404
+        ? "The service no longer has this call in run " + v.rid + "."
+        : reasonOf(r)};
+  v.scrollToCall = true;
+  renderView(v, host);
+}
+
+function drawStoreLlm(v, body){
+  const d = v.data;
+  body.appendChild(h("div", {class: "ai-v-sum",
+    text: d.count + " campaign(s) \u00B7 " + fmtRollup(d.totals)}));
+  body.appendChild(h("h5", {text: "Every link that ever answered"}));
+  const links = d.links || [];
+  body.appendChild(links.length
+    ? h("ul", {class: "ai-v-list"}, links.map(function(link){
+        return h("li", {text: linkLine(link, false)});
+      }))
+    : h("p", {class: "ai-note", text: "No model call is recorded in this store."}));
+  body.appendChild(h("p", {class: "ai-note",
+    text: "Across every run, so a link that only ever served as a fallback "
+          + "is visible at all. Which of them was the primary is a question "
+          + "per run, and is answered in each run's own row below."}));
+  body.appendChild(h("h5", {text: "Per campaign"}));
+  const table = h("table", {class: "ai-v-table"},
+    h("thead", {}, h("tr", {}, ["run", "status", "calls", "tokens", "budget",
+                                "errors", "primary", "answered by", ""]
+      .map(function(head){ return h("th", {text: head}); }))));
+  const tbody = h("tbody");
+  (d.runs || []).forEach(function(run){
+    const t = run.totals || {};
+    const answered = (run.links || []).map(function(link){
+      return (link.provider || "?") + "/" + (link.model || "?");
+    });
+    tbody.appendChild(h("tr", {},
+      h("td", {text: "#" + run.run_id}),
+      h("td", {text: run.status || "?"}),
+      h("td", {class: "ai-n", text: String(t.calls || 0)}),
+      h("td", {class: "ai-n", text: fmtTokens(t.total_tokens)}),
+      h("td", {text: budgetLabel(run.budget)}),
+      h("td", {class: "ai-n" + (t.errors ? " warn" : ""),
+               text: String(t.errors || 0)}),
+      h("td", {text: ((run.primary || {}).provider || "?") + "/"
+                     + ((run.primary || {}).model || "?")}),
+      h("td", {text: answered.join(", ") || "-"}),
+      h("td", {}, viewButtons(run.run_id))));
+  });
+  table.appendChild(tbody);
+  body.appendChild(h("div", {class: "ai-v-scroll"}, table));
+}
+
+// ── Opening a view in the side panel ──
+//
+// This is how a finished campaign gets tabs at all: its pane was removed
+// when the grace period ended, and the panel is the one region that does
+// not depend on a campaign being watched.
+
+function openViewPanel(rid, kind){
+  const v = newView(rid, kind);
+  v.panel = true;
+  // "Automated Attack" rather than the view's own name: openPanel's
+  // heading is written once and the strip below it changes the view, so a
+  // specific heading would still read "Findings" after a switch to Path.
+  // The bar inside carries the view and the run, and follows the strip.
+  const shown = openInPanel("Automated Attack", function(root){
+    A.panelView = v;
+    renderView(v, root);
+    loadView(v, root).catch(report);
+  });
+  if(!shown){
+    notify("info", "Open an agent first",
+           "These views are drawn in the side panel, which needs an agent "
+           + "selected.", 6000);
+  }
+}
+
+function viewButtons(rid){
+  // Addressed by the run they belong to, not by their position in the
+  // panel: the storyboard that photographs these clicks one finished
+  // run's Findings, and a second campaign in the list would otherwise
+  // move it. A test reads the same attributes.
+  return h("span", {class: "ai-v-buttons",
+                    "data-run": rid == null ? "all" : String(rid)},
+    ["path", "findings", "llm"].map(function(kind){
+      return h("button", {class: "ai-btn-inline", type: "button",
+        "data-view": kind,
+        text: TAB_LABELS[kind], title: TAB_HELP[kind],
+        onclick: function(){ openViewPanel(rid, kind); }});
+    }));
 }
 
 // ── The full-auto configuration form ──
@@ -1534,6 +2823,24 @@ function renderForm(){
     root.appendChild(h("div", {class: "ai-warns"}, h("b", {text: "Heads-up"}),
       h("p", {text: A.reason})));
   }
+  // And the way out of the form.
+  //
+  // The agent layer has exactly one button, and with the service up and no
+  // campaign running it opens this form -- so the status panel, the list of
+  // finished runs and their reports had no route at all in the state an
+  // operator is in most of the time. Found by photographing a finished
+  // campaign's findings and having the capture time out looking for the
+  // panel. The three store-wide views are here too, because reading the
+  // last engagement back is as ordinary a reason to press that button as
+  // starting a new campaign is.
+  root.appendChild(h("div", {class: "ai-form-nav"},
+    h("button", {class: "ai-btn-inline", type: "button",
+                 "data-panel": "service", text: "Service panel",
+                 title: "The service, its OpSec warnings, the running "
+                        + "campaigns and the finished ones with their reports",
+                 onclick: function(){ agentOpenPanel(); }}),
+    h("span", {class: "ai-note", text: "or read the store:"}),
+    viewButtons(null)));
   FORM_SECTIONS.forEach(function(name){ if(S[name]) root.appendChild(S[name]); });
   root.appendChild(presetBar());
   root.appendChild(submitBar());
@@ -1642,6 +2949,11 @@ window.agentOpenFullAutoForm = guard(agentOpenFullAutoForm);
 window.agentCollectForm = agentCollectForm;
 window.agentSavePreset = guard(agentSavePreset);
 window.agentLoadPreset = guard(agentLoadPreset);
+// The three campaign views, so a storyboard can open one without reaching
+// into the pane's buttons -- which is what the capture does, and the
+// reason these are here rather than private.
+window.agentSetTab = guard(setTab);
+window.agentOpenView = guard(openViewPanel);
 
 // A deferred script runs after parsing, so "loading" only holds if someone
 // loads it differently; handle both rather than depend on it.

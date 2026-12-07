@@ -170,6 +170,166 @@ def get_findings_by_host(conn, host, run_id=None) -> List[Dict[str, Any]]:
         (host, run_id)))
 
 
+# ── Operator triage ──
+
+# What an operator may conclude about a finding. A closed list for the
+# reason PROOF_BASES is one: the column exists to make triage comparable
+# across runs and across operators, and free text is not comparable. NULL
+# is not in the list -- it is the absence of a triage, which clear_triage
+# restores.
+TRIAGE_STATUSES = ("confirmed", "needs-proof", "false-positive",
+                   "out-of-scope", "reported")
+
+# Shown in the interface and in the report, never given to the model.
+TRIAGE_NOTE_LIMIT = 500
+
+
+def get_finding(conn, finding_id) -> Optional[Dict[str, Any]]:
+    return _one(conn.execute(
+        "SELECT * FROM findings WHERE id = ?", (finding_id,)).fetchone())
+
+
+def set_finding_triage(conn, finding_id, status, note) -> bool:
+    """Record the operator's verdict on one finding. False if it is unknown.
+
+    `status=None` clears both columns: "never triaged" and "triaged and
+    concluded nothing" are different answers, and a note left behind a
+    cleared status would be the second one wearing the first one's face.
+    """
+    if status is not None and status not in TRIAGE_STATUSES:
+        raise ValueError("triage_status must be one of %s, got %r"
+                         % (", ".join(TRIAGE_STATUSES), status))
+    if status is None:
+        note = None
+    elif note is not None:
+        note = note[:TRIAGE_NOTE_LIMIT]
+    cur = conn.execute(
+        "UPDATE findings SET triage_status = ?, triage_note = ? WHERE id = ?",
+        (status, note, finding_id))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+# ── Read models for the campaign views ──
+#
+# Row readers only: these hand back what the columns hold, and
+# software/agent/views.py is where they are assembled into the path, the
+# findings list and the model accounting. The split is deliberate -- the
+# assembly decides which attributions the store can carry, and that
+# reasoning does not belong in a file whose job is SQL.
+
+# Enough columns named that a column added to a table later does not start
+# crossing the service's boundary because nobody looked. The same rule
+# service.py applies to a beacon record.
+_TASK_VIEW_FIELDS = (
+    "id", "run_id", "name", "description", "lane", "phase", "status",
+    "result", "beacon_agent_id", "c2_task_id", "created_at", "completed_at")
+
+_FINDING_VIEW_FIELDS = (
+    "id", "run_id", "host", "finding_type", "data", "source", "evidence",
+    "proof_basis", "triage_status", "triage_note", "timestamp")
+
+_LLM_VIEW_FIELDS = (
+    "id", "run_id", "provider", "model", "caller_context", "input_tokens",
+    "output_tokens", "total_tokens", "latency_ms", "status", "error_message",
+    "created_at")
+
+
+def list_runs(conn, limit=None) -> List[Dict[str, Any]]:
+    """Every run in the store, newest first; the cross-run panel's index."""
+    sql = ("SELECT id, trigger_type, mode, status, phase, config_json, "
+           "started_at, completed_at FROM runs ORDER BY id DESC")
+    if limit is None:
+        return _dicts(conn.execute(sql))
+    return _dicts(conn.execute(sql + " LIMIT ?", (limit,)))
+
+
+def get_tasks(conn, run_id) -> List[Dict[str, Any]]:
+    return _dicts(conn.execute(
+        "SELECT %s FROM tasks WHERE run_id = ? ORDER BY id"
+        % ", ".join(_TASK_VIEW_FIELDS), (run_id,)))
+
+
+def get_findings(conn, run_id=None, limit=None) -> List[Dict[str, Any]]:
+    """Findings of one run, or of every run when `run_id` is None.
+
+    Ordered by run and then by id, so the cross-run list reads as a
+    sequence of campaigns rather than as one interleaved heap.
+    """
+    sql = "SELECT %s FROM findings" % ", ".join(_FINDING_VIEW_FIELDS)
+    params = []  # type: List[Any]
+    if run_id is not None:
+        sql += " WHERE run_id = ?"
+        params.append(run_id)
+    sql += " ORDER BY run_id DESC, id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    return _dicts(conn.execute(sql, params))
+
+
+def count_findings(conn, run_id=None) -> int:
+    """How many there are, which a capped list has to be able to say."""
+    if run_id is None:
+        return conn.execute("SELECT COUNT(*) FROM findings").fetchone()[0]
+    return conn.execute("SELECT COUNT(*) FROM findings WHERE run_id = ?",
+                        (run_id,)).fetchone()[0]
+
+
+def get_approvals(conn, run_id) -> List[Dict[str, Any]]:
+    return _dicts(conn.execute(
+        "SELECT id, run_id, action, classification_json, ev_json, decision, "
+        "decided_by, requested_at, decided_at FROM approvals "
+        "WHERE run_id = ? ORDER BY id", (run_id,)))
+
+
+def get_score_events(conn, run_id, detected_only=False) -> List[Dict[str, Any]]:
+    sql = ("SELECT id, run_id, action, points, risk_level, detected, "
+           "timestamp FROM score_events WHERE run_id = ?")
+    if detected_only:
+        sql += " AND detected = 1"
+    rows = _dicts(conn.execute(sql + " ORDER BY id", (run_id,)))
+    for row in rows:
+        row["detected"] = bool(row["detected"])
+    return rows
+
+
+def get_llm_interactions(conn, run_id) -> List[Dict[str, Any]]:
+    """One row per model call, without the prompt and response text.
+
+    The text is fetched one row at a time by get_llm_text: a campaign's
+    prompts run to megabytes, the view polls every few seconds, and the
+    operator opens one call at a time. The same split
+    `/campaign/<id>/event/<seq>` already makes against the stream.
+
+    `has_prompt` and `has_response` come back as flags rather than as the
+    text, so the list can mark which rows have something to open. Without
+    them an operator learns that `llm_log_level` was off by clicking five
+    rows and finding the same sentence in each.
+    """
+    return _dicts(conn.execute(
+        "SELECT %s, prompt_text IS NOT NULL AS has_prompt, "
+        "response_text IS NOT NULL AS has_response "
+        "FROM llm_interactions WHERE run_id = ? ORDER BY id"
+        % ", ".join(_LLM_VIEW_FIELDS), (run_id,)))
+
+
+def get_llm_text(conn, call_id, run_id=None) -> Optional[Dict[str, Any]]:
+    """One call's stored prompt and response, or None if there is no such row.
+
+    `run_id` is checked rather than trusted from the path: the id alone
+    would let a request for run 4 read a row belonging to run 9, which is
+    a read across engagements in a store that holds several.
+    """
+    sql = ("SELECT id, run_id, prompt_text, response_text, status, "
+           "error_message FROM llm_interactions WHERE id = ?")
+    params = [call_id]
+    if run_id is not None:
+        sql += " AND run_id = ?"
+        params.append(run_id)
+    return _one(conn.execute(sql, params).fetchone())
+
+
 # ── Scoring ──
 
 def log_score(conn, run_id, action, points, risk_level, detected) -> int:

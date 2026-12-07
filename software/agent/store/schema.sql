@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS findings (
     -- outranks a static conclusion, and a finding read off a version
     -- string must not look like one that was reproduced.
     proof_basis   TEXT,
+    -- The operator's triage, and nothing the agent writes. One of
+    -- queries.TRIAGE_STATUSES or NULL, because "never triaged" and
+    -- "triaged and concluded nothing" are different answers.
+    triage_status TEXT,
+    triage_note   TEXT,
     timestamp     TEXT NOT NULL
 );
 

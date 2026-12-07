@@ -240,5 +240,70 @@ class TestTheReportCannotGrowWithoutBound(unittest.TestCase):
         self.assertIn("500", text)
 
 
+class TestTheOperatorsTriageTravelsIntoTheReport(unittest.TestCase):
+    """The one judgement in the document that is not the agent's.
+
+    A verdict set in the findings view -- confirmed, false-positive,
+    out-of-scope -- is what an authorising reader will trust most, and it
+    is written in two columns the agent never touches. It belongs beside
+    the proof basis and never instead of it: "the agent reproduced this"
+    and "the operator accepts it" are different claims.
+    """
+
+    def test_a_triaged_finding_carries_its_status(self):
+        conn, run_id = _store()
+        finding = _finding(conn, run_id, proof_basis="executed-live")
+        queries.set_finding_triage(conn, finding, "confirmed", None)
+        text = report.render(conn, run_id)
+        self.assertIn("triage: confirmed", text)
+        # Beside the basis, not instead of it.
+        self.assertIn("executed-live", text)
+
+    def test_the_note_is_shown_as_the_operators_own(self):
+        conn, run_id = _store()
+        finding = _finding(conn, run_id)
+        queries.set_finding_triage(conn, finding, "false-positive",
+                                   "the banner was a decoy")
+        text = report.render(conn, run_id)
+        self.assertIn("operator's note: the banner was a decoy", text)
+
+    def test_a_note_over_several_lines_cannot_break_the_list(self):
+        # The note is free text typed into a field; a newline in it would
+        # otherwise end the bullet it belongs to.
+        conn, run_id = _store()
+        finding = _finding(conn, run_id)
+        queries.set_finding_triage(conn, finding, "needs-proof",
+                                   "asked the client\n- and they said wait")
+        text = report.render(conn, run_id)
+        self.assertIn("asked the client - and they said wait", text)
+
+    def test_an_untriaged_finding_is_not_labelled(self):
+        # The same rule the proof basis follows: silence beats a default
+        # that upgrades a guess.
+        conn, run_id = _store()
+        _finding(conn, run_id, proof_basis="inferred")
+        text = report.render(conn, run_id)
+        self.assertNotIn("triage", text)
+
+    def test_the_summary_counts_the_triaged_findings_when_there_are_any(self):
+        conn, run_id = _store()
+        first = _finding(conn, run_id, data="one")
+        _finding(conn, run_id, data="two")
+        second = _finding(conn, run_id, data="three")
+        queries.set_finding_triage(conn, first, "confirmed", None)
+        queries.set_finding_triage(conn, second, "confirmed", None)
+        text = report.render(conn, run_id)
+        self.assertIn("Triaged by the operator: **2** of 3", text)
+        self.assertIn("2 confirmed", text)
+
+    def test_the_summary_says_nothing_when_nothing_is_triaged(self):
+        # A line reading "0 triaged" on every report would teach the
+        # reader that the field means nothing.
+        conn, run_id = _store()
+        _finding(conn, run_id)
+        self.assertNotIn("Triaged by the operator",
+                         report.render(conn, run_id))
+
+
 if __name__ == "__main__":
     unittest.main()

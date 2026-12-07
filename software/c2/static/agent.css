@@ -204,7 +204,6 @@
 .ai-presets select,.ai-presets button{background:var(--surface);color:var(--text);
   border:1px solid var(--border);border-radius:4px;padding:4px 9px;font-size:11px;
   cursor:pointer}
-
 .ai-submit{display:flex;flex-direction:column;gap:6px}
 .ai-unleash{align-self:flex-start;padding:7px 16px;border-radius:5px;
   border:1px solid var(--orange);background:rgba(255,102,0,0.12);
@@ -214,3 +213,158 @@
 .ai-hard-list{margin:5px 0 0;padding-left:18px;list-style:disc}
 .ai-hard-list li{margin:2px 0;line-height:1.4}
 .ai-hard-list code{font-family:var(--mono);color:var(--red)}
+
+/* ── Reading a campaign back: the path, the findings, the model ──
+   Three views over what the agent already wrote. They mount in two places
+   and are drawn once: in the pane, as the tab beside the stream, and in
+   the side panel, which is the only region a *finished* campaign can be
+   read from -- its pane is removed when the grace period ends.
+
+   Nothing new in the palette. The views are tabular and text-dense, so
+   they borrow the drawer's type sizes and the form's surfaces rather than
+   introducing a third language. */
+
+.ai-tabs{display:flex;gap:2px}
+.ai-tab{font-family:var(--sans)}
+/* The pane head already styles its buttons; the panel's strip is on a
+   plain surface and needs its own. */
+.ai-detail .ai-tab{background:none;border:1px solid transparent;color:var(--text2);
+  cursor:pointer;font-size:11px;padding:2px 8px;border-radius:3px;
+  text-transform:uppercase;letter-spacing:0.05em}
+.ai-detail .ai-tab:hover{color:var(--ai);border-color:rgba(255,102,0,0.4)}
+.ai-detail .ai-tab.on,.ai-pane-head .ai-tab.on{color:var(--ai);
+  border-color:rgba(255,102,0,0.4);background:rgba(255,102,0,0.12)}
+
+.ai-view{flex:1;overflow-y:auto;min-height:0;padding:6px 10px;font-size:11px;
+  line-height:1.5;display:none}
+.ai-view::-webkit-scrollbar{width:6px}
+.ai-view::-webkit-scrollbar-thumb{background:var(--red-dim);border-radius:3px}
+.ai-v-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--hair)}
+.ai-v-title{color:var(--ai);font-weight:700;text-transform:uppercase;
+  letter-spacing:0.06em;font-size:10px}
+.ai-v-body{display:flex;flex-direction:column;gap:8px}
+.ai-v-sum{font-family:var(--mono);color:var(--text);font-size:11px}
+.ai-v-body h5{margin:6px 0 0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--ai)}
+.ai-v-list{list-style:none;margin:0;padding:0;display:flex;
+  flex-direction:column;gap:3px}
+.ai-v-list li{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.ai-v-list li.warn{color:var(--yellow)}
+.ai-v-group{display:flex;flex-direction:column;gap:4px}
+
+/* A missing attribution, drawn as a statement about the record. A blank
+   field is what invites a reader to fill it in themselves. */
+.ai-gap{border-left:2px solid var(--yellow);background:rgba(255,204,0,0.05);
+  padding:4px 8px;color:var(--text2);font-size:10px;line-height:1.45}
+.ai-gap b{color:var(--yellow);text-transform:uppercase;letter-spacing:0.06em;
+  font-size:9px}
+
+/* The path. A tree with rails rather than a canvas drawing: what it holds
+   is task names, counts and sentences, and those want to be selectable,
+   findable with the browser's own search and reachable by a screen
+   reader. The pivot map is still where a real graph would start. */
+.ai-tree{display:flex;flex-direction:column;gap:2px;font-family:var(--mono)}
+.ai-node{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline;
+  padding:2px 6px;border-radius:3px;border-left:2px solid var(--hair)}
+.ai-node.d1,.ai-gap.d1{margin-left:14px}
+.ai-node.d2,.ai-gap.d2{margin-left:28px}
+.ai-node.d3,.ai-gap.d3{margin-left:42px}
+.ai-node.d4,.ai-gap.d4{margin-left:56px}
+.ai-node-kind{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--text2);min-width:62px}
+.ai-node-label{color:var(--text);overflow-wrap:anywhere}
+.ai-node-meta{color:var(--text2);font-size:10px;overflow-wrap:anywhere}
+.ai-node.k-run{border-left-color:var(--ai)}
+.ai-node.k-phase{border-left-color:var(--ai)}
+.ai-node.k-phase .ai-node-label{color:var(--ai);font-weight:700}
+.ai-node.k-task{border-left-color:var(--green-dim)}
+.ai-node.k-finding{border-left-color:var(--green)}
+.ai-node.k-knock{border-left-color:var(--yellow)}
+.ai-node.k-knock .ai-node-label{color:var(--yellow)}
+.ai-node.k-detection{border-left-color:#cc3333}
+.ai-node.k-detection .ai-node-label{color:#ff6666}
+.ai-node.k-unplaced .ai-node-label{color:var(--text2);font-style:italic}
+
+/* Tables: the run index, the per-call list. They are wide, so each gets
+   its own sideways scroll instead of forcing one on the whole view. */
+.ai-v-scroll{overflow-x:auto}
+.ai-v-table{border-collapse:collapse;width:100%;font-size:10px;
+  font-family:var(--mono)}
+.ai-v-table th{text-align:left;color:var(--text2);font-weight:400;
+  text-transform:uppercase;letter-spacing:0.05em;font-size:9px;
+  padding:3px 7px;border-bottom:1px solid var(--hair);white-space:nowrap}
+.ai-v-table td{padding:3px 7px;border-bottom:1px solid rgba(255,255,255,0.04);
+  color:var(--text);vertical-align:top}
+.ai-v-table tr.bad td{color:#ff9999}
+.ai-n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ai-n.warn{color:#ff6666}
+
+.ai-v-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.ai-v-field{display:flex;flex-direction:column;gap:2px}
+.ai-v-field span{color:var(--text2);font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em}
+.ai-v-select,.ai-v-controls input[type="text"]{background:var(--sunken);
+  color:var(--text);border:1px solid var(--border);border-radius:4px;
+  padding:3px 6px;font-family:var(--mono);font-size:10px}
+.ai-v-buttons{display:inline-flex;gap:4px}
+
+/* A finding, with its evidence one click away and the proof basis on the
+   row rather than inside the disclosure: whether something was executed
+   or read off a banner is the first thing to know about it. */
+.ai-f{border:1px solid var(--hair);border-radius:5px;padding:5px 8px;
+  background:var(--surface2);display:flex;flex-direction:column;gap:4px}
+.ai-f.triaged{border-color:rgba(255,102,0,0.35)}
+.ai-f-head{display:flex;flex-wrap:wrap;gap:7px;align-items:baseline}
+.ai-f-type{font-family:var(--mono);color:var(--green);font-size:11px}
+.ai-f-proof{font-size:9px;text-transform:uppercase;letter-spacing:0.05em;
+  padding:0 5px;border:1px solid var(--green-dim);border-radius:3px;
+  color:var(--green)}
+.ai-f-proof.none{border-color:var(--text2);color:var(--text2)}
+.ai-f-host{font-family:var(--mono);color:var(--text2)}
+.ai-f-run{font-size:9px;color:var(--text2)}
+.ai-f-data{color:var(--text);overflow-wrap:anywhere;flex:1;min-width:140px}
+.ai-f-triage{font-size:9px;text-transform:uppercase;letter-spacing:0.05em;
+  padding:0 5px;border-radius:3px;border:1px solid var(--ai);color:var(--ai)}
+.ai-f-triage.none{border-color:var(--text2);color:var(--text2)}
+.ai-f-triage.t-false-positive,.ai-f-triage.t-out-of-scope{
+  border-color:var(--text2);color:var(--text2)}
+.ai-f-triage.t-confirmed,.ai-f-triage.t-reported{border-color:var(--green);
+  color:var(--green)}
+.ai-f-triage.t-needs-proof{border-color:var(--yellow);color:var(--yellow)}
+.ai-f-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.ai-f-triage-set{display:inline-flex;gap:4px;align-items:center}
+.ai-f-triage-set select,.ai-f-note-in{background:var(--sunken);color:var(--text);
+  border:1px solid var(--border);border-radius:4px;padding:2px 6px;
+  font-family:var(--mono);font-size:10px}
+.ai-f-note-in{min-width:160px}
+.ai-f-note{color:var(--text2);font-size:10px;line-height:1.45}
+.ai-f-note b{color:var(--ai);text-transform:uppercase;letter-spacing:0.06em;
+  font-size:9px}
+
+/* The evidence, verbatim. It is output from the target network, so it is
+   written with textContent and shown in a pre -- never parsed, never
+   interpolated into markup. */
+.ai-ev-box{border:1px solid var(--hair);border-radius:4px;
+  background:var(--sunken);padding:5px 7px}
+.ai-ev-head{color:var(--text2);font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;margin-bottom:3px}
+.ai-ev-box pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;
+  font-family:var(--mono);font-size:10px;color:var(--text);max-height:240px;
+  overflow-y:auto}
+/* A gap on a row: the short label, with the sentence once in the footer.
+   The paragraph under every task was the same forty words three times. */
+.ai-gap-chip{flex-shrink:0;font-size:9px;text-transform:uppercase;
+  letter-spacing:0.05em;padding:0 5px;border:1px dashed var(--yellow);
+  border-radius:3px;color:var(--yellow);font-family:var(--sans);
+  font-weight:400}
+.ai-v-group h5 .ai-n{margin-left:7px;color:var(--text2);font-weight:400}
+
+/* The way out of the campaign form. The layer has one button, and with no
+   campaign running it opens the form -- so without this row the status
+   panel and the store-wide views have no route at all. */
+.ai-form-nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+/* Close, in the pane head. Shown only once the campaign has ended: a
+   pinned finished run keeps its pane until the operator says otherwise,
+   and a running one has Stop for that. */
+.ai-pane-head .ai-close{font-size:11px}

@@ -14,6 +14,28 @@ sit at the root:
     POST /campaign/<id>/approve          {"approval_id", "allowed"}
     POST /campaign/<id>/pause | resume | stop
 
+    GET  /campaign/<id>/path             run -> phase -> task -> model calls
+    GET  /campaign/<id>/findings         that run's findings, with triage
+    GET  /campaign/<id>/llm              that run's model telemetry
+    GET  /campaign/<id>/llm/<call_id>    one call's prompt and response
+    POST /finding/<id>/triage            {"status", "note"}; status null clears
+
+    GET  /store/runs                     every run in the store, with counts
+    GET  /store/findings                 every run's findings, capped
+    GET  /store/llm                      every run's spend, and the links
+
+    GET  /schedules                      every schedule, with its last result
+    POST /schedules                      {"schedule", "prompt", "campaign"}
+    DELETE /schedules/<id>
+    POST /schedules/<id>/pause | resume
+
+The three view routes and the three `/store` routes read SQLite, not the
+manager, so a **finished** run answers exactly as a running one does --
+which is the whole reason they exist. Every other `/campaign/<id>` route
+resolves through `manager.get()` and therefore knows live campaigns only.
+`/store` says in its name that it answers for runs the manager has never
+heard of.
+
     GET  /schedules                      every schedule, with its last result
     POST /schedules                      {"schedule", "prompt", "campaign"}
     DELETE /schedules/<id>
@@ -46,7 +68,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 
-from software.agent import c2client, config, safety, scheduler
+from software.agent import c2client, config, safety, scheduler, views
 from software.agent import report as agent_report
 from software.agent.llm import failover, provider
 from software.agent.orchestrator import Campaign, restore_orphans
@@ -513,6 +535,131 @@ class _Service:
         campaign.stop()
         return _json({"run_id": campaign.run_id, "status": campaign.state})
 
+    # ── Reading a campaign back ──
+    #
+    # Store-backed, unlike every other /campaign/<id> route: these answer
+    # for a run that ended months ago just as they answer for the one
+    # running now. A campaign the operator cannot read back after it
+    # finishes is a campaign whose record is only as good as the one
+    # Markdown file somebody remembered to download.
+
+    async def campaign_path(self, request):
+        run_id = int(request.match_info["run_id"])
+        try:
+            answer = views.path(self.conn, run_id)
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        if answer is None:
+            return _error(404, "no such run")
+        return _json(answer)
+
+    async def campaign_findings(self, request):
+        run_id = int(request.match_info["run_id"])
+        if not self._run_exists(run_id):
+            # Not an empty list: that reads as a campaign that found
+            # nothing, for a campaign that never ran.
+            return _error(404, "no such run")
+        try:
+            return _json(views.findings(self.conn, run_id=run_id))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def campaign_llm(self, request):
+        run_id = int(request.match_info["run_id"])
+        try:
+            answer = views.llm(self.conn, run_id)
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        if answer is None:
+            return _error(404, "no such run")
+        return _json(answer)
+
+    async def campaign_llm_text(self, request):
+        """One model call's prompt and response, fetched on its own.
+
+        Separate from the list for the reason `/event/<seq>` is separate
+        from the stream: a campaign's prompts run to megabytes, the view
+        polls every few seconds, and the operator opens one call at a
+        time.
+        """
+        run_id = int(request.match_info["run_id"])
+        call_id = int(request.match_info["call_id"])
+        try:
+            answer = views.llm_text(self.conn, run_id, call_id)
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        if answer is None:
+            return _error(404, "no such model call in this run")
+        return _json(answer)
+
+    async def triage_finding(self, request):
+        """Set or clear the operator's verdict on one finding.
+
+        The only write any of these views makes, and it touches two
+        columns the agent never reads. `status: null` clears both, so
+        "never triaged" stays distinguishable from "triaged and concluded
+        nothing".
+        """
+        finding_id = int(request.match_info["finding_id"])
+        try:
+            body = await request.json()
+        except ValueError:
+            return _error(400, "the request body is not valid JSON")
+        if not isinstance(body, dict):
+            return _error(400, "the request body must be a JSON object")
+        status = body.get("status")
+        if status is not None and not isinstance(status, str):
+            return _error(400, "status must be a string or null")
+        if isinstance(status, str) and status not in queries.TRIAGE_STATUSES:
+            return _error(400, "status must be null or one of %s"
+                               % ", ".join(queries.TRIAGE_STATUSES))
+        note = body.get("note")
+        if note is not None and not isinstance(note, str):
+            return _error(400, "note must be a string or null")
+        try:
+            if not queries.set_finding_triage(self.conn, finding_id,
+                                              status, note):
+                return _error(404, "no such finding")
+            row = queries.get_finding(self.conn, finding_id)
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        return _json({"id": finding_id,
+                      "triage_status": row["triage_status"],
+                      "triage_note": row["triage_note"]})
+
+    async def store_runs(self, request):
+        try:
+            return _json(views.store_runs(self.conn))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def store_findings(self, request):
+        try:
+            return _json(views.findings(self.conn))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def store_llm(self, request):
+        try:
+            return _json(views.store_llm(self.conn))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    def _store_error(self, exc) -> web.Response:
+        """A store that cannot be read, as a reason rather than a stacktrace.
+
+        The class only, never the message: sqlite3 puts the statement in
+        it, and a view's statement names columns an operator does not
+        need to see in a toast. /status already reports `db_ready`, which
+        is where the condition belongs.
+        """
+        logger.warning("a campaign view could not read the store (%s)",
+                       type(exc).__name__)
+        logger.debug("campaign view store failure", exc_info=True)
+        return _error(503, "the campaign store could not be read (%s); "
+                           "/status reports whether it is ready"
+                           % type(exc).__name__)
+
     # ── Schedules ──
 
     async def list_schedules(self, request):
@@ -690,6 +837,15 @@ def make_app(cfg, conn, c2, manager, *,
         web.post(r"/campaign/{run_id:\d+}/pause", service.pause),
         web.post(r"/campaign/{run_id:\d+}/resume", service.resume),
         web.post(r"/campaign/{run_id:\d+}/stop", service.stop),
+        web.get(r"/campaign/{run_id:\d+}/path", service.campaign_path),
+        web.get(r"/campaign/{run_id:\d+}/findings", service.campaign_findings),
+        web.get(r"/campaign/{run_id:\d+}/llm", service.campaign_llm),
+        web.get(r"/campaign/{run_id:\d+}/llm/{call_id:\d+}",
+                service.campaign_llm_text),
+        web.post(r"/finding/{finding_id:\d+}/triage", service.triage_finding),
+        web.get("/store/runs", service.store_runs),
+        web.get("/store/findings", service.store_findings),
+        web.get("/store/llm", service.store_llm),
         web.get("/schedules", service.list_schedules),
         web.post("/schedules", service.create_schedule),
         web.delete(r"/schedules/{sid:\d+}", service.delete_schedule),

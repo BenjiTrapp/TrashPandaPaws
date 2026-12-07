@@ -11,15 +11,15 @@
 
 ---
 
-## The whole thing, in two figures
+## The whole thing, in three figures
 
-Both were captured from a running stack by `tools/capture_figures.sh`: a C2
-with a real beacon checked in from the capture host, the real agent service,
-the real safety tiers and the real expected-value gate. Nothing is mocked up
-and nothing is a drawing. The campaign in the second figure is one that
-actually ran -- its `approvals` row reads `exploit_known_poc / refused /
-operator`, and the knock card on screen shows the arithmetic that produced
-that number.
+All three were captured from a running stack by `tools/capture_figures.sh`:
+a C2 with a real beacon checked in from the capture host, the real agent
+service, the real safety tiers and the real expected-value gate. Nothing is
+mocked up and nothing is a drawing. The campaigns in the second and third
+are ones that actually ran -- their `approvals` rows read
+`exploit_known_poc / refused / operator`, and the knock card on screen shows
+the arithmetic that produced that number.
 
 Every feature of the team server, one screen at a time:
 
@@ -29,20 +29,31 @@ And the Automated Attack mode, from the empty form to a refused knock:
 
 ![An agent campaign](screenshots/agent_run.gif)
 
+Then reading that campaign back: its path, its findings with a triage, what
+the model cost -- and the same three views over a run the service has
+already let go of:
+
+![Reading a campaign back](screenshots/agent_views.gif)
+
 They loop, so they start again on their own. The sections below are the same
 screens, still, with the detail the captions cannot carry.
 
-Twenty-two of the 36 stills come out of `tools/capture_figures.sh stills`,
-which walks `tools/storyboards/c2_tour.json`, so they are re-shot whenever
-the interface changes and they are never older than the code. The other
-fourteen -- `02b`, `02c`, `03`, `14_profile_verification`, `21`, and `30`
-through `37` -- were taken by hand, for screens no storyboard reaches
-(a GitHub Gist delivery, a Mermaid diagram, the agent drawer mid-campaign,
-the operator-shell window). They still show the interface as it looked
-**before** the 2026-12-01 re-skin: emoji where the page now draws its own
-icons, and opaque panels where it is now glass over the wallpaper. Nothing
-they say about *behaviour* has changed, but they do not show the current
-drawing, and a storyboard step for each is what would fix it.
+Twenty-six of the 43 stills come out of `tools/capture_figures.sh stills`,
+which walks `tools/storyboards/c2_tour.json`, three more out of
+`tools/capture_figures.sh views`, which walks
+`tools/storyboards/agent_views.json` against a campaign it starts itself,
+and one out of `tools/capture_figures.sh graph`, which draws that
+campaign's own rows with `tools/campaign_graph.py`. Those thirty are
+re-shot whenever the interface changes and are never older than the code.
+The other thirteen — `02b`, `02c`, `03`,
+`14_profile_verification`, `21`, `30` through `35` and `37` — were taken by
+hand, for screens no storyboard reaches (a GitHub Gist delivery, a Mermaid
+diagram, the agent drawer mid-campaign, the operator-shell window). They
+still show the interface as it looked **before** the 2026-12-01 re-skin:
+emoji where the page now draws its own icons, and opaque panels where it is
+now glass over the wallpaper. Nothing they say about *behaviour* has
+changed, but they do not show the current drawing, and a storyboard step
+for each is what would fix it.
 
 ---
 
@@ -73,7 +84,8 @@ drawing, and a storyboard step for each is what would fix it.
 23. [Automated Attack — watching one run](#23-automated-attack--watching-one-run)
 24. [Automated Attack — the approval gate](#24-automated-attack--the-approval-gate)
 25. [Automated Attack — the deliverable](#25-automated-attack--the-deliverable)
-26. [The gsocket carrier panel](#26-the-gsocket-carrier-panel)
+26. [Automated Attack — reading a campaign back](#26-automated-attack--reading-a-campaign-back)
+27. [The gsocket carrier panel](#27-the-gsocket-carrier-panel)
 
 ---
 
@@ -1548,7 +1560,184 @@ are different results, and only the task count tells them apart.
 
 ---
 
-## 26. The gsocket carrier panel
+## 26. Automated Attack — reading a campaign back
+
+A campaign that has ended used to leave one readable thing behind: the
+report. Everything else — which task spent those tokens, what the
+evidence behind a finding actually said, whether the fallback provider
+served — sat in SQLite, because every `/api/ai/campaign/<id>/…` route
+except the report resolves through the campaign manager, and the manager
+knows live campaigns only.
+
+Three views read it back from the store instead, so a run that finished
+last week answers exactly as the one running now does. They are tabs
+beside the stream, and the same three sit in the status panel beside every
+campaign, every finished run, and once more under *Across all campaigns*.
+
+A finished run gets the pane too: **Show** on its row in the panel brings
+the tab strip back and keeps it — a campaign that ends while being watched
+has twelve seconds of grace and then the GUI is the old GUI, but a run the
+operator opened deliberately stays until they close it. Pause and Stop
+grey out, because on a finished run both could only earn a 404. And when
+the service has let go of that run — it holds the last twenty finished
+campaigns — the stream and the drawer say so and the three tabs carry on,
+because they read the store and the store forgets nothing.
+
+**The rule they are arranged around:** an attribution is drawn where the
+store proves it and **named where it does not**. Nothing is placed by
+timestamp to stand in for a missing column — a view that guessed would be
+read as one that knew.
+
+### The path
+
+![The path view](screenshots/38_agent_path.png)
+
+Run → phase → task → model calls. Every edge says what carries it:
+`placed by tasks.phase` under a phase,
+`attributed by llm_interactions.caller_context = 'executor:host and
+neighbours'` under a task's six calls. The knock hangs off phase 5
+because its stored classification names that phase, with the same EV
+arithmetic the drawer shows beside it.
+
+And the three dashed **BEACON NOT RECORDED** markers are the point as much
+as the tree is. `tasks.beacon_agent_id` exists in the schema and nothing
+in the agent writes it, so which beacon a task ran against is not in the
+store — the row says so, and the campaign's beacons are shown on the run
+node, where the fact actually lives. Below the tree, off the bottom of
+this frame, a footer prints each marker's sentence once:
+
+```
+not recorded  Which beacon a task ran against is not recorded:
+              `tasks.beacon_agent_id` and `tasks.c2_task_id` exist in the
+              schema and nothing writes them.
+```
+
+Below the phases, *Not attributable to a task* holds what the store
+records against the run and nothing narrower: the planning loop's own
+seven calls, the findings, the detections. A finding written by
+`log_discovery` came from some dispatched task — `findings.source` says
+`executor` — but which one is not recorded, so it hangs here rather than
+under a guess.
+
+Drawn as a nested list, not on a canvas: it is task names, counts and
+sentences, and those want to be selectable and findable with the
+browser's own search. The canvas pivot map in section 7 stays this
+project's starting point for a real graph.
+
+### The findings
+
+![The findings view](screenshots/39_agent_findings.png)
+
+This one is read from a **finished** campaign, in the side panel, with
+its own tab strip and a Refresh — the pane it would otherwise live in was
+removed when the run ended.
+
+Grouped by host, phase, type or proof basis; filtered by any of those
+plus free text; and exported as CSV or JSON of whatever the filter
+currently shows, which is what the button says
+(*CSV of these 3*). The `EXECUTED-LIVE` and `INFERRED` chips are the
+agent's `proof_basis` on the row rather than inside the disclosure,
+because whether something was reproduced or read off a banner is the
+first thing to know about it.
+
+The evidence is the output the agent cited, verbatim, with its length
+stated. And `CONFIRMED` with *your note* underneath is the operator's own
+triage — two nullable columns the agent never reads:
+
+| status | means |
+|---|---|
+| `confirmed` | reproduced, or accepted as real on the evidence recorded |
+| `needs-proof` | plausible and not yet proven; the evidence is not enough |
+| `false-positive` | checked, and not real |
+| `out-of-scope` | real, and outside what this engagement authorises |
+| `reported` | written into the deliverable |
+
+It travels into the Markdown report, beside the proof basis and never
+instead of it:
+
+```markdown
+- **host** · executed-live · triage: confirmed — Darwin on arm64, unprivileged
+  - operator's note: reproduced against the lab FTP; the banner matches CVE-2011-2523
+```
+
+Grouping *by phase* is where the honesty costs something visible — pick it
+from the **GROUP** box and the buckets become *the planning loop — no
+task, no phase* and *written by a task — phase not recorded*, each with
+its own sentence. A finding has no phase column, so those are what the
+store does carry. The alternative was to read the open task's phase off
+the timestamps, which is a guess wearing a number.
+
+### The model
+
+![The model view](screenshots/40_agent_llm.png)
+
+Eighteen calls, 36k tokens against a 500k budget — and the budget's
+provenance on the line below it, `runs.config_json.campaign.max_tokens_total`,
+the campaign's own setting stored when it started.
+
+*The links that answered* is the one thing a token count cannot say on
+its own. The provider and model on an interaction row are whichever link
+of the chain served **that turn**, so a run that fell over to a fallback
+has its tokens filed under a model the form never showed; this row marks
+the primary and marks everything else as "a link further down the chain
+answered". *Per task, and per loop* splits the same calls by
+`caller_context`, resolved to the task it names.
+
+Then every call, with `no text stored` in its text column — and the box
+at the bottom says which absence that is:
+
+```
+no text  llm_log_level was not "full" when this call was made, so neither
+         the prompt nor the response was written to the store
+```
+
+The figure shows the shipped default. With `llm_log_level: "full"` the
+same rows carry `prompt + response` and open to the text; a call that
+failed before answering reads `prompt, no response (the call failed)` and
+shows the provider's error. Three different absences, and an operator who
+cannot tell them apart will read the first as the second.
+
+**These three figures come out of a real run.** `tools/capture_figures.sh
+views` stands up the C2 with a beacon checked in from the capture host,
+the real agent service with `tools/scripted_model.py` as the model, walks
+`tools/storyboards/agent_views.json` through the campaign form, waits for
+the gate, photographs two tabs, denies the knock, waits for the run to
+finish and photographs the third from the panel. What the views show is
+read from that run's own SQLite — the tasks, the findings with their
+evidence and proof basis, the knock with its arithmetic and the eighteen
+model calls are what the campaign actually wrote. The same walk with
+captions is the third GIF at the top of this page
+(`tools/capture_figures.sh views-gif`).
+
+### The same campaign as a graph
+
+The Path tab draws a tree because it has to be selectable, findable with
+the browser's own search, and fit a 560-pixel pane. A figure has none of
+those constraints and one thing the tree cannot do: put the **decision**
+where it belongs, as a fork — the branch that was taken solid, the one
+that was not dashed, and the arithmetic that chose between them beside it.
+
+![One campaign as a graph](screenshots/41_agent_campaign_graph.png)
+
+`tools/campaign_graph.py` draws it from the store, which is the only way a
+picture of a campaign is worth anything: give it a database and a run id
+and it draws what those rows say. It reads through the same
+`software/agent/views.py` the three tabs are built on, so the sentence
+under each missing edge is the sentence the operator reads in the
+interface, not a second copy of it.
+
+Four things in that figure are worth naming:
+
+| in the picture | and why |
+|---|---|
+| **Phase 3 is absent** | no task carries it — the model went from 2 straight to 4. An empty phase is not invented to fill the gap. |
+| **`refused` is solid red, `approved — not taken` is dashed** | the dashed box is the only thing in the drawing that is not a row in the database, and it says so. Had it gone the other way the same `approvals` row would read `approved`. |
+| **`worth it` and `costs it` on separate lines** | `200 × 0.60 − 33 × 0.30 = +110.1` is right and nobody reads it twice. The two halves are different quantities: what the action is worth, and what being noticed costs the *run*. |
+| **the order comes from `tasks.phase`, not from clocks** | `runs.phase` is the phase the run had reached; when it moved is journalled nowhere. The graph lays the phases out by the column that records them. |
+
+---
+
+## 27. The gsocket carrier panel
 
 The beacon's fifth transport has no address. `gsocket` reaches the team
 server through a `gs-netcat` process on each side that meets its

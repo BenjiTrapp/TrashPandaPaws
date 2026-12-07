@@ -10,6 +10,9 @@
 #   tools/capture_figures.sh tour       just the C2 tour
 #   tools/capture_figures.sh agent      just the agent campaign
 #   tools/capture_figures.sh stills     the same screens as PNG stills
+#   tools/capture_figures.sh views      the three campaign-view stills
+#   tools/capture_figures.sh views-gif  the same walk as a GIF
+#   tools/capture_figures.sh graph      one campaign as a graph, from its rows
 #
 # Why a script rather than a note: the order matters and two of the
 # mistakes cost a capture run each.
@@ -206,4 +209,80 @@ if [ "$WHICH" = "both" ] || [ "$WHICH" = "agent" ]; then
   # back to its restore interval.
   start_stack
   build agent_run tools/storyboards/agent_run.json
+fi
+
+if [ "$WHICH" = "views" ]; then
+  # The three campaign views, as stills under the names docs/C2_DEMO.md
+  # references. A separate target rather than more frames on agent_run:
+  # that board ends at the knock, and two of these three frames are taken
+  # *after* the run has finished and the manager has let go of it, which
+  # is the property the views exist for and the one a GIF cannot show.
+  #
+  # Read from this run's own SQLite, through the service. Nothing here is
+  # seeded: the tasks, the findings with their evidence and proof basis,
+  # the knock with its EV arithmetic and the eighteen model calls are what
+  # the campaign actually wrote.
+  echo "== agent views =="
+  start_stack
+  rm -rf "$WORK/agent_views"
+  # RUN_ID is 1 because start_stack deletes the store first, so the
+  # campaign the board starts is the first run in it. Passed in rather
+  # than assumed inside the board, which has no way to read it back.
+  python3 tools/capture_sequence.py \
+      --url "http://127.0.0.1:$C2_PORT/" \
+      --storyboard tools/storyboards/agent_views.json \
+      --out-dir "$WORK/agent_views" \
+      --set "BEACON_ID=$BEACON" --set "TOKEN=$TOKEN" --set "RUN_ID=1" \
+      --no-captions --width 1440 --height 900 --scale 2
+  for shot in 38_agent_path 39_agent_findings 40_agent_llm; do
+    cp "$WORK/agent_views/$shot.png" "docs/screenshots/$shot.png"
+    echo "  wrote docs/screenshots/$shot.png"
+  done
+fi
+
+if [ "$WHICH" = "views-gif" ]; then
+  # The three views in motion, captioned, as a third GIF beside the tour and
+  # the campaign. A separate board from `views` because the two want
+  # different things: the stills are three screens with no caption bar, and
+  # the GIF is a walk that ends twice -- once at the gate, and again in a
+  # campaign the manager has already let go of.
+  echo "== agent views, as a GIF =="
+  start_stack
+  rm -rf "$WORK/agent_views_gif"
+  python3 tools/capture_sequence.py \
+      --url "http://127.0.0.1:$C2_PORT/" \
+      --storyboard tools/storyboards/agent_views_gif.json \
+      --out-dir "$WORK/agent_views_gif" \
+      --set "BEACON_ID=$BEACON" --set "TOKEN=$TOKEN" --set "RUN_ID=1" \
+      --width 1440 --height 900 --scale 2
+  python3 tools/make_gif.py --manifest "$WORK/agent_views_gif/frames.txt" \
+      --out docs/screenshots/agent_views.gif \
+      --width "$WIDTH" --colours "$COLOURS"
+fi
+
+if [ "$WHICH" = "graph" ]; then
+  # One campaign as a graph, drawn from its own rows by
+  # tools/campaign_graph.py and photographed. Not a frame of the GUI: the
+  # Path tab draws the same rows as a tree of text, and what a figure can
+  # add is the decision as a fork, with the branch that was taken solid and
+  # the one that was not dashed.
+  #
+  # The run has to exist first, so this walks the same campaign the views
+  # board walks and then reads the store the agent wrote.
+  echo "== campaign graph =="
+  start_stack
+  rm -rf "$WORK/graph"
+  mkdir -p "$WORK/graph"
+  python3 tools/capture_sequence.py \
+      --url "http://127.0.0.1:$C2_PORT/" \
+      --storyboard tools/storyboards/agent_views.json \
+      --out-dir "$WORK/graph/frames" \
+      --set "BEACON_ID=$BEACON" --set "TOKEN=$TOKEN" --set "RUN_ID=1" \
+      --no-captions --width 1440 --height 900 --scale 2
+  python3 tools/campaign_graph.py --db "$WORK/agent.db" --run 1 \
+      --out "$WORK/graph/graph.html"
+  python3 tools/capture_gui.py --url "file://$WORK/graph/graph.html" \
+      --out docs/screenshots/41_agent_campaign_graph.png \
+      --width 1240 --height 1180 --scale 2 --sleep 1 --clip ".wrap" --pad 0
+  echo "  wrote docs/screenshots/41_agent_campaign_graph.png"
 fi

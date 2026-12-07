@@ -1135,7 +1135,8 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
     step after the one that broke.
     """
 
-    BOARDS = ("c2_tour.json", "agent_run.json")
+    BOARDS = ("c2_tour.json", "agent_run.json", "agent_views.json",
+              "agent_views_gif.json")
     # Classes and ids the capture creates or the agent layer owns.
     NOT_THE_PAGES = {"capture-caption", "ai-btn", "ai-form", "ai-tags",
                      "ai-phase", "ai-drawer", "ai-knock", "ai-detail",
@@ -1202,7 +1203,13 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
         declared |= TestNoHandlerInThePageIsOrphaned.BUILT_IN
         declared |= {"KeyboardEvent", "Element", "sessionStorage", "location",
                      "window", "document", "setTimeout", "e", "i", "b", "d",
-                     "h4", "row", "st", "t"}
+                     "h4", "row", "st", "t",
+                     # `Event`, beside `KeyboardEvent`: the views board
+                     # sets a triage by writing a select's value and
+                     # firing its change listener, which is a plain
+                     # Event. A board that reached for a keyboard event
+                     # to do it would be lying about what it does.
+                     "Event", "card", "sel"}
         missing = {}
         for name, board in self.boards.items():
             for index, step in enumerate(board, 1):

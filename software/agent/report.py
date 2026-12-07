@@ -24,6 +24,13 @@ been less useful:
     the agent reproduced something or read it off a banner. A finding
     with no basis recorded gets none invented for it.
 
+  * **The operator's triage travels with it.** A verdict set in the
+    findings view — confirmed, false-positive, out-of-scope and the rest,
+    with a note — is the one judgement in the document that is not the
+    agent's, and it is the one an authorising reader will trust most. It
+    is shown beside the proof basis and never instead of it. An untriaged
+    finding is not labelled, for the same reason an unproven one is not.
+
 Markdown rather than HTML or PDF: it goes into tickets, chat and git,
 and the operator GUI can render it without a dependency.
 """
@@ -80,7 +87,8 @@ def _clip_evidence(text: str) -> str:
 def _findings(conn, run_id) -> List[Dict[str, Any]]:
     return [dict(r) for r in conn.execute(
         "SELECT host, finding_type, data, evidence, proof_basis, source, "
-        "timestamp FROM findings WHERE run_id = ? ORDER BY host, id",
+        "triage_status, triage_note, timestamp "
+        "FROM findings WHERE run_id = ? ORDER BY host, id",
         (run_id,))]
 
 
@@ -96,6 +104,21 @@ def _ev_of(row) -> str:
     except (TypeError, ValueError):
         return ""
     return "" if value is None else "%+.1f" % float(value)
+
+
+def _triage_counts(triaged) -> List[tuple]:
+    """How many findings carry each triage status, commonest first.
+
+    Ordered by count and then by name so two reports of the same campaign
+    read the same way; the statuses themselves are a closed list in
+    `queries.TRIAGE_STATUSES`, so an unexpected one here came from a hand
+    edit of the store and is still counted rather than dropped.
+    """
+    tally = {}  # type: Dict[str, int]
+    for item in triaged:
+        status = str(item["triage_status"])
+        tally[status] = tally.get(status, 0) + 1
+    return sorted(tally.items(), key=lambda pair: (-pair[1], pair[0]))
 
 
 def render(conn, run_id) -> str:
@@ -134,6 +157,14 @@ def render(conn, run_id) -> str:
     w("## Summary")
     w("")
     w("- Findings: **%d**" % len(findings))
+    triaged = [f for f in findings if f.get("triage_status")]
+    if triaged:
+        # Only when there is one. A line reading "0 triaged" on every
+        # report would teach the reader that the field means nothing.
+        w("- Triaged by the operator: **%d** of %d (%s)"
+          % (len(triaged), len(findings),
+             ", ".join("%d %s" % (count, status) for status, count
+                       in _triage_counts(triaged))))
     w("- Tasks: %s of %s completed, %s failed"
       % (summary.get("completed_task_count", 0),
          summary.get("task_count", 0),
@@ -169,7 +200,16 @@ def render(conn, run_id) -> str:
             label = "**%s**" % (item["finding_type"] or "finding")
             if item.get("proof_basis"):
                 label += " · %s" % item["proof_basis"]
+            # The operator's own verdict, beside the agent's proof basis
+            # and distinguishable from it. An untriaged finding gets no
+            # label at all: the same rule the proof basis follows, where
+            # silence beats a default that upgrades a guess.
+            if item.get("triage_status"):
+                label += " · triage: %s" % item["triage_status"]
             w("- %s — %s" % (label, item["data"]))
+            if item.get("triage_note"):
+                w("  - operator's note: %s"
+                  % " ".join(str(item["triage_note"]).split()))
             if item.get("evidence"):
                 w("")
                 w("  ```")
