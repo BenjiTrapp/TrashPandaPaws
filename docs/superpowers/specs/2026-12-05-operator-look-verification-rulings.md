@@ -22,18 +22,19 @@ Each promise, how it was checked, and the outcome.
 | Red leads, the beret's olive is the second accent | the hue of `--olive*` computed from the hex, plus `var(--red` outnumbering `var(--olive` | holds |
 | Every icon is drawn in this repository | 63 inline `<symbol>`s, no emoji left, every reference resolving | holds |
 | Sixteen actions in four group menus with subtitles and working shortcuts | `ACT_GROUPS` parsed, the real `keydown` listener run in node | holds |
-| Side panels and **every** overlay share the vocabulary | newly, by scanning the markup against both stylesheets | **three defects**, below |
+| Side panels and **every** overlay share the vocabulary | newly, by scanning the markup against both stylesheets, and by reading the figures | **four defects**, below |
 | Labels are English | 415 visible text fragments scanned for German function words and umlauts | holds, nothing found |
 | No endpoint, poll, keyboard flow or token-gate change | the existing fences plus the full suite | holds |
 | No new dependency, no CDN, no unvendored asset | every `src`/`href`/`url()` the page names | holds |
 | `capture_figures.sh stills` runs through the storyboard | run on this branch | see *The figure count* |
 
-## The three defects, and why the promise had not caught them
+## The four defects, and why the promise had not caught them
 
 `test_the_blur_is_declared_once_and_the_panes_share_it` names 23 panes by
 hand. That is a true statement about 23 panes and says nothing about the
 twenty-fourth, so a dialog added after it was written is absent from the
-list rather than red. Three classes had slipped through:
+list rather than red. Three classes had slipped through, and a fourth
+defect was in the figures the whole time:
 
 * **`.tc-note`, twice in the tunnel console.** The line saying why no
   tunnel server is running, and the line warning that stopping one drops
@@ -48,6 +49,51 @@ list rather than red. Three classes had slipped through:
 * **`.tc-new`** wears no rule either, and that one is correct: it is a
   handle, put on a panel `loot-panel lc-new` already draws so that
   `querySelector(".tc-new")` can find it again.
+* **Thirty-two form controls were the browser's own.** 27 tick boxes and
+  5 radios, across the beacon generator, the AV-enumeration, Responder,
+  RelayKing and RDP dialogs and the NetExec host picker, plus four
+  sliders. The page said about them only `accent-color`, in three rules
+  and one `style=` attribute — and `accent-color` tints a box that is
+  already ticked while leaving an unticked one exactly as light as the
+  browser drew it. So the middle of the beacon generator's darkened glass
+  held four white squares and a light grey slider track.
+
+  This one was not hiding in the source; it is plainly visible in
+  `docs/screenshots/02_beacon_generator.png`, which the glass round
+  itself shot. It was missed because reading a figure is not the same
+  act as reading a diff, and because the rule that *did* exist — the one
+  excluding checkbox, radio and range from the dialog field styling —
+  carried a comment saying they "keep the browser's own control
+  (accent-color is set where it matters)", which reads like a decision
+  and was an omission.
+
+### Ruling: one unscoped rule draws all of them
+
+Beside `.ico`, where the page's other element-level rules live, and not
+in the dialogs. A tick box is a tick box; a rule per dialog is precisely
+how thirty-two controls went a month without one. **Cost if wrong:** a
+dialog that genuinely wants a different tick box has to override a
+page-wide rule instead of writing its own.
+
+### Ruling: `--cyan` goes, and nothing replaces it
+
+It reached the page exactly once, as the accent-color of the HTTPS tick
+box, carrying `#00b4d8` as its own fallback for a name `:root` never
+defined. A third accent on the one control an operator ticks first is not
+a decision, it is a leftover. Red leads and the olive keeps its one job.
+**Cost if wrong:** the transport checkboxes no longer distinguish
+themselves by colour from any other tick box in the page, which is what
+every other tick box in the page already did.
+
+### Ruling: no `outline:none` came with the `appearance:none`
+
+`appearance:none` is how a native control stops being native, and the
+usual companion declaration removes its focus ring. The browser's ring is
+the only keyboard route these thirty-two controls have, this sheet
+deletes one in three places already, and that debt has a plan of its own.
+A test now holds the line for every rule that touches a checkbox, radio
+or range. **Cost if wrong:** nothing; the ring is the browser's default
+and costs the look nothing at 13 px.
 
 ### Ruling: the tunnel notes borrow `.lc-note` rather than getting a rule
 
@@ -73,6 +119,11 @@ Both derive their subject from the page, so a dialog added next month is
 covered the day it is written. **Cost if wrong:** a class legitimately
 left unstyled — a pure data attribute spelt as a class, say — now needs
 a line in the handle scan or it fails the suite.
+
+A third scan came from the fourth defect: the tick boxes, radios and
+sliders are read out of the stylesheet and `accent-color` is forbidden
+page-wide, markup included. That one exists because a scan of the *source*
+would never have found this defect at all — only the figure did.
 
 ### Correction made on the way
 
