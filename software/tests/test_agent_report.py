@@ -13,6 +13,7 @@ without bound no matter how much output a finding cites.
 """
 
 import pathlib
+import re
 import sys
 import unittest
 
@@ -303,6 +304,123 @@ class TestTheOperatorsTriageTravelsIntoTheReport(unittest.TestCase):
         _finding(conn, run_id)
         self.assertNotIn("Triaged by the operator",
                          report.render(conn, run_id))
+
+
+class TestTheReportsGoals(unittest.TestCase):
+    """The one thing in the deliverable that is the operator's own objective.
+
+    A goal's state is their verdict, not the agent's, and the citations
+    are what make the verdict more than an opinion. Three things this
+    holds, because each is a way the section could have been less honest:
+
+      * an engagement goal is marked as the engagement's, because it
+        belongs to no campaign and a report that dropped it would leave
+        the operator's own objective out of the only document anybody
+        else reads;
+      * a citation whose row has left the store says so rather than
+        being quietly omitted;
+      * a goal whose sentence carries a pipe does not break the table it
+        sits in, which is the difference between a report and a mess.
+    """
+
+    def setUp(self):
+        self.conn, self.run_id = _store()
+        self.addCleanup(self.conn.close)
+        self.other = queries.create_run(self.conn, "campaign", None, "auto",
+                                        "{}")
+
+    def _section(self, text):
+        self.assertIn("## Goals", text)
+        return text.split("## Goals", 1)[1].split("\n## ", 1)[0]
+
+    def test_a_run_goal_appears_with_its_state_and_its_citations(self):
+        finding = _finding(self.conn, self.run_id, finding_type="service",
+                           host="10.0.1.5")
+        goal = queries.create_goal(self.conn, "Prove the public FTP service",
+                                   run_id=self.run_id, note="because of 2121")
+        queries.update_goal(self.conn, goal, state="met")
+        queries.add_citation(self.conn, goal, "finding", finding)
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("Prove the public FTP service", section)
+        self.assertIn("met", section)
+        self.assertIn("because of 2121", section)
+        # Named the way the findings section names it.
+        self.assertIn("service", section)
+        self.assertIn("10.0.1.5", section)
+
+    def test_the_section_says_whose_word_met_is(self):
+        goal = queries.create_goal(self.conn, "x", run_id=self.run_id)
+        queries.update_goal(self.conn, goal, state="met")
+        section = self._section(report.render(self.conn, self.run_id)).lower()
+        self.assertIn("operator", section)
+        self.assertRegex(section, r"nothing[^.]{0,40}derive")
+        self.assertIn("never told", section)
+
+    def test_an_engagement_goal_is_marked_as_the_engagements(self):
+        queries.create_goal(self.conn, "Reach the domain controller")
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("Reach the domain controller", section)
+        self.assertIn("engagement", section.lower())
+
+    def test_another_campaigns_goal_is_not_in_this_report(self):
+        queries.create_goal(self.conn, "someone else's campaign",
+                            run_id=self.other)
+        queries.create_goal(self.conn, "this one's", run_id=self.run_id)
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("this one's", section)
+        self.assertNotIn("someone else's campaign", section)
+
+    def test_a_citation_whose_row_is_gone_says_so(self):
+        finding = _finding(self.conn, self.run_id)
+        goal = queries.create_goal(self.conn, "Prove it", run_id=self.run_id)
+        queries.add_citation(self.conn, goal, "finding", finding)
+        self.conn.execute("DELETE FROM findings WHERE id = ?", (finding,))
+        self.conn.commit()
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("no longer", section.lower())
+
+    def test_a_goal_met_with_nothing_cited_is_written_as_exactly_that(self):
+        goal = queries.create_goal(self.conn, "Prove it", run_id=self.run_id)
+        queries.update_goal(self.conn, goal, state="met")
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertRegex(section.lower(), r"cited by nothing|no row")
+
+    def test_a_campaign_with_neither_kind_gets_no_section(self):
+        self.assertNotIn("## Goals", report.render(self.conn, self.run_id))
+
+    def test_a_goal_whose_text_carries_a_pipe_does_not_break_the_table(self):
+        # Review Focus 3: the operator's own text, with the three
+        # characters that each break a different part of Markdown.
+        finding = _finding(self.conn, self.run_id)
+        goal = queries.create_goal(
+            self.conn,
+            "Prove A|B works <now>\nand `then`", run_id=self.run_id,
+            note="a note | with a pipe\nand a newline")
+        queries.update_goal(self.conn, goal, state="met")
+        queries.add_citation(self.conn, goal, "finding", finding)
+        section = self._section(report.render(self.conn, self.run_id))
+        rows = [line for line in section.splitlines()
+                if line.startswith("|")]
+        self.assertGreaterEqual(len(rows), 3, section)
+        # Split on the pipes Markdown treats as separators: an escaped
+        # one is a character in the cell, which is the whole point of
+        # escaping it.
+        widths = {len(re.split(r"(?<!\\)\|", line)) for line in rows}
+        self.assertEqual(len(widths), 1,
+                         "the table's rows have %s different column counts: "
+                         "%s" % (sorted(widths), rows))
+        # The text is still readable: escaped, not dropped.
+        self.assertIn("A\\|B", section)
+        self.assertIn("<now>", section)
+        self.assertNotIn("\nand `then`", section,
+                         "a newline in the operator's text reached the "
+                         "table and broke the row")
+
+    def test_the_section_sits_above_findings(self):
+        queries.create_goal(self.conn, "x", run_id=self.run_id)
+        body = report.render(self.conn, self.run_id)
+        self.assertLess(body.index("## Goals"), body.index("## Findings"))
+        self.assertLess(body.index("## Summary"), body.index("## Goals"))
 
 
 if __name__ == "__main__":

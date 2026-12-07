@@ -106,6 +106,46 @@ def _ev_of(row) -> str:
     return "" if value is None else "%+.1f" % float(value)
 
 
+def _goals(conn, run_id) -> List[Dict[str, Any]]:
+    """This run's goals and the engagement's, the latter marked as such.
+
+    An engagement goal belongs to no campaign, and a report that dropped
+    it would leave the operator's own objective out of the only document
+    anybody else reads. `scope` on each row is what tells the two apart.
+    """
+    rows = queries.list_goals(conn, run_id=run_id, include_engagement=True)
+    for row in rows:
+        row["scope"] = "run" if row["run_id"] is not None else "engagement"
+    return rows
+
+
+def _cell(value) -> str:
+    """One Markdown table cell out of text the operator wrote.
+
+    A pipe closes the cell and a newline closes the row, so both are
+    neutralised: the pipe escaped, the whitespace collapsed. Angle
+    brackets and backticks are left as they are -- they are what the
+    operator typed, and this is a document rather than markup.
+    """
+    flat = " ".join(str("" if value is None else value).split())
+    return flat.replace("\\", "\\\\").replace("|", "\\|") or "—"
+
+
+def _citation_cell(citations) -> str:
+    if not citations:
+        return "cited by nothing"
+    parts = []
+    for item in citations:
+        if item["present"]:
+            parts.append("%s: %s" % (item["kind"], _cell(item["label"])))
+        else:
+            # Named rather than dropped: what was cited is part of the
+            # record even once the row has left the store.
+            parts.append("%s %s — the row is no longer there"
+                         % (item["kind"], item["ref_id"]))
+    return "; ".join(parts)
+
+
 def _triage_counts(triaged) -> List[tuple]:
     """How many findings carry each triage status, commonest first.
 
@@ -127,6 +167,7 @@ def render(conn, run_id) -> str:
     cfg = run.get("config") or {}
     findings = _findings(conn, run_id)
     approvals = _approvals(conn, run_id)
+    goals = _goals(conn, run_id)
     summary = queries.get_run_summary(conn, run_id)
 
     out = []
@@ -171,6 +212,32 @@ def render(conn, run_id) -> str:
          summary.get("failed_task_count", 0)))
     w("- Gated actions: %d" % len(approvals))
     w("")
+
+    if goals:
+        w("## Goals")
+        w("")
+        w("| Goal | State | Scope | Cites |")
+        w("|---|---|---|---|")
+        for goal in goals:
+            w("| %s | %s | %s | %s |"
+              % (_cell(goal["text"]), goal["state"],
+                 "the engagement's" if goal["scope"] == "engagement"
+                 else "run %s" % goal["run_id"],
+                 _citation_cell(goal["citations"])))
+        w("")
+        for goal in goals:
+            if goal["note"]:
+                w("- **%s** — %s" % (_cell(goal["text"]),
+                                     " ".join(str(goal["note"]).split())))
+        if any(goal["note"] for goal in goals):
+            w("")
+        # The one sentence that must not be lost from this section.
+        w("A goal is the operator's own sentence and its state is their "
+          "verdict. Nothing in this system derives a goal's state from the "
+          "rows, and the model is never told the goals: `set_by` records "
+          "that a person decided, so a later automatic check would be "
+          "distinguishable from this.")
+        w("")
 
     w("## Findings")
     w("")
