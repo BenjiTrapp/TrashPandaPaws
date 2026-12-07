@@ -104,11 +104,27 @@ case "$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null)" in
     active|activating|reloading|deactivating) exit 0 ;;
 esac
 
-# The guard is the question. Held -> a beacon is alive under some other
-# unit, and starting a second one would only lose the race again.
-if ! flock -n "$GUARD" -c true; then
-    exit 0
-fi
+# The guard is the question, and it has **three** answers, not two.
+# `flock` exits 0 when nobody holds it, 1 when somebody does, and 73
+# when it cannot open the lock file at all -- a read-only or full
+# `/run`, a path replaced by a directory. `127` is bash's answer when
+# `flock` is not installed. An earlier form read every non-zero exit as
+# "a beacon is alive", so a guard it could not open silenced the
+# watchdog for good: measured, exit 73 and exit 127 both left the unit
+# `inactive` with the script answering 0.
+#
+# `beacon_standalone.write_pid` separates exactly these two on purpose
+# -- "a guard that cannot be written ... means 'start one and say so',
+# because a device with no beacon is a device with no way in" -- and
+# this follows that ruling rather than reversing it.
+flock -n "$GUARD" -c true
+case $? in
+    1)  exit 0 ;;                      # held: a beacon is alive
+    0)  ;;                             # free: nothing is running
+    *)  logger -t raccoon-beacon-check \
+            "the guard $GUARD could not be opened, so whether a beacon is \
+running is unknown; starting one" 2>/dev/null || true ;;
+esac
 
 exec systemctl restart "$UNIT"
 CHKEOF

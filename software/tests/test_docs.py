@@ -1280,27 +1280,39 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
 
     # ── the beacon watchdog, run rather than read ──
 
+    # `flock` exits 0 when nobody holds the guard, 1 when somebody
+    # does, and 73 when it cannot open the lock file at all; bash
+    # answers 127 when `flock` is not installed. An earlier form of
+    # this table had a bool, so the last two -- a read-only or full
+    # `/run`, a missing `flock` -- were never driven, and the script
+    # read them as "a beacon is alive" and never restarted anything.
     WATCHDOG_STATES = (
-        # (ActiveState, guard held, should it restart, why)
-        ("inactive", False, True,
+        # (ActiveState, flock exit, should it restart, why)
+        ("inactive", 0, True,
          "no beacon is running anywhere, which is the only thing layer 5 "
          "is for"),
-        ("failed", False, True,
+        ("failed", 0, True,
          "the unit failed and nothing holds the guard"),
-        ("inactive", True, False,
+        ("inactive", 1, False,
          "the shipped steady state: this unit exited 0 on purpose and "
          "another holds the guard, so a beacon is alive"),
-        ("active", True, False, "it is running"),
-        ("active", False, False, "it is running and has not taken the "
-                                 "guard yet"),
-        ("activating", False, False,
+        ("inactive", 73, True,
+         "the guard could not be opened, so whether a beacon runs is "
+         "unknown -- and a device with no beacon is a device with no way "
+         "in, which is the ruling `write_pid` makes about the same file"),
+        ("inactive", None, True,
+         "`flock` is not installed, which bash answers with 127"),
+        ("active", 1, False, "it is running"),
+        ("active", 0, False, "it is running and has not taken the "
+                             "guard yet"),
+        ("activating", 0, False,
          "it is inside its 30-second ExecStartPre, and restarting resets "
          "the delay"),
-        ("deactivating", False, False, "it is stopping"),
-        ("reloading", True, False, "it is reloading"),
+        ("deactivating", 0, False, "it is stopping"),
+        ("reloading", 1, False, "it is reloading"),
     )
 
-    def _watchdog(self, state, guard_held):
+    def _watchdog(self, state, flock_exit):
         """Run the installed check with `systemctl` and `flock` stubbed.
 
         Returns the list of `systemctl` verbs it invoked.
@@ -1327,14 +1339,15 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "echo \"$@\" >> %s\n"
                     "case \"$1\" in show) echo %s ;; esac\n"
                     "exit 0\n" % (log, state))
-            with open(os.path.join(bin_dir, "flock"), "w") as handle:
+            if flock_exit is not None:
                 # `flock -n <file> -c true` exits 1 while a holder is
-                # alive and 0 when nobody holds it -- measured on real
-                # util-linux.
-                handle.write("#!/bin/bash\nexit %d\n"
-                             % (1 if guard_held else 0))
-            for name in ("systemctl", "flock"):
-                os.chmod(os.path.join(bin_dir, name), 0o755)
+                # alive, 0 when nobody holds it, and 73 when it cannot
+                # open the file -- measured on real util-linux. `None`
+                # here means the binary is absent, which is bash's 127.
+                with open(os.path.join(bin_dir, "flock"), "w") as handle:
+                    handle.write("#!/bin/bash\nexit %d\n" % flock_exit)
+                os.chmod(os.path.join(bin_dir, "flock"), 0o755)
+            os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
 
             done = subprocess.run(
                 [check], capture_output=True, text=True,
@@ -1383,9 +1396,9 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
         that *stopped* the beacon every five minutes was a one-word edit
         the suite stayed green for.
         """
-        for state, held, should_restart, why in self.WATCHDOG_STATES:
-            with self.subTest(state=state, guard_held=held):
-                calls = self._watchdog(state, held)
+        for state, flock_exit, should_restart, why in self.WATCHDOG_STATES:
+            with self.subTest(state=state, flock_exit=flock_exit):
+                calls = self._watchdog(state, flock_exit)
                 restarts = [line for line in calls
                             if line.startswith("restart ")]
                 if should_restart:

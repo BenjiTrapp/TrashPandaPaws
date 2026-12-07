@@ -145,6 +145,11 @@ class TestPacketDispatch(unittest.TestCase):
             config = _make_config(capture_dir=tmpdir)
             tap = BridgeTap(config)
             tap._init_writers()
+            # **A capture that is running.** `_packet_handler` reads
+            # `_running` now, because scapy calls `prn` before
+            # `stop_filter` and the frame that arrives after `stop()`
+            # used to open a pcap nothing closes and nothing encrypts.
+            tap._running = True
 
             http_pkt = Ether() / IP() / TCP(dport=80)
             ftp_pkt = Ether() / IP() / TCP(dport=21)
@@ -182,6 +187,7 @@ class TestPacketDispatch(unittest.TestCase):
             config = _make_config(capture_dir=tmpdir)
             tap = BridgeTap(config)
             tap._init_writers()
+            tap._running = True
 
             for name, port_filter, writer in tap._writers:
                 writer.write_packet = MagicMock()
@@ -191,6 +197,131 @@ class TestPacketDispatch(unittest.TestCase):
 
             for name, _, writer in tap._writers:
                 writer.write_packet.assert_not_called()
+
+    def test_a_writer_that_fails_does_not_end_the_capture(self):
+        """One `OSError` from a writer used to kill the capture thread.
+
+        Measured against a live `sniff()` on a real bridge with one
+        `ENOSPC`: scapy closed its socket, logged its own warning and
+        let the thread finish normally -- so nothing in this repository
+        said anything, `_running` stayed True, and the capture never
+        resumed when the disk freed. `watchdog.py` restarts the capture
+        only when `check_bridge` fails, so a dead thread on a live
+        bridge is permanent for the life of the process.
+
+        On a 4 GB device with `max_total_size_mb: 500` and encrypted
+        rotation, a full partition is the expected end of a long
+        deployment.
+        """
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            tap._init_writers()
+            tap._running = True
+
+            for name, _port_filter, writer in tap._writers:
+                if name == "http":
+                    writer.write_packet = MagicMock(
+                        side_effect=OSError(28, "No space left on device"))
+                else:
+                    writer.write_packet = MagicMock()
+
+            http = Ether() / IP() / TCP(dport=80)
+            dns = Ether() / IP() / UDP(dport=53)
+            with self.assertLogs("raccoon.bridge", level="ERROR") as logs:
+                tap._packet_handler(http)
+            self.assertIn("No space left", " ".join(logs.output))
+
+            # The other writers keep going, and the failing one is not
+            # tried again -- a full disk produces these a second.
+            tap._packet_handler(dns)
+            writers = {name: w for name, _, w in tap._writers}
+            self.assertEqual(writers["dns"].write_packet.call_count, 1,
+                             "one writer's failure stopped the others")
+            # **And it is retried**, so a disk that frees resumes the
+            # capture by itself -- which is the whole value of keeping
+            # the thread alive. The measured failure was not the error;
+            # it was that the capture never came back.
+            writers["http"].write_packet.side_effect = None
+            tap._packet_handler(http)
+            self.assertEqual(writers["http"].write_packet.call_count, 2,
+                             "the writer was dropped, so a disk that frees "
+                             "never resumes this capture")
+
+            # One line, not one per frame: a full disk produces these at
+            # line rate.
+            with self.assertRaises(AssertionError):
+                writers["http"].write_packet.side_effect = OSError(
+                    28, "No space left on device")
+                with self.assertLogs("raccoon.bridge", level="ERROR"):
+                    tap._packet_handler(http)
+
+    def test_no_file_is_opened_after_stop(self):
+        """scapy calls `prn` before `stop_filter`, so one frame follows stop().
+
+        Measured against a live `sniff()`: a second pcap appeared
+        *after* the line "Capture stopped, all PCAP files closed", and
+        because `_encrypt_file` runs from `close()` and `_open_new()`
+        that file stayed **plaintext**. A device disguised as an IP
+        phone, reconfigured or shut down, left an unencrypted capture
+        of the authenticated host's traffic on disk under a log line
+        saying every file was closed -- against a config option whose
+        whole purpose is that this cannot happen.
+        """
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            tap._init_writers()
+            tap._running = True
+
+            opened = []
+            for name, _port_filter, writer in tap._writers:
+                writer.write_packet = MagicMock(
+                    side_effect=lambda _p, n=name: opened.append(n))
+
+            tap.stop()
+            tap._packet_handler(Ether() / IP() / TCP(dport=80))
+            self.assertEqual(opened, [],
+                             "a frame after stop() reached a writer, which "
+                             "opens a file nothing closes and nothing "
+                             "encrypts")
+
+    def test_the_flag_is_lowered_before_the_writers_are_closed(self):
+        """The order inside `stop()`, which one thread cannot see.
+
+        scapy's capture runs on its own thread, so a frame can arrive
+        between `writer.close()` and `_running = False` -- and then the
+        guard is still open and `write_packet` opens the file that
+        `close()` just encrypted away. Driven here by having `close()`
+        deliver a frame, which is what that interleaving looks like
+        from this side.
+        """
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            tap._init_writers()
+            tap._running = True
+
+            opened = []
+            frame = Ether() / IP() / TCP(dport=80)
+            for name, _port_filter, writer in tap._writers:
+                writer.write_packet = MagicMock(
+                    side_effect=lambda _p, n=name: opened.append(n))
+                writer.close = MagicMock(
+                    side_effect=lambda: tap._packet_handler(frame))
+
+            tap.stop()
+            self.assertEqual(
+                opened, [],
+                "a frame arriving while the writers were being closed was "
+                "written, so the file `close()` had just encrypted was "
+                "reopened in plaintext")
 
     def test_all_profile_catches_everything(self):
         """The 'all' profile (empty filter) should match every packet."""
@@ -205,6 +336,7 @@ class TestPacketDispatch(unittest.TestCase):
 
             tap = BridgeTap(config)
             tap._init_writers()
+            tap._running = True
 
             for name, port_filter, writer in tap._writers:
                 writer.write_packet = MagicMock()

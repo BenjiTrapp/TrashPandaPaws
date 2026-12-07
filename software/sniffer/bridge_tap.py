@@ -67,6 +67,10 @@ class BridgeTap:
         self.gpg_recipient = config["sniffer"].get("gpg_recipient", "")
         self._running = False
         self._writers: list[tuple[str, set, PcapRotator]] = []
+        # Writers whose first failure has been reported. A full disk
+        # produces a frame's worth of errors a second, and the log is
+        # the one place an operator can still see anything.
+        self._writers_that_failed: set = set()
 
     def setup_bridge(self) -> bool:
         """Create the Linux bridge between upstream and downstream interfaces."""
@@ -174,10 +178,60 @@ class BridgeTap:
             )
 
     def _packet_handler(self, pkt):
-        """Dispatch captured packet only to writers whose filter matches."""
+        """Dispatch captured packet only to writers whose filter matches.
+
+        **Never raises, and never writes after `stop()`.** Two things
+        were measured against a live `sniff()` on a real bridge:
+
+          * One `OSError` from a writer -- `ENOSPC`, which on a 4 GB
+            device with `max_total_size_mb: 500` and encrypted rotation
+            is the expected end of a long deployment -- ended the
+            capture thread. scapy closes its socket, logs its own
+            warning, and lets the thread finish normally, so nothing
+            here said anything, `_running` stayed True, and the capture
+            never resumed when the disk freed. `watchdog.py` restarts
+            the capture only when `check_bridge` fails, so a dead
+            thread on a live bridge is permanent for the life of the
+            process. `Evidence.observe` has a whole paragraph on this
+            hazard; this sibling reader had nothing.
+          * scapy evaluates `prn` **before** `stop_filter`, so one more
+            frame reaches here after `stop()` has closed the writers --
+            and `write_packet` then opens a *new* file. Measured: a
+            second pcap appeared after the line "Capture stopped, all
+            PCAP files closed", and because `_encrypt_file` runs from
+            `close()` and `_open_new()`, that file stayed **plaintext**
+            for good. A device disguised as an IP phone, reconfigured
+            or shut down, left an unencrypted capture of the
+            authenticated host's traffic on disk under a log line
+            saying every file was closed.
+
+        One warning per writer per process, because a full disk
+        produces a frame's worth of them a second and the log is the
+        one place an operator can still see anything -- but the write
+        is **still attempted** every frame, so a disk that frees
+        resumes the capture by itself. That is the whole value of
+        keeping the thread alive: the measured failure was not the
+        error, it was that the capture never came back.
+        """
+        if not self._running:
+            # The frame scapy delivers between `stop()` and
+            # `stop_filter`. Dropping it costs one packet; writing it
+            # costs a plaintext file nothing closes.
+            return
         for name, port_filter, writer in self._writers:
             if _packet_matches(pkt, port_filter):
-                writer.write_packet(pkt)
+                try:
+                    writer.write_packet(pkt)
+                except Exception as exc:
+                    if name not in self._writers_that_failed:
+                        self._writers_that_failed.add(name)
+                        logger.error(
+                            "The %s capture could not be written (%s). "
+                            "The capture thread stays up, the other "
+                            "writers keep going, and this one is retried "
+                            "on every frame so that a disk which frees "
+                            "resumes it; this line is printed once",
+                            name, exc)
 
     def start_capture(self):
         """Start sniffing on the bridge interface."""
@@ -204,7 +258,12 @@ class BridgeTap:
             sys.exit(1)
 
     def stop(self):
-        """Stop capture and close writers."""
+        """Stop capture and close writers.
+
+        `_running` first, because `_packet_handler` reads it: scapy
+        calls `prn` before `stop_filter`, so one frame arrives after
+        this and would otherwise open a file nothing closes.
+        """
         self._running = False
         for _, _, writer in self._writers:
             writer.close()
