@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read models for the three campaign views: the path, the findings, the model.
+"""Read models for the campaign views: the path, the findings, the model, the goals.
 
 A campaign records carefully. Until these views existed, the only thing an
 operator could read back out of a finished one was the Markdown report:
@@ -33,7 +33,9 @@ tied to the place in the view where the gap is. They are content, not
 documentation.
 
 Nothing here writes. The only column the operator's side owns is the
-triage, and that goes through `queries.set_finding_triage`.
+triage, and that goes through `queries.set_finding_triage`; the goals are
+rows the operator writes too, and they go through `queries.create_goal`
+and its neighbours. A goal's state is read back here and derived nowhere.
 """
 
 import json
@@ -107,6 +109,13 @@ GAPS = {
     "knock-phase":
         "A knock whose stored classification carries no phase is on the "
         "run: tier-1 and free actions are classified without one.",
+    "citation-row":
+        "A citation whose row is no longer in the store cannot be "
+        "resolved: `goal_citations` keeps `kind` and `ref_id` and carries "
+        "no foreign key -- `ref_id` points into one of four tables "
+        "depending on `kind`, which SQLite cannot express -- so what was "
+        "cited can still be named, and the row itself can no longer be "
+        "read.",
 }
 
 
@@ -476,6 +485,45 @@ def findings(conn, run_id=None, limit=None) -> Dict[str, Any]:
              "started_at": r["started_at"], "completed_at": r["completed_at"]}
             for r in queries.list_runs(conn)]
     return out
+
+
+# ── Goals the operator set ──
+
+
+def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
+    """The goals in scope, with their citations resolved and a rollup.
+
+    `scope` is the one thing this adds to what `queries.list_goals`
+    already hands over: a goal pinned to a run and the engagement's goal
+    are both drawn on one canvas and both carried by one report, and a
+    reader has to be able to tell which is which.
+
+    The rollup counts every state, including the ones at zero. A counts
+    object that listed only the states in use would make "no goal was
+    missed" and "nothing has been answered" look the same.
+    """
+    rows = queries.list_goals(conn, run_id=run_id,
+                              include_engagement=include_engagement)
+    counts = {state: 0 for state in queries.GOAL_STATES}
+    unresolved = False
+    for row in rows:
+        row["scope"] = "run" if row["run_id"] is not None else "engagement"
+        counts[row["state"]] = counts.get(row["state"], 0) + 1
+        if any(not c["present"] for c in row["citations"]):
+            unresolved = True
+    return {
+        "run_id": run_id,
+        "goals": rows,
+        "counts": counts,
+        # The closed lists, so the interface offers exactly what the store
+        # takes rather than a copy that drifted.
+        "states": list(queries.GOAL_STATES),
+        "citation_kinds": list(queries.CITATION_KINDS),
+        # Only when the answer actually holds one: a sentence about
+        # citations that cannot be resolved, on a page where every
+        # citation resolved, is a caveat about nothing.
+        "gaps": _gaps("citation-row") if unresolved else [],
+    }
 
 
 # ── Model telemetry ──

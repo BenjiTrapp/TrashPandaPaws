@@ -20,6 +20,13 @@ sit at the root:
     GET  /campaign/<id>/llm/<call_id>    one call's prompt and response
     POST /finding/<id>/triage            {"status", "note"}; status null clears
 
+    GET  /goals?run_id=N                 goals, citations resolved
+    POST /goals                          {"text", "run_id"?, "note"?}
+    POST /goals/<id>                     {"state"?, "text"?, "note"?}; partial
+    POST /goals/<id>/delete              the goal and its citations
+    POST /goals/<id>/cite                {"kind", "ref_id"}
+    POST /goals/<id>/uncite              {"citation_id"}
+
     GET  /store/runs                     every run in the store, with counts
     GET  /store/findings                 every run's findings, capped
     GET  /store/llm                      every run's spend, and the links
@@ -90,6 +97,13 @@ _BEACON_FIELDS = ("id", "hostname", "os", "arch", "user", "status",
 # How long a schedule's description may be. It is shown in a list and in a
 # notification; it is not given to the model.
 _PROMPT_MAX = 500
+
+# What `POST /goals/<id>` recognises. Named so the 400 for a body carrying
+# none of them can say which three it was looking for -- a body with a
+# misspelt field would otherwise get a 200 that changed nothing, which an
+# operator reads as a saved verdict. `set_by` is deliberately absent: the
+# operator is the only writer this round.
+GOAL_FIELDS = ("state", "text", "note")
 
 
 # ── Responses ──
@@ -627,6 +641,194 @@ class _Service:
                       "triage_status": row["triage_status"],
                       "triage_note": row["triage_note"]})
 
+    # ── Goals the operator set ──
+    #
+    # The second thing in this service the operator writes and the agent
+    # never reads, after the triage. A goal is their sentence and its
+    # state is their verdict; nothing here derives a state from the rows,
+    # and `set_by` is not writable through the API this round -- the
+    # column exists so a later automatic check can be told apart from a
+    # person, which is why `approvals.decided_by` exists.
+    #
+    # GET and POST only, and `/delete`, `/cite` and `/uncite` are POSTs
+    # rather than DELETE for a measured reason: the C2 forwards
+    # `/api/ai/<path>` with GET and POST alone, so a DELETE route here
+    # would be unreachable from the only interface that calls it --
+    # `DELETE /schedules/<id>` above already is.
+
+    async def list_goals(self, request):
+        """Every goal, or one run's goals and the engagement's.
+
+        `run_id` absent is the whole store. With a run named, the
+        engagement's goals come too: an engagement goal belongs to no
+        campaign, and a band that dropped it would leave the operator's
+        own objective out of the view where they are working. `scope` on
+        each goal says which it is.
+        """
+        raw = request.query.get("run_id")
+        run_id = None
+        if raw is not None:
+            try:
+                run_id = int(raw)
+            except (TypeError, ValueError):
+                return _error(400, "run_id must be a whole number")
+        try:
+            return _json(views.goals(self.conn, run_id=run_id,
+                                     include_engagement=run_id is not None))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def create_goal(self, request):
+        body = await self._object(request)
+        if isinstance(body, web.Response):
+            return body
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _error(400, "text is required: a goal is a sentence the "
+                               "operator writes")
+        run_id = body.get("run_id")
+        if run_id is not None and not isinstance(run_id, int):
+            return _error(400, "run_id must be a whole number or null, "
+                               "where null is the engagement's goal")
+        note = body.get("note")
+        if note is not None and not isinstance(note, str):
+            return _error(400, "note must be a string or null")
+        try:
+            if run_id is not None and not self._run_exists(run_id):
+                return _error(404, "no such run")
+            goal_id = queries.create_goal(self.conn, text.strip(),
+                                          run_id=run_id, note=note)
+            return _json(self._goal(goal_id))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def update_goal(self, request):
+        """Change the text, the state or the note. Partial, and named.
+
+        A body carrying none of the three is refused rather than answered
+        with the unchanged goal: a 200 that changed nothing reads as a
+        saved verdict, which is the one failure a goal must not have.
+        """
+        goal_id = int(request.match_info["goal_id"])
+        body = await self._object(request)
+        if isinstance(body, web.Response):
+            return body
+        named = [field for field in GOAL_FIELDS if field in body]
+        if not named:
+            return _error(400, "the body names none of %s"
+                               % ", ".join(GOAL_FIELDS))
+        state = body.get("state")
+        if "state" in body and state not in queries.GOAL_STATES:
+            return _error(400, "state must be one of %s"
+                               % ", ".join(queries.GOAL_STATES))
+        text = body.get("text")
+        if "text" in body and (not isinstance(text, str) or not text.strip()):
+            return _error(400, "text must be a sentence, not empty")
+        note = body.get("note")
+        if "note" in body and note is not None and not isinstance(note, str):
+            return _error(400, "note must be a string or null")
+        try:
+            # `note: null` clears it. The store keeps "" rather than NULL
+            # for a cleared note because a goal's note carries no meaning
+            # of its own -- unlike a triage, where "never triaged" and
+            # "triaged and concluded nothing" are different answers.
+            if not queries.update_goal(
+                    self.conn, goal_id,
+                    text=text.strip() if isinstance(text, str) else None,
+                    state=state if "state" in body else None,
+                    note=("" if note is None else note) if "note" in body
+                    else None):
+                return _error(404, "no such goal")
+            return _json(self._goal(goal_id))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def delete_goal(self, request):
+        goal_id = int(request.match_info["goal_id"])
+        try:
+            if not queries.delete_goal(self.conn, goal_id):
+                return _error(404, "no such goal")
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+        return _json({"id": goal_id, "deleted": True})
+
+    async def cite_goal(self, request):
+        """Point a goal at a row that already exists.
+
+        Refused when the row is not in the store, and refused when the
+        goal is pinned to one run and the row belongs to another: that is
+        a read across engagements in a store that holds several. A goal
+        with no run is the engagement's, and its citations reaching
+        several campaigns is what makes it one.
+        """
+        goal_id = int(request.match_info["goal_id"])
+        body = await self._object(request)
+        if isinstance(body, web.Response):
+            return body
+        kind = body.get("kind")
+        if kind not in queries.CITATION_KINDS:
+            return _error(400, "kind must be one of %s"
+                               % ", ".join(queries.CITATION_KINDS))
+        ref_id = body.get("ref_id")
+        if not isinstance(ref_id, int) or isinstance(ref_id, bool):
+            return _error(400, "ref_id must be the id of a %s row" % kind)
+        try:
+            goal = queries.get_goal(self.conn, goal_id)
+            if goal is None:
+                return _error(404, "no such goal")
+            cited = queries.citation_row(self.conn, kind, ref_id)
+            if cited is None:
+                return _error(404, "no such %s in the store" % kind)
+            if goal["run_id"] is not None and cited["run_id"] != goal["run_id"]:
+                return _error(
+                    400, "this goal is pinned to run %s and that %s belongs "
+                         "to run %s; a goal with no run of its own may cite "
+                         "any campaign"
+                         % (goal["run_id"], kind, cited["run_id"]))
+            queries.add_citation(self.conn, goal_id, kind, ref_id)
+            return _json(self._goal(goal_id))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    async def uncite_goal(self, request):
+        goal_id = int(request.match_info["goal_id"])
+        body = await self._object(request)
+        if isinstance(body, web.Response):
+            return body
+        citation_id = body.get("citation_id")
+        if not isinstance(citation_id, int) or isinstance(citation_id, bool):
+            return _error(400, "citation_id must be the id of a citation")
+        try:
+            if queries.get_goal(self.conn, goal_id) is None:
+                return _error(404, "no such goal")
+            if not queries.remove_citation(self.conn, goal_id, citation_id):
+                return _error(404, "this goal has no such citation")
+            return _json(self._goal(goal_id))
+        except sqlite3.Error as exc:
+            return self._store_error(exc)
+
+    def _goal(self, goal_id) -> Dict[str, Any]:
+        """One goal with its citations resolved, as every writer answers.
+
+        Read back out of the store rather than built from what was sent:
+        the store stamps `decided_at` and resolves the citations, and an
+        answer assembled from the request would be the shape the client
+        already had.
+        """
+        row = queries.get_goal(self.conn, goal_id)
+        row["scope"] = "run" if row["run_id"] is not None else "engagement"
+        return row
+
+    async def _object(self, request):
+        """The request body as a JSON object, or the 400 that says it is not."""
+        try:
+            body = await request.json()
+        except ValueError:
+            return _error(400, "the request body is not valid JSON")
+        if not isinstance(body, dict):
+            return _error(400, "the request body must be a JSON object")
+        return body
+
     async def store_runs(self, request):
         try:
             return _json(views.store_runs(self.conn))
@@ -843,6 +1045,12 @@ def make_app(cfg, conn, c2, manager, *,
         web.get(r"/campaign/{run_id:\d+}/llm/{call_id:\d+}",
                 service.campaign_llm_text),
         web.post(r"/finding/{finding_id:\d+}/triage", service.triage_finding),
+        web.get("/goals", service.list_goals),
+        web.post("/goals", service.create_goal),
+        web.post(r"/goals/{goal_id:\d+}", service.update_goal),
+        web.post(r"/goals/{goal_id:\d+}/delete", service.delete_goal),
+        web.post(r"/goals/{goal_id:\d+}/cite", service.cite_goal),
+        web.post(r"/goals/{goal_id:\d+}/uncite", service.uncite_goal),
         web.get("/store/runs", service.store_runs),
         web.get("/store/findings", service.store_findings),
         web.get("/store/llm", service.store_llm),

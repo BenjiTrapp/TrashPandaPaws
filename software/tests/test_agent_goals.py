@@ -37,7 +37,9 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent))
 
+from software.agent import service, views
 from software.agent.store import db, queries
+from software.tests import test_agent_service as _svc
 from software.tests.test_agent_views import _config_record
 
 
@@ -330,6 +332,283 @@ class TestCitationsPointAtRowsThatExist(unittest.TestCase):
         listed = queries.list_goals(self.conn)
         self.assertEqual(len(listed), 1)
         self.assertEqual([c["kind"] for c in listed[0]["citations"]], ["task"])
+
+
+# ── The read model ──
+
+
+class TestTheGoalsReadModel(unittest.TestCase):
+    def setUp(self):
+        self.conn = _conn()
+        self.addCleanup(self.conn.close)
+        self.run_id = _run(self.conn)
+        self.rows = _cited_rows(self.conn, self.run_id)
+
+    def test_scope_says_run_or_engagement(self):
+        queries.create_goal(self.conn, "this run's", run_id=self.run_id)
+        queries.create_goal(self.conn, "the engagement's")
+        answer = views.goals(self.conn, run_id=self.run_id,
+                             include_engagement=True)
+        self.assertEqual([g["scope"] for g in answer["goals"]],
+                         ["run", "engagement"])
+
+    def test_counts_cover_every_state_including_the_empty_ones(self):
+        gid = queries.create_goal(self.conn, "x", run_id=self.run_id)
+        queries.update_goal(self.conn, gid, state="met")
+        answer = views.goals(self.conn)
+        self.assertEqual(set(answer["counts"]), set(queries.GOAL_STATES))
+        self.assertEqual(answer["counts"]["met"], 1)
+        self.assertEqual(answer["counts"]["open"], 0)
+
+    def test_the_answer_carries_both_closed_lists(self):
+        answer = views.goals(self.conn)
+        self.assertEqual(answer["states"], list(queries.GOAL_STATES))
+        self.assertEqual(answer["citation_kinds"],
+                         list(queries.CITATION_KINDS))
+
+    def test_a_citation_whose_row_is_gone_is_reported_as_a_gap(self):
+        gid = queries.create_goal(self.conn, "x")
+        queries.add_citation(self.conn, gid, "finding", self.rows["finding"])
+        self.assertEqual(views.goals(self.conn)["gaps"], [],
+                         "a goal whose citations all resolve reports no gap")
+        self.conn.execute("DELETE FROM findings WHERE id = ?",
+                          (self.rows["finding"],))
+        self.conn.commit()
+        self.assertEqual([g["id"] for g in views.goals(self.conn)["gaps"]],
+                         ["citation-row"])
+
+    def test_an_empty_store_answers_with_no_goals_and_every_count(self):
+        answer = views.goals(self.conn)
+        self.assertEqual(answer["goals"], [])
+        self.assertEqual(sum(answer["counts"].values()), 0)
+
+
+# ── The six routes ──
+
+
+class _GoalCase(_svc._ServiceCase):
+    """The loopback service over a store with two campaigns' rows in it."""
+
+    async def get_application(self):
+        self.rig = _svc._rig()
+        self.conn = self.rig.conn
+        self.run_id = _run(self.conn)
+        self.other_run = _run(self.conn)
+        self.rows = _cited_rows(self.conn, self.run_id)
+        self.other_rows = _cited_rows(self.conn, self.other_run)
+        return self.rig.app
+
+    async def new_goal(self, **body):
+        form = {"text": "Prove the public services"}
+        form.update(body)
+        resp = await self.post("/goals", form)
+        self.assertEqual(resp.status, 200, await resp.text())
+        return (await resp.json())["id"]
+
+
+class TestTheGoalRoutes(_GoalCase):
+    async def test_posting_a_goal_returns_it_open(self):
+        resp = await self.post("/goals", {"text": "Prove the services"})
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertEqual(body["state"], "open")
+        self.assertEqual(body["set_by"], "operator")
+        self.assertEqual(body["citations"], [])
+
+    async def test_a_goal_with_no_text_is_refused(self):
+        for body in ({}, {"text": ""}, {"text": "   "}, {"text": 7}):
+            with self.subTest(body=body):
+                resp = await self.post("/goals", body)
+                self.assertEqual(resp.status, 400)
+                self.assertIn("text", (await resp.json())["error"])
+
+    async def test_a_goal_pinned_to_an_unknown_run_is_a_404(self):
+        resp = await self.post("/goals", {"text": "x", "run_id": 9999})
+        self.assertEqual(resp.status, 404)
+
+    async def test_the_list_answers_for_one_run_and_for_the_store(self):
+        mine = await self.new_goal(text="this run's", run_id=self.run_id)
+        theirs = await self.new_goal(text="the other run's",
+                                     run_id=self.other_run)
+        engagement = await self.new_goal(text="the engagement's")
+
+        whole = await (await self.get("/goals")).json()
+        self.assertEqual(sorted(g["id"] for g in whole["goals"]),
+                         sorted([mine, theirs, engagement]))
+        one = await (await self.get("/goals?run_id=%d" % self.run_id)).json()
+        self.assertEqual(sorted(g["id"] for g in one["goals"]),
+                         sorted([mine, engagement]))
+        self.assertEqual({g["id"]: g["scope"] for g in one["goals"]},
+                         {mine: "run", engagement: "engagement"})
+
+    async def test_a_run_id_that_is_not_a_number_is_refused(self):
+        resp = await self.get("/goals?run_id=all")
+        self.assertEqual(resp.status, 400)
+        self.assertIn("run_id", (await resp.json())["error"])
+
+    async def test_a_state_outside_the_closed_list_is_refused_and_the_list_named(self):
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d" % gid, {"state": "partially"})
+        self.assertEqual(resp.status, 400)
+        body = await resp.json()
+        for state in queries.GOAL_STATES:
+            self.assertIn(state, body["error"])
+        self.assertEqual(queries.get_goal(self.conn, gid)["state"], "open")
+
+    async def test_a_body_with_no_recognised_field_is_refused(self):
+        # Review Focus 5. A 200 that changed nothing is the failure this
+        # guards: the operator reads it as a saved verdict.
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d" % gid, {"stat": "met"})
+        self.assertEqual(resp.status, 400)
+        for field in service.GOAL_FIELDS:
+            self.assertIn(field, (await resp.json())["error"])
+        self.assertEqual(queries.get_goal(self.conn, gid)["state"], "open")
+
+    async def test_an_empty_body_is_refused_too(self):
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d" % gid, {})
+        self.assertEqual(resp.status, 400)
+
+    async def test_a_partial_change_touches_only_what_it_names(self):
+        gid = await self.new_goal(note="because of the FTP")
+        resp = await self.post("/goals/%d" % gid, {"state": "met"})
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertEqual(body["state"], "met")
+        self.assertEqual(body["note"], "because of the FTP")
+        self.assertIsNotNone(body["decided_at"])
+
+    async def test_an_unknown_goal_is_a_404(self):
+        for path, payload in (("/goals/9999", {"state": "met"}),
+                              ("/goals/9999/delete", None),
+                              ("/goals/9999/cite",
+                               {"kind": "finding",
+                                "ref_id": self.rows["finding"]}),
+                              ("/goals/9999/uncite", {"citation_id": 1})):
+            with self.subTest(path=path):
+                resp = await self.post(path, payload)
+                self.assertEqual(resp.status, 404, await resp.text())
+
+    async def test_delete_removes_the_goal_and_says_so(self):
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d/delete" % gid)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(await resp.json(), {"id": gid, "deleted": True})
+        self.assertIsNone(queries.get_goal(self.conn, gid))
+
+    async def test_citing_a_row_that_is_not_in_the_store_is_a_404(self):
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d/cite" % gid,
+                               {"kind": "finding", "ref_id": 9999})
+        self.assertEqual(resp.status, 404)
+        self.assertIn("finding", (await resp.json())["error"])
+
+    async def test_a_citation_kind_outside_the_closed_list_is_refused(self):
+        gid = await self.new_goal()
+        resp = await self.post("/goals/%d/cite" % gid,
+                               {"kind": "memory", "ref_id": 1})
+        self.assertEqual(resp.status, 400)
+        for kind in queries.CITATION_KINDS:
+            self.assertIn(kind, (await resp.json())["error"])
+
+    async def test_citing_all_four_kinds_resolves_each(self):
+        gid = await self.new_goal(run_id=self.run_id)
+        for kind in queries.CITATION_KINDS:
+            resp = await self.post("/goals/%d/cite" % gid,
+                                   {"kind": kind, "ref_id": self.rows[kind]})
+            self.assertEqual(resp.status, 200, await resp.text())
+        body = await resp.json()
+        self.assertEqual(len(body["citations"]), len(queries.CITATION_KINDS))
+        for citation in body["citations"]:
+            self.assertTrue(citation["present"])
+
+    async def test_citing_across_runs_is_refused_for_a_pinned_goal(self):
+        pinned = await self.new_goal(run_id=self.run_id)
+        resp = await self.post("/goals/%d/cite" % pinned,
+                               {"kind": "finding",
+                                "ref_id": self.other_rows["finding"]})
+        self.assertEqual(resp.status, 400)
+        error = (await resp.json())["error"]
+        self.assertIn(str(self.run_id), error)
+        self.assertIn(str(self.other_run), error)
+
+        # A goal that belongs to the engagement may cite any run: its
+        # citations are what make it a cross-campaign goal at all.
+        free = await self.new_goal()
+        resp = await self.post("/goals/%d/cite" % free,
+                               {"kind": "finding",
+                                "ref_id": self.other_rows["finding"]})
+        self.assertEqual(resp.status, 200, await resp.text())
+
+    async def test_uncite_removes_only_that_citation(self):
+        gid = await self.new_goal()
+        first = (await (await self.post(
+            "/goals/%d/cite" % gid,
+            {"kind": "finding", "ref_id": self.rows["finding"]})).json()
+        )["citations"][0]["id"]
+        body = await (await self.post(
+            "/goals/%d/cite" % gid,
+            {"kind": "task", "ref_id": self.rows["task"]})).json()
+        self.assertEqual(len(body["citations"]), 2)
+
+        resp = await self.post("/goals/%d/uncite" % gid,
+                               {"citation_id": first})
+        self.assertEqual(resp.status, 200)
+        self.assertEqual([c["kind"] for c in (await resp.json())["citations"]],
+                         ["task"])
+
+    async def test_unciting_a_citation_of_another_goal_is_a_404(self):
+        mine = await self.new_goal()
+        theirs = await self.new_goal(text="someone else's")
+        cid = (await (await self.post(
+            "/goals/%d/cite" % mine,
+            {"kind": "finding", "ref_id": self.rows["finding"]})).json()
+        )["citations"][0]["id"]
+        resp = await self.post("/goals/%d/uncite" % theirs,
+                               {"citation_id": cid})
+        self.assertEqual(resp.status, 404)
+        self.assertEqual(
+            len(queries.get_goal(self.conn, mine)["citations"]), 1)
+
+    async def test_a_body_that_is_not_an_object_is_refused(self):
+        for path in ("/goals", "/goals/1", "/goals/1/cite",
+                     "/goals/1/uncite"):
+            with self.subTest(path=path):
+                resp = await self.client.post(
+                    path, data=b"[]", headers=dict(_svc._H, **{
+                        "Content-Type": "application/json"}))
+                self.assertEqual(resp.status, 400)
+
+    async def test_no_answer_carries_a_secret(self):
+        gid = await self.new_goal(run_id=self.run_id)
+        await self.post("/goals/%d/cite" % gid,
+                        {"kind": "finding", "ref_id": self.rows["finding"]})
+        responses = [await self.get("/goals"),
+                     await self.get("/goals?run_id=%d" % self.run_id),
+                     await self.post("/goals", {"text": "another"}),
+                     await self.post("/goals/%d" % gid, {"state": "met"}),
+                     await self.post("/goals/%d/cite" % gid,
+                                     {"kind": "task",
+                                      "ref_id": self.rows["task"]}),
+                     await self.post("/goals/%d/uncite" % gid,
+                                     {"citation_id": 1}),
+                     await self.post("/goals/%d/delete" % gid)]
+        for resp in responses:
+            text = await resp.text()
+            self.assertTrue(text)
+            for secret in _svc._SECRETS:
+                self.assertNotIn(secret, text, "a goal route leaked a secret")
+
+    async def test_a_store_that_cannot_be_read_is_a_503_with_a_reason(self):
+        self.conn.execute("DROP TABLE goals")
+        self.conn.commit()
+        resp = await self.get("/goals")
+        self.assertEqual(resp.status, 503)
+        text = await resp.text()
+        self.assertNotIn("Traceback", text)
+        self.assertNotIn("SELECT", text)
+        self.assertIn("/status", (await resp.json())["error"])
 
 
 if __name__ == "__main__":

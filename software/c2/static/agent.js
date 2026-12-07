@@ -1422,6 +1422,7 @@ const GAP_CHIPS = {
   "detection-task": "task not recorded",
   "caller-name": "shares its name",
   "knock-phase": "phase not recorded",
+  "citation-row": "row no longer there",
 };
 
 function gapChip(id){
