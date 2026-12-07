@@ -13,6 +13,7 @@
 #   tools/capture_figures.sh views      the three campaign-view stills
 #   tools/capture_figures.sh views-gif  the same walk as a GIF
 #   tools/capture_figures.sh graph      one campaign as a graph, from its rows
+#   tools/capture_figures.sh canvas     the Graph tab, with two goals on it
 #
 # Why a script rather than a note: the order matters and two of the
 # mistakes cost a capture run each.
@@ -32,10 +33,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WHICH="${1:-both}"
-WORK="${CAPTURE_WORK:-/tmp/raccoon-figures}"
-C2_PORT="${C2_PORT:-18500}"
-AGENT_PORT="${AGENT_PORT:-18099}"
-MODEL_PORT="${MODEL_PORT:-18601}"
+
+# The canvas target takes its own work directory and its own ports.
+# `cleanup` below kills by pattern *on the ports it was given*, so two
+# targets sharing a port means one capture shutting down the other's
+# stack -- which is exactly what happened once to a parallel session. The
+# shipped ports stay what every other target has always used.
+if [ "$WHICH" = "canvas" ]; then
+  WORK="${CAPTURE_WORK:-/tmp/raccoon-figures-canvas}"
+  C2_PORT="${C2_PORT:-18910}"
+  AGENT_PORT="${AGENT_PORT:-18911}"
+  MODEL_PORT="${MODEL_PORT:-18912}"
+else
+  WORK="${CAPTURE_WORK:-/tmp/raccoon-figures}"
+  C2_PORT="${C2_PORT:-18500}"
+  AGENT_PORT="${AGENT_PORT:-18099}"
+  MODEL_PORT="${MODEL_PORT:-18601}"
+fi
 TOKEN="${C2_TOKEN:-demo-operator-token}"
 WIDTH="${GIF_WIDTH:-1000}"
 COLOURS="${GIF_COLOURS:-64}"
@@ -285,4 +299,33 @@ if [ "$WHICH" = "graph" ]; then
       --out docs/screenshots/41_agent_campaign_graph.png \
       --width 1240 --height 1180 --scale 2 --sleep 1 --clip ".wrap" --pad 0
   echo "  wrote docs/screenshots/41_agent_campaign_graph.png"
+fi
+
+if [ "$WHICH" = "canvas" ]; then
+  # The Graph tab, photographed with two goals on it: one met with a
+  # citation and one open with none. A separate target from `views`
+  # because this board does not stop at the three tabs -- it finishes the
+  # run, writes the goals through the band an operator writes them in,
+  # cites the finding it is reading, answers one goal, and only then opens
+  # the canvas. Nothing is seeded: every card in the figure is a row that
+  # campaign wrote, and both goals are rows this board wrote through the
+  # service.
+  #
+  # Its own ports (18910/18911/18912) and its own work directory, set
+  # above. The script shuts a stack down by pattern on the ports it was
+  # given, so a shared port is a capture that can end somebody else's.
+  echo "== the campaign canvas =="
+  start_stack
+  rm -rf "$WORK/agent_graph"
+  # RUN_ID is 1 because start_stack deletes the store first, so the
+  # campaign this board starts is the first run in it.
+  python3 tools/capture_sequence.py \
+      --url "http://127.0.0.1:$C2_PORT/" \
+      --storyboard tools/storyboards/agent_graph.json \
+      --out-dir "$WORK/agent_graph" \
+      --set "BEACON_ID=$BEACON" --set "TOKEN=$TOKEN" --set "RUN_ID=1" \
+      --no-captions --width 1440 --height 900 --scale 2
+  cp "$WORK/agent_graph/42_agent_graph.png" \
+     docs/screenshots/42_agent_graph.png
+  echo "  wrote docs/screenshots/42_agent_graph.png"
 fi

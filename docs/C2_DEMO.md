@@ -1735,6 +1735,48 @@ Four things in that figure are worth naming:
 | **`worth it` and `costs it` on separate lines** | `200 × 0.60 − 33 × 0.30 = +110.1` is right and nobody reads it twice. The two halves are different quantities: what the action is worth, and what being noticed costs the *run*. |
 | **the order comes from `tasks.phase`, not from clocks** | `runs.phase` is the phase the run had reached; when it moved is journalled nowhere. The graph lays the phases out by the column that records them. |
 
+### The campaign as a canvas
+
+The figure above is a document: portrait, static, fully expanded, drawn
+offline by `tools/campaign_graph.py`. The **Graph** tab is the same
+campaign as something to move around in — the fifth tab beside Stream,
+Path, Findings and LLM, in the pane and in the status panel.
+
+![The campaign canvas, with two goals on it](screenshots/42_agent_graph.png)
+
+Drag pans, the wheel zooms about the cursor, the three buttons are in,
+out and fit-all, and the minimap in the corner has a viewport rectangle
+you can drag. The keyboard reaches every card left to right by rank:
+Enter opens one, the arrows pan, `+` and `-` zoom, `0` fits.
+
+The **legend is the filter**. Each of the nine edge families is a toggle
+that names the column it rests on — `tasks.phase`, `caller_context`,
+`approvals.decision`, `goal_citations` — and switching one off greys the
+cards nothing then reaches rather than hiding them, because a card that
+vanished would read as a card the store does not hold. Clicking a card
+fills the panel below with what the store holds about it and the column
+it came from; a finding's evidence and a model call's text are fetched
+when the card is opened, never carried by the four-second poll.
+
+Two **goals** are on this canvas, and they are the one thing in the
+drawing that is not the agent's. A goal is your own sentence, its state
+is your verdict, and the rows you cite for it are drawn as the edges
+underneath it. The one marked *met* has citations; the open one has none,
+and says so rather than hiding the count. Nothing derives a goal's state
+from the rows and the model is never told the goals — a green *met* with
+nothing behind it is precisely the claim this whole surface refuses to
+make. Goals are written where their evidence is, in the *Goals* band
+above the Findings list, and answered from either place.
+
+**This figure comes out of a real run too.**
+`tools/capture_figures.sh canvas` stands up its own stack on ports 18910,
+18911 and 18912, walks `tools/storyboards/agent_graph.json` through the
+campaign form, lets the run finish, writes two goals through the Goals
+band, cites a finding for one of them, marks it met and photographs the
+Graph tab. Its own ports, because the capture script shuts down by
+pattern on the ports it was given and a shared one once shot down a
+parallel session.
+
 ---
 
 ## 27. The gsocket carrier panel

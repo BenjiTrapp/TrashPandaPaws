@@ -4698,7 +4698,11 @@ class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
         self.assertEqual(len(section), 2,
                          "docs/AGENT.md has no section on reading a "
                          "campaign back")
-        body = section[1]
+        # Bounded to its own section. Unbounded it read every table to the
+        # end of the page, so a later section's vocabulary -- the canvas's
+        # node kinds, the goal states -- arrived here as triage statuses
+        # the store refuses.
+        body = section[1].split("\n## ", 1)[0]
         for status in q.TRIAGE_STATUSES:
             with self.subTest(status=status):
                 self.assertIn("`%s`" % status, body)
@@ -5047,6 +5051,173 @@ class TestTheCampaignGraphDrawsWhatTheRowsSayFromAFile(unittest.TestCase):
 
         with self.assertRaises(SystemExit):
             campaign_graph.main(["--db", "/nope/agent.db", "--out", "/tmp/x.html"])
+
+
+class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
+    """The canvas and the goals, against the code that answers for them.
+
+    Two kinds of fact are pinned here. The first is a vocabulary a reader
+    will type or curl: the goal states, the citation kinds, the eight new
+    routes, every node kind and every edge family. A page that offered a
+    fifth state the service refuses would send an operator to a 400.
+
+    The second is the one sentence that must not be lost: *met* is the
+    operator's word. Nothing derives a goal's state from the rows and the
+    model is never told the goals, and a page that left that out would
+    let the next reader build the classifier nobody asked for.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(__file__).resolve().parents[2]
+        cls.root = root
+        cls.agent_doc = (root / "docs" / "AGENT.md").read_text()
+        cls.demo = (root / "docs" / "C2_DEMO.md").read_text()
+        cls.readme = (root / "README.md").read_text()
+
+    def _section(self):
+        parts = self.agent_doc.split("## The campaign canvas, and the goals", 1)
+        self.assertEqual(len(parts), 2,
+                         "docs/AGENT.md has no section on the canvas and "
+                         "the goals")
+        return parts[1].split("\n## ", 1)[0]
+
+    def test_the_page_lists_the_goal_states_the_store_takes(self):
+        from software.agent.store import queries as q
+
+        section = self._section()
+        for state in q.GOAL_STATES:
+            with self.subTest(state=state):
+                self.assertIn("`%s`" % state, section)
+        for refused in ("partially", "unmet", "pending", "done"):
+            self.assertNotIn("`%s`" % refused, section,
+                             "the page offers a state the service refuses")
+
+    def test_the_page_lists_the_citation_kinds_the_store_takes(self):
+        from software.agent.store import queries as q
+
+        section = self._section()
+        for kind in q.CITATION_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn("`%s`" % kind, section)
+        self.assertNotIn("`memory`", section)
+
+    def test_the_page_lists_the_eight_new_routes(self):
+        section = self._section()
+        for route in ("GET /api/ai/campaign/<id>/graph",
+                      "GET /api/ai/store/graph",
+                      "GET /api/ai/goals",
+                      "POST /api/ai/goals",
+                      "POST /api/ai/goals/<id>",
+                      "POST /api/ai/goals/<id>/delete",
+                      "POST /api/ai/goals/<id>/cite",
+                      "POST /api/ai/goals/<id>/uncite"):
+            with self.subTest(route=route):
+                self.assertIn("`%s`" % route, section)
+
+    def test_the_page_names_no_verb_the_proxy_cannot_forward(self):
+        # The C2 forwards GET and POST only, which is why
+        # `DELETE /schedules/<id>` is already unreachable from the GUI.
+        section = self._section()
+        for verb in ("DELETE /api/ai", "PUT /api/ai", "PATCH /api/ai"):
+            self.assertNotIn(verb, section)
+
+    def test_the_page_lists_every_node_kind_and_every_family(self):
+        from software.agent import graph
+
+        section = self._section()
+        for kind in graph.NODE_KINDS:
+            with self.subTest(kind=kind):
+                self.assertIn("`%s`" % kind, section,
+                              "a node kind the canvas draws is undocumented")
+        for family in graph.FAMILIES:
+            with self.subTest(family=family["id"]):
+                self.assertIn("`%s`" % family["id"], section)
+                self.assertIn(family["basis"].split(" \u2014 ")[0], section,
+                              "the family's basis is not on the page")
+
+    def test_the_page_states_the_caps_the_module_holds(self):
+        from software.agent import graph
+
+        section = self._section()
+        for kind, cap in graph.CAPS.items():
+            with self.subTest(kind=kind):
+                self.assertIn(str(cap), section,
+                              "the cap for %s is not on the page" % kind)
+
+    def test_the_page_says_that_met_is_the_operators_word(self):
+        section = self._section().lower()
+        self.assertIn("operator", section)
+        self.assertRegex(section, r"nothing[^.]{0,60}derive")
+        self.assertIn("never told", section)
+        self.assertRegex(section, r"met with nothing cited|cited by nothing")
+
+    def test_the_page_says_the_citation_count_agrees_with_the_edges(self):
+        section = self._section()
+        self.assertIn("elsewhere", section)
+        self.assertRegex(section.lower(),
+                         r"count[^.]{0,80}edge|edge[^.]{0,80}count")
+
+    def test_figure_42_is_referenced_and_present(self):
+        shot = "42_agent_graph.png"
+        self.assertIn("screenshots/" + shot, self.demo)
+        self.assertTrue(
+            (self.root / "docs" / "screenshots" / shot).is_file(),
+            "the tour embeds a canvas figure that is not in the repository")
+        board = self.root / "tools" / "storyboards" / "agent_graph.json"
+        self.assertTrue(board.is_file(),
+                        "figure 42 has no storyboard, so nobody can shoot "
+                        "it again")
+        steps = json.loads(board.read_text())
+        self.assertTrue([s for s in steps if s.get("shoot", True)])
+        script = (self.root / "tools" / "capture_figures.sh").read_text()
+        self.assertIn("canvas", script,
+                      "capture_figures.sh has no target for the canvas")
+        self.assertIn("agent_graph.json", script)
+        # On its own ports: the script kills by pattern on its own ports,
+        # and a shared one once shot down a parallel session.
+        for port in ("18910", "18911", "18912"):
+            self.assertIn(port, script)
+
+    def test_the_tour_has_a_walk_through_step_for_the_canvas(self):
+        body = self.demo.split("### The campaign as a canvas", 1)
+        self.assertEqual(len(body), 2, "the tour has no canvas section")
+        body = body[1].split("\n## ", 1)[0]
+        for claim in ("Graph", "legend", "minimap", "goal"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+
+    def test_the_readme_badge_count_matches_the_screenshots(self):
+        shots = self.root / "docs" / "screenshots"
+        found = re.search(r"C2%20Demo-(\d+)%20stills%20%2B%20(\d+)%20GIFs",
+                          self.readme)
+        self.assertIsNotNone(found, "the README no longer counts the figures")
+        self.assertEqual(int(found.group(1)),
+                         len(list(shots.glob("*.png"))), "stills")
+        self.assertEqual(int(found.group(2)),
+                         len(list(shots.glob("*.gif"))), "GIFs")
+
+    def test_campaign_graph_and_figure_41_are_still_documented_unchanged(self):
+        # The offline tool is not touched by this round: a portrait,
+        # static, fully-expanded document figure and a landscape,
+        # pannable, condensed canvas want different layouts, and forcing
+        # one on both would have served neither.
+        self.assertIn("screenshots/41_agent_campaign_graph.png", self.demo)
+        self.assertTrue(
+            (self.root / "docs" / "screenshots"
+             / "41_agent_campaign_graph.png").is_file())
+        body = self.demo.split("### The same campaign as a graph", 1)
+        self.assertEqual(len(body), 2)
+        body = body[1].split("\n## ", 1)[0]
+        self.assertIn("tools/campaign_graph.py", body)
+        for claim in ("Phase 3 is absent", "not a row in the database",
+                      "tasks.phase", "costs it"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, body)
+
+    def test_the_readme_names_the_canvas_and_the_goals(self):
+        self.assertRegex(self.readme, r"canvas|Graph tab")
+        self.assertIn("goal", self.readme.lower())
 
 
 if __name__ == "__main__":
