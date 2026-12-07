@@ -281,9 +281,24 @@ class TestGuiEscaping(unittest.TestCase):
         ])
 
     def test_agent_reported_pid_is_escaped(self):
-        line = self._line_with("PID ${")
-        self.assertIn("PID ${esc(info.pid", line)
-        self.assertNotIn("${info.pid", line)
+        """The PID a beacon reported, wherever the strip spells it.
+
+        Anchored on `esc(info.pid` rather than on `PID ${`: the agent
+        header's facts moved into `agentHeaderFacts` on 2026-12-04 and are
+        built by concatenation instead of interpolation, so the old
+        spelling matched nothing and this fence asserted about zero lines.
+        The claim is unchanged -- a PID comes from the beacon's own
+        registration payload and reaches the page through `esc`.
+        """
+        html = server_mod._OPERATOR_HTML
+        line = self._line_with("esc(info.pid")
+
+        self.assertIn("PID", line, "the escaped pid is not the one the "
+                                   "strip labels")
+        # And no unescaped spelling anywhere, in either style.
+        for raw in ("${info.pid}", "+ info.pid", "+info.pid"):
+            with self.subTest(unescaped=raw):
+                self.assertNotIn(raw, html)
 
     def test_beacon_config_interval_is_escaped(self):
         line = self._line_with('id="cfg-interval"')

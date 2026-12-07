@@ -1367,5 +1367,295 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
         self.assertEqual(terminal[0]["wait"], "#act-menu")
 
 
+class TestEveryDialogSpeaksTheSameLanguage(unittest.TestCase):
+    """The surface language, read off the page instead of off a list.
+
+    `test_the_blur_is_declared_once_and_the_panes_share_it` names 23
+    panes by hand. That held the day it was written and cannot hold a
+    dialog added after it: a new overlay is simply absent from the list,
+    so the promise goes quiet rather than red -- and "side panels and
+    every overlay share the glass vocabulary" is a promise about *all* of
+    them. These read their subject out of the page.
+
+    Both found something on 2026-12-05, which is why they are shaped as a
+    scan and not as a longer list:
+
+    * `.tc-note` -- two notes in the tunnel console wore a class no rule
+      draws, so they rendered at the panel's own size and colour while
+      the listener console's identical note, `.lc-note`, is 10 px and
+      yellow. One of the two says why no tunnel server is running and
+      the other that stopping it drops every endpoint at once: the two
+      lines in that console an operator most needs to notice, in the one
+      console where they were quietest. The tunnel console already
+      borrows `.lc-new`, `.lc-actions`, `.lc-primary` and `.lc-two` from
+      its sibling, so the note borrows `.lc-note` too -- one rule for one
+      thing, rather than a second that can drift from it.
+    * `.bgen-proto-note` -- the beacon generator's protocol line carried
+      an unstyled class and an inline `style=` holding its size, colour
+      and margin. The class is the page's; the attribute is not, and no
+      re-skin can reach a declaration the stylesheet never sees.
+    """
+
+    # A class in this page is lowercase with dashes. A token ending in a
+    # dash is the static half of a concatenation -- `class="sev-" + level`
+    # -- and not a class anything wears.
+    _NAME = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")
+
+    @classmethod
+    def _worn(cls):
+        """Every class the page writes into markup, with a line to find it.
+
+        Each attribute is truncated at the first quote, `$` or `+`: past
+        one of those the attribute is JavaScript and not markup, so
+        `class="lc-dot ' + worst + '"` wears `lc-dot` and the variable
+        beside it is not a class. Without that the scan reports `worst`,
+        `cls` and a bare `'` and nobody reads it twice.
+        """
+        worn = {}
+        found = list(re.finditer(r'class="([^"<>]*)"', PAGE))
+        found += list(re.finditer(r'className\s*=\s*"([^"]*)"', PAGE))
+        for attribute in found:
+            static = re.split(r"['\"$+]", attribute.group(1))[0]
+            for token in static.split():
+                if cls._NAME.match(token):
+                    worn.setdefault(
+                        token, PAGE[:attribute.start()].count("\n") + 1)
+        return worn
+
+    @staticmethod
+    def _styled():
+        return set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                              _no_comments(STYLE) + _no_comments(AGENT_CSS)))
+
+    @staticmethod
+    def _handles():
+        """Classes a script reaches for, which need no rule of their own.
+
+        `.tc-new` is the honest case: `showTunnelNew` puts it on a panel
+        that `loot-panel lc-new` already draws, purely so
+        `querySelector(".tc-new")` can find that panel again. A handle is
+        not a lapse in the language, and demanding a rule for one would
+        invite an empty rule written to silence a test.
+        """
+        reach = r'(?:querySelector(?:All)?|closest)\("\.([a-z][a-z0-9-]*)'
+        handles = set(re.findall(reach, SCRIPT))
+        handles |= set(re.findall(reach, AGENT_JS))
+        handles |= set(re.findall(
+            r'getElementsByClassName\("([a-z][a-z0-9-]*)"', SCRIPT))
+        return handles
+
+    def test_every_class_the_page_wears_is_one_the_sheets_draw(self):
+        worn, styled, handles = self._worn(), self._styled(), self._handles()
+        orphans = {name: line for name, line in worn.items()
+                   if name not in styled and name not in handles}
+        self.assertEqual(
+            orphans, {},
+            "a class is worn that no rule draws and no script reaches, so "
+            "whatever wears it falls out of the page's language: %s"
+            % ", ".join(".%s (line %d)" % (name, line)
+                        for name, line in sorted(orphans.items())))
+
+    def test_the_class_scan_reads_the_whole_page(self):
+        """Non-vacuity, in both directions.
+
+        A scan that found nothing, or that counted JavaScript as markup,
+        would pass the test above for the wrong reason.
+        """
+        worn = self._worn()
+        self.assertGreater(len(worn), 250,
+                           "the scan found only %d classes, so it is no "
+                           "longer reading the page" % len(worn))
+        # One pane from each family the objective names, so a slice that
+        # stopped early fails here rather than passing quietly. The
+        # tunnel console is named by `tc-facts`, the strip beside the
+        # note that moved to `lc-note` on 2026-12-05.
+        for pane in ("pcard", "loot-panel", "c2pe-panel", "burp-panel",
+                     "lc-note", "nxc-note", "side-panel", "act-menu",
+                     "agent-header", "bgen-proto-note", "tc-facts"):
+            with self.subTest(pane=pane):
+                self.assertIn(pane, worn)
+        # And the concatenation junk stays out: each of these appears in
+        # a `class="..."` attribute beside a `+`, and none is a class.
+        for junk in ("sev-", "t-", "worst", "cls"):
+            with self.subTest(junk=junk):
+                self.assertNotIn(junk, worn)
+
+    def test_nothing_floats_above_the_page_without_being_glass(self):
+        # What floats and is not a pane, each with the reason it is here.
+        not_a_pane = {
+            "body::after": "the scrim itself -- one gradient under every "
+                           "pane, which is what pays for their translucency",
+            ".toast-container": "a positioning frame that paints nothing "
+                                "and takes no pointer; `.toast` inside it "
+                                "is the glass",
+        }
+        floating = [(selector, body)
+                    for selector, body in _blocks(_no_comments(STYLE))
+                    if "position:fixed" in re.sub(r"\s+", "", body)]
+        self.assertGreaterEqual(
+            len(floating), 6,
+            "only %d rules float, so this is no longer finding the "
+            "overlays" % len(floating))
+        for selector, body in floating:
+            if selector in not_a_pane:
+                continue
+            with self.subTest(overlay=selector):
+                # The lookbehind matters: `-webkit-backdrop-filter:
+                # var(--glass-strong)` contains the unprefixed spelling
+                # as a substring, so a plain `assertIn` passed a rule
+                # that had lost its unprefixed declaration -- found by
+                # taking the blur off `.loot-overlay` on 2026-12-05 and
+                # watching this stay green. The prefixed form beside it
+                # is `test_operator_shell`'s, page-wide.
+                self.assertRegex(
+                    re.sub(r"\s+", "", body),
+                    r"(?<!-)backdrop-filter:var\(--glass",
+                    "%s floats over the page without blurring it, so an "
+                    "overlay was added outside the glass language"
+                    % selector)
+        for named in not_a_pane:
+            self.assertIn(named, [selector for selector, _ in floating],
+                          "%s no longer floats, so its exemption here is "
+                          "stale" % named)
+
+    def test_the_tick_boxes_and_sliders_are_drawn_and_not_the_browsers(self):
+        """Read off `02_beacon_generator.png` on 2026-12-05.
+
+        The dialog is darkened glass, and in the middle of it sat four
+        white boxes and a light grey slider track: Chrome's own controls,
+        painted by the browser in the browser's colours, which is the
+        same defect `test_a_bare_button_in_a_row_has_no_rule_and_no_wearer`
+        retired for three buttons a month earlier. It was not three
+        controls but **thirty-two** -- 27 tick boxes and 5 radios across
+        the beacon generator, the Responder, RelayKing and RDP dialogs,
+        the Burp import, the listener and tunnel create forms and the
+        settings panel -- and the whole page said about them only
+        `accent-color`, which tints a box once it is ticked and leaves an
+        unticked one as light as the browser drew it.
+
+        One rule for all of them rather than a rule per dialog: a tick box
+        is a tick box, and the reason this went unseen for a month is that
+        nothing owned them centrally.
+        """
+        style = _no_comments(STYLE)
+        # The union of every rule whose selector is exactly this control.
+        # The count is not the property: `input[type="radio"]` has a
+        # second rule of its own for its round shape, and demanding one
+        # rule would be a test about how the sheet is arranged rather
+        # than about what the control looks like.
+        for control in ('input[type="checkbox"]', 'input[type="radio"]'):
+            with self.subTest(control=control):
+                worn = [body for selector, body in _blocks(style)
+                        if control in [part.strip()
+                                       for part in selector.split(",")]]
+                self.assertTrue(worn, "%s is drawn by nothing" % control)
+                flat = re.sub(r"\s+", "", "".join(worn))
+                self.assertIn("-webkit-appearance:none", flat,
+                              "%s is still the browser's control on the "
+                              "Safari 14.1 floor" % control)
+                self.assertRegex(flat, r"(?<!-)appearance:none")
+                self.assertRegex(
+                    flat, r"background:var\(--(?:surface2?|sunken)\)",
+                    "%s does not take a surface tone, so it is a hole in "
+                    "the glass" % control)
+                self.assertIn("var(--hair)", flat,
+                              "%s has no edge, so it is invisible until "
+                              "ticked" % control)
+        # Ticked, it is the lead colour. Red, because a tick box is not
+        # one of the four action groups -- the olive has that one job.
+        ticked = [body for selector, body in _blocks(style)
+                  if selector.replace(" ", "").startswith(
+                      'input[type="checkbox"]:checked')]
+        self.assertTrue(ticked, "a ticked box is drawn by nothing")
+        self.assertIn("var(--red", re.sub(r"\s+", "", ticked[0]))
+        # The slider, whose track was the lightest thing in the dialog.
+        track = [body for selector, body in _blocks(style)
+                 if "::-webkit-slider-runnable-track" in selector]
+        self.assertTrue(track, "the range track is still the browser's")
+        self.assertRegex(re.sub(r"\s+", "", track[0]),
+                         r"background:(?:var\(--|linear-gradient)")
+        thumb = [body for selector, body in _blocks(style)
+                 if "::-webkit-slider-thumb" in selector]
+        self.assertTrue(thumb, "the range thumb is still the browser's")
+        self.assertIn("var(--red", re.sub(r"\s+", "", thumb[0]))
+
+    def test_no_third_accent_slipped_in_beside_the_red_and_the_olive(self):
+        # `--cyan` reached the page exactly once, as the accent-color of
+        # the beacon generator's HTTPS tick box, with `#00b4d8` as its own
+        # fallback -- a colour `:root` never defined, on the one control
+        # an operator ticks first. Red leads and the olive is the second
+        # accent; a third that appears on one checkbox is not a decision,
+        # it is a leftover.
+        self.assertNotIn("--cyan", PAGE,
+                         "a third accent is back in the page")
+        # Page-wide, not just the stylesheet: the beacon config panel had
+        # `accent-color:var(--red)` in a `style=` attribute on its jitter
+        # slider, where no stylesheet reader would ever meet it. Comments
+        # stripped first -- the block that explains why `accent-color` is
+        # not enough names it four times, and a scan over the raw source
+        # fires on the prose stating the rule.
+        source = _no_comments(PAGE)
+        self.assertNotIn("accent-color", source,
+                         "accent-color only tints a ticked box and leaves "
+                         "an unticked one the browser's; the controls are "
+                         "drawn now")
+
+    def test_the_custom_command_field_is_not_squeezed_to_nothing(self):
+        """Read off `16_nxc.png`, and measured in Chrome.
+
+        The NetExec and Impacket menus each end in a row holding a field
+        for a command of your own and a Run button. `.nxc-menu button`
+        sets `width:100%`, which is right for the menu's entries -- they
+        are full-width rows -- and in this one row the button is a flex
+        item, so 100 % becomes its flex base size. `.nxc-custom button`
+        then said `flex-shrink:0`, so it refused to give any of that back.
+
+        Measured in Chrome with exactly these rules: a 268 px row, a
+        **14 px** field and a 244 px button. The field was 14 pixels
+        wide in both dialogs the objective names, and the figure has
+        shown it as a small dark square beside the word Run since the
+        menu was built. With `width:auto` on the button: a 196 px field
+        and a 44 px button.
+
+        The fence is on the declaration because the suite has no layout
+        engine; the measurement is in this docstring and in the figure.
+        """
+        rules = [body for selector, body in _blocks(_no_comments(STYLE))
+                 if selector.strip() == ".nxc-custom button"]
+        self.assertTrue(rules, "the Run button has no rule of its own")
+        flat = re.sub(r"\s+", "", "".join(rules))
+        self.assertIn("width:auto", flat,
+                      "the Run button still takes `width:100%` from "
+                      "`.nxc-menu button` as its flex base, which leaves "
+                      "the field beside it 14px wide")
+        # And the rule it has to beat is still there, so this is not
+        # guarding against a cascade that has gone away.
+        menu = [body for selector, body in _blocks(_no_comments(STYLE))
+                if selector.strip() == ".nxc-menu button"]
+        self.assertTrue(menu)
+        self.assertIn("width:100%", re.sub(r"\s+", "", menu[0]),
+                      "`.nxc-menu button` no longer claims the full row, "
+                      "so this guard is stale and should be retired")
+
+    def test_drawing_the_controls_took_no_focus_ring_away(self):
+        """`appearance:none` must not come with `outline:none`.
+
+        The page has three rules that delete a focus ring already, and
+        they are a known debt with a plan of their own. Adding a fourth
+        while re-drawing thirty-two controls would make the keyboard
+        route to a tick box invisible, which is a regression hidden
+        inside a re-skin.
+        """
+        style = _no_comments(STYLE)
+        for selector, body in _blocks(style):
+            if not re.search(r'input\[type="(?:checkbox|radio|range)"\]',
+                             selector):
+                continue
+            with self.subTest(rule=selector.strip()[:60]):
+                self.assertNotIn("outline:none",
+                                 re.sub(r"\s+", "", body),
+                                 "this control's focus ring is deleted")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1977,6 +1977,19 @@ class TestWhatTheOperatorSees(unittest.TestCase):
     def setUp(self):
         self.src = pathlib_Path("software/c2/server.py").read_text()
 
+    def _stuck_block(self):
+        """The markup for the stuck advisory, wherever it is built.
+
+        Anchored on the element's id rather than on `info.stuck ?`: the
+        agent header's facts moved into `agentHeaderFacts` on 2026-12-04
+        so that a rescue arriving after the agent was selected could
+        appear at all -- which is this advisory's whole point -- and the
+        old ternary went with them. Every claim below is unchanged.
+        """
+        i = self.src.index('id="agent-stuck"')
+        start = self.src.rindex("stuck", 0, i)
+        return self.src[start:i + 500]
+
     def test_the_via_dns_tag_no_longer_claims_nothing_is_reported(self):
         self.assertNotIn(
             "That channel carries tasking only: a task is delivered once "
@@ -1987,8 +2000,7 @@ class TestWhatTheOperatorSees(unittest.TestCase):
         # `ai-warns` is the yellow advisory class the OpSec notes use. A
         # working configuration that happens to be stuck must not render
         # as a failure.
-        i = self.src.index("info.stuck ?")
-        block = self.src[i:i + 400]
+        block = self._stuck_block()
         self.assertIn("ai-warns", block)
         self.assertNotIn("Unavailable", block)
 
@@ -2003,10 +2015,9 @@ class TestWhatTheOperatorSees(unittest.TestCase):
         # applied AND that the name is defined where it is called.
         import re
 
-        i = self.src.index("info.stuck ?")
-        block = self.src[i:i + 400]
-        called = re.search(r"\b([A-Za-z_$][\w$]*)\(info\.stuck\.summary\)",
-                           block)
+        block = self._stuck_block()
+        called = re.search(
+            r"\b([A-Za-z_$][\w$]*)\((?:info\.)?stuck\.summary\)", block)
         self.assertIsNotNone(called, "the summary is interpolated raw")
         name = called.group(1)
         # assertTrue, not assertRegex: the latter echoes the haystack, and
@@ -2021,8 +2032,22 @@ class TestWhatTheOperatorSees(unittest.TestCase):
             % name)
 
     def test_a_dead_resolver_is_called_out(self):
-        i = self.src.index("info.stuck ?")
-        self.assertIn("nothing can leave", self.src[i:i + 400])
+        self.assertIn("nothing can leave", self._stuck_block())
+
+    def test_the_advisory_can_appear_after_the_agent_was_selected(self):
+        """What the move into the builder was for.
+
+        The strip used to be written once, at selection, so a rescue that
+        arrived afterwards -- which is the normal case, since a rescue is
+        what a stuck beacon does next -- could not appear at all. The
+        fleet poll draws it now.
+        """
+        self.assertIn("agentDrawHeader(", self.src,
+                      "nothing redraws the strip, so a stuck record that "
+                      "arrives after selection stays invisible")
+        at = self.src.index("function agentDrawHeader(")
+        drawer = self.src[at:self.src.index("\nfunction ", at + 10)]
+        self.assertIn("agentHeaderFacts(info)", drawer)
 
 
 _RESCUE_ROUTE = "/api/rescues/unattributed"
