@@ -1317,11 +1317,20 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
     def _watchdog_guard(self, kind):
         """What the check does when the guard path is not a regular file.
 
-        Measured on util-linux 2.38.1: `flock -n` on a **directory**
-        exits **0** -- "free" -- while `beacon_standalone.write_pid`
-        opens the same path `O_RDWR|O_CREAT` and fails with `EISDIR`. So
-        the two readers of one guard disagreed there, and this one said
-        "restart it" every 300 s for a start that can never succeed.
+        Measured on util-linux 2.38.1: `flock -n` on a **FIFO** blocks
+        for ever -- under this unit's `TimeoutStartUSec=infinity` the
+        check hung at exit 124 and never reached the restart -- and on
+        a **directory** it exits 0, "free". So the question is not
+        asked on such a path.
+
+        **The restart still happens.** An earlier form of this required
+        the opposite, and that was wrong by measurement:
+        `beacon_standalone.main()` and `software/main.py` both
+        *continue* without a guard ("so this beacon starts without
+        one"), so a restart does produce a running beacon -- and
+        exiting 0 here silenced layer 5 for good on a device whose
+        premise is that the beacon is the way in. The test pinned the
+        defect, so this docstring repeated it too.
         """
         import subprocess
         import tempfile
@@ -1335,6 +1344,8 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
             guard = os.path.join(root, "guard")
             if kind == "dir":
                 os.mkdir(guard)
+            elif kind == "fifo":
+                os.mkfifo(guard)
             elif kind == "file":
                 with open(guard, "w"):
                     pass
@@ -1352,29 +1363,56 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "echo \"$@\" >> %s\n"
                     "case \"$1\" in show) echo inactive ;; esac\n"
                     "exit 0\n" % log)
+            # **A `flock` that leaves a trace instead of hanging.** The
+            # shape this branch guards against is a `flock` that blocks
+            # for ever -- measured under real systemd 252, a FIFO at
+            # the guard's path hung the check at exit 124 under
+            # `TimeoutStartUSec=infinity` and it never reached the
+            # restart. A stub that really slept made this test a
+            # function of the machine's load: it timed out at 10 s on a
+            # host at load 25 and reported four phantom errors. So the
+            # stub records that it was **asked**, and the assertion is
+            # that it is not asked about a guard that is not a regular
+            # file -- the same decision, with no clock in it.
+            asked = os.path.join(root, "flock-asked")
+            with open(os.path.join(bin_dir, "flock"), "w") as handle:
+                handle.write("#!/bin/bash\necho \"$@\" >> %s\nexit 0\n"
+                             % asked)
+            os.chmod(os.path.join(bin_dir, "flock"), 0o755)
             os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
             done = subprocess.run(
-                [check], capture_output=True, text=True,
+                [check], capture_output=True, text=True, timeout=120,
                 env={"PATH": bin_dir + ":/usr/bin:/bin"})
             self.assertEqual(done.returncode, 0, done.stderr)
+            calls = ""
             try:
                 with open(log) as handle:
-                    return handle.read()
+                    calls = handle.read()
             except OSError:
-                return ""
+                pass
+            return calls, os.path.exists(asked)
 
-    def test_a_guard_that_is_not_a_file_is_not_restarted_around(self):
-        self.assertIn("restart ", self._watchdog_guard("missing"),
-                      "a guard that does not exist yet is an ordinary "
-                      "first boot and must be restarted into")
-        self.assertIn("restart ", self._watchdog_guard("file"))
-        self.assertNotIn(
-            "restart ", self._watchdog_guard("dir"),
-            "a directory at the guard's path makes `flock` answer 'free' "
-            "and `write_pid` fail with EISDIR, so this restarts a start "
-            "that can never succeed -- 288 times a day, which is the "
-            "footprint the two previous shapes of this check were written "
-            "to stop")
+    def test_every_shape_of_guard_still_reaches_the_restart(self):
+        for kind, flock_asked, why in (
+                ("missing", True, "an ordinary first boot"),
+                ("file", True, "the shipped shape"),
+                ("dir", False, "a directory, where `flock` answers 'free' "
+                               "and `write_pid` fails with EISDIR"),
+                ("fifo", False, "a FIFO, where `flock -n` blocks for "
+                                "ever")):
+            with self.subTest(kind=kind):
+                calls, was_asked = self._watchdog_guard(kind)
+                self.assertIn(
+                    "restart ", calls,
+                    "no beacon is running and layer 5 did nothing about "
+                    "it (%s) -- both starters run without a guard when "
+                    "they cannot take one, so a restart does produce a "
+                    "beacon" % why)
+                self.assertIs(
+                    was_asked, flock_asked,
+                    "`flock` %s asked about %s, and on a FIFO that call "
+                    "never returns"
+                    % ("was not" if flock_asked else "was", why))
 
     def _watchdog(self, state, flock_exit):
         """Run the installed check with `systemctl` and `flock` stubbed.
@@ -1390,9 +1428,20 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
             1)[1].split("\nCHKEOF\n", 1)[0]
 
         with tempfile.TemporaryDirectory() as root:
+            # **A real regular file at the guard's path.** These rows
+            # are about `flock`'s answer, and the script only asks
+            # `flock` when the guard *is* a regular file -- so with
+            # `/run/raccoon-beacon.pid` absent on the test machine
+            # every row took the non-file branch instead, and widening
+            # that branch to every existing path survived its own
+            # mutation.
+            guard = os.path.join(root, "guard")
+            with open(guard, "w"):
+                pass
             check = os.path.join(root, "raccoon-beacon-check")
             with open(check, "w") as handle:
-                handle.write(body)
+                handle.write(body.replace("GUARD=/run/raccoon-beacon.pid",
+                                          "GUARD=%s" % guard))
             os.chmod(check, 0o755)
             log = os.path.join(root, "calls")
             bin_dir = os.path.join(root, "bin")
@@ -4111,10 +4160,10 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("the four chains are read\n  instead",
                    "name the host's MAC or its IPv4 address",
                    "what is read in place of the rule deletes' status")
-        self.claim("also\n  catches a rule this implant installed",
-                   "its own teardown ledger did\n  not know about",
-                   "that the chain reading also catches a rule the ledger "
-                   "is missing")
+        self.claim("that is how three\n  `iptables` SNATs were once left",
+                   "while the record said the device\n  was clean",
+                   "that the chain reading catches a rule the ledger is "
+                   "missing")
         self.claim("a step the kernel refuses leaves its own record set",
                    "the teardown *failed* rather than that it finished",
                    "that a refused teardown step is not reported as done")
@@ -4146,12 +4195,70 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("is stopped, not left running",
                    "reaches the rewrite rules afterwards",
                    "why the deadline tears the sequence down")
+        # **The gateway proof.** Seven review rounds each found a way
+        # to get this one decision wrong, so the page has to say that
+        # the wire states it rather than that the rung works it out.
+        # **The deadline, read from the code and not from a word.**
+        # Round 57 moved it from 180 s to 240 and the page went on
+        # saying "three-minute"; a prose-only pin would have let the
+        # next change do the same.
+        import re as _re
+
+        found = _re.search(
+            r"_SEQUENCE_DEADLINE = (\d+)",
+            _read("software", "main.py"))
+        self.assertIsNotNone(found, "`_SEQUENCE_DEADLINE` is gone")
+        minutes = int(found.group(1)) // 60
+        words = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+        self.claim("is stopped, not left running",
+                   "misses its %s-minute deadline" % words[minutes],
+                   "the deadline the page states is the one the poller "
+                   "uses (%s s)" % found.group(1))
+        # **The drop rules, counted from the code.** The page said
+        # "four" for a round after the bridge was added to the list --
+        # and the bridge is the device every routed packet leaves by,
+        # so that number was the difference between a window that is
+        # silent and one that is not.
+        from software.tests.test_nac_bypass import _make_nac
+
+        words = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
+        count = len(_make_nac()._silence_rules())
+        self.claim("the residues it cannot be precise about",
+                   "the %s `output … -j drop`" % words[count],
+                   "the page counts the drop rules the sequence installs "
+                   "(%d)" % count)
+        self.claim("the gateway has to be *proved*",
+                   "without a proof there is no\n  static route",
+                   "that an unproven gateway is not installed")
+        self.claim("two or more\n  different destinations",
+                   "a router is the next hop for everything",
+                   "the first of the two proofs")
+        self.claim("read from an arp request's `tell`",
+                   "the one field that can only be the sender's own",
+                   "the second of the two proofs")
+        self.denies("a reply is\n  not read as a claim",
+                    "may be read as a claim",
+                    "that a proxy-ARP reply is not evidence of ownership")
+        self.claim("anything else is refused *by name* in the journal",
+                   "asks dhcp",
+                   "what happens when the wire proves nothing")
+        self.claim("the host's own\n  address is held to the same standard",
+                   "answered for exactly one address",
+                   "when a reply may name the host's address")
         self.claim("tears down only",
                    "a sequence that refused already put itself back",
                    "that the deadline undoes only what is installed now")
         self.claim("a refusal is read everywhere it can still be free",
                    "before the bridge takes the host's address",
                    "where the sequence reads a refusal")
+        self.claim("the snat chain is\n  read by shape rather than by address",
+                   "matching the address\n  was blind in both of the cases "
+                   "that produce residue",
+                   "why the teardown reads that chain by shape")
+        self.claim("the shape is derived from the three specs this rung "
+                   "installs",
+                   "the bridge is compared as a device and\n  not as text",
+                   "what the shape reading does and does not claim")
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")

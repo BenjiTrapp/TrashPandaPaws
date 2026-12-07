@@ -552,7 +552,36 @@ the state directory and `software/main.py` polls it.
 - **Not offered at all without a fresh scout document**, because that is where
   the pre-spent fact lives. The safe answer to an unknown is not to make the
   one irreversible move.
-- **A sequence that misses its three-minute deadline is stopped, not left
+- **The gateway has to be *proved*, and without a proof there is no
+  static route.** Learning the host's MAC from a SYN is one thing;
+  deciding which MAC is the *router* is another, and seven review
+  rounds each found a way to get it wrong — a positional ARP read, a
+  derived `/0`, a SYN-ACK taken for the host's own SYN, no test that
+  the frame had left the segment, "a public address means it left"
+  (false wherever public IPv4 is routed on the access VLAN), and "the
+  last address that MAC claimed", which a router doing proxy ARP makes
+  the *proxied* address. Each was right for the topologies measured
+  and wrong for the next one found, and the cost of being wrong is the
+  whole one-shot: measured on a real bridge, `default via <a
+  colleague's workstation>` at 100% packet loss, with the switch having
+  already seen the authenticated host's MAC move.
+
+  So the wire now has to state it. Two readings count, either one
+  sufficient: the same MAC carried this host's traffic to **two or more
+  different destinations** — a router is the next hop for everything
+  off-segment, a peer only for itself — or it **owns** an address that
+  is none of those destinations, read from an ARP request's `tell`,
+  which is the one field that can only be the sender's own. A reply is
+  not read as a claim, because that is exactly what proxy ARP forges.
+  Anything else is refused *by name* in the journal, no gateway is
+  reported, and `configure_network` asks DHCP — where the server states
+  the router in option 3, the only authoritative answer a device on a
+  wire can get. If DHCP fails too, the sequence tears itself down
+  rather than installing a route it cannot justify. The host's own
+  address is held to the same standard: a `tell` first, a reply only
+  when that MAC answered for exactly one address in the whole window,
+  because a workstation running a VM bridge proxy-ARPs too.
+- **A sequence that misses its four-minute deadline is stopped, not left
   running.** It is a thread inside a bounded capture at that point, and a
   device slow enough to miss the deadline reaches the rewrite rules
   afterwards — which would take the identity while the one durable record
@@ -592,11 +621,19 @@ the state directory and `software/main.py` polls it.
   the ordinary case on a repeat stop, so a refusal read as residue
   would report a failure every second time. The four chains are read
   instead and asked the question that matters: does anything still in
-  them name the host's MAC or its IPv4 address? That answer also
-  catches a rule this implant installed and its own teardown ledger did
-  not know about, which is how three `iptables` SNATs were once left
-  rewriting every packet to an authenticated workstation's address
-  while the record said the device was clean. A step the kernel refuses
+  them name the host's MAC or its IPv4 address? **And the SNAT chain is
+  read by shape rather than by address**, because matching the address
+  was blind in both of the cases that produce residue: with no address
+  learned at all — what a quiet ARP window routinely leaves — and with
+  a *different* address than the leftover rule holds, which is what a
+  host whose DHCP lease moved between two runs gives the second
+  process. The shape is derived from the three specs this rung installs,
+  so an operator's own `MASQUERADE`, or a plain source rewrite with no
+  protocol, is none of them, and the bridge is compared as a device and
+  not as text — `br0` and `br01` are two devices. That is how three
+  `iptables` SNATs were once left rewriting every packet to an
+  authenticated workstation's address while the record said the device
+  was clean. A step the kernel refuses
   leaves its own record set, so a later stop on the same object can try
   again; the log names what is still on the bridge; `status` reports
   the phase as `failed`; and rung 4's answer and the trail say the
@@ -606,7 +643,7 @@ the state directory and `software/main.py` polls it.
   then measured again one round later with the exit status read for
   four of the seven and the answer still saying `torn-down`.
 
-  The residues it cannot be precise about: the four `OUTPUT … -j DROP`
+  The residues it cannot be precise about: the seven `OUTPUT … -j DROP`
   rules come off by spec, so a teardown that installed none of them
   removes the first rule matching each spec whoever added it (an
   in-memory ledger would be worse — a fresh process after a restart

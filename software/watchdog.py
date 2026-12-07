@@ -136,6 +136,21 @@ def main():
         if not check_service("raccoon-implant"):
             issues.append("raccoon-implant service not active")
 
+        # **The capture, and not only the bridge.** `check_bridge` runs
+        # `brctl show`, so a bridge that is up with a dead capture
+        # thread read healthy for the life of the process -- measured
+        # with real scapy, where one exception out of `sniff()` ended
+        # the thread and nothing observed it. The device looked
+        # operational and collected nothing, and the scout's evidence,
+        # which rungs 3 and 4 are decided on, comes from those pcaps.
+        #
+        # Only when a tap was registered at all: `main.py` registers
+        # one when the sniffer is enabled, and a build without it must
+        # not report a missing capture as a fault.
+        if _bridge_tap_ref is not None and not _bridge_tap_ref.capturing:
+            issues.append("the packet capture is not running")
+            _restart_capture(_bridge_tap_ref)
+
         if issues:
             failure_count += 1
             logger.warning("Health check FAIL (%d): %s", failure_count, "; ".join(issues))

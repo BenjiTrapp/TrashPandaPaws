@@ -11,7 +11,7 @@ import shlex
 import sys
 from pathlib import Path
 
-from scapy.all import sniff, Ether, IP, TCP, UDP
+from scapy.all import AsyncSniffer, Ether, IP, TCP, UDP
 from software.sniffer.pcap_writer import PcapRotator
 
 logger = logging.getLogger("raccoon.bridge")
@@ -71,6 +71,9 @@ class BridgeTap:
         # produces a frame's worth of errors a second, and the log is
         # the one place an operator can still see anything.
         self._writers_that_failed: set = set()
+        # The live capture, so that `stop()` can really end it. See
+        # `start_capture`.
+        self._sniffer = None
 
     def setup_bridge(self) -> bool:
         """Create the Linux bridge between upstream and downstream interfaces."""
@@ -234,7 +237,40 @@ class BridgeTap:
                             name, exc)
 
     def start_capture(self):
-        """Start sniffing on the bridge interface."""
+        """Sniff on the bridge until `stop()`. Blocks; run it on a thread.
+
+        **`AsyncSniffer` and not `sniff()`, because `stop()` has to
+        really stop.** `sniff()` only leaves its loop when
+        `stop_filter` answers True, and scapy evaluates that on the
+        *next frame* -- while `watchdog._restart_capture` calls
+        `stop()` and `start_capture()` back to back, so `_running` was
+        True again before any frame arrived and the old loop never
+        exited. Measured on a real bridge with real scapy: one
+        `_restart_capture` left **two** sniffer threads, two left
+        three, and four frames on the wire were written **18** times,
+        because every leaked thread still held an AF_PACKET socket in
+        promiscuous mode and still called this object's handler.
+        `restart_bridge` runs on every failed 30-second health check.
+
+        That corrupts the one thing rung 3 and rung 4 are decided on:
+        the scout reads these pcaps, `max_total_size_mb` is consumed N
+        times faster, and `PcapRotator` then deletes real evidence N
+        times sooner. Nothing could observe it -- `stop()` logs "all
+        PCAP files closed" and is believed.
+
+        `AsyncSniffer.stop()` closes the socket instead: measured, it
+        returns in 0.01 s with no further frame needed, leaves no
+        thread behind, and the stopped capture handles nothing more.
+        """
+        if self._sniffer is not None and self._sniffer.running:
+            # A second capture on one object is the leak, not a
+            # recovery. Refused by name rather than ignored, because
+            # the caller believes it restarted something.
+            logger.error(
+                "A capture on %s is already running, so this one is not "
+                "started: two would each write every frame to the same "
+                "files", self.bridge)
+            return
         self._running = True
         self._init_writers()
         # **Cleared with the writers.** `_init_writers` makes new
@@ -252,13 +288,19 @@ class BridgeTap:
         )
 
         try:
-            sniff(
+            self._sniffer = AsyncSniffer(
                 iface=self.bridge,
                 filter=combined_filter or None,
                 prn=self._packet_handler,
                 store=False,
                 stop_filter=lambda _: not self._running,
             )
+            self._sniffer.start()
+            # Blocking here keeps the contract `main.py` and
+            # `watchdog.py` built their threads around, and `join()`
+            # re-raises whatever the capture thread died of -- which
+            # the arms below then report.
+            self._sniffer.join()
         except PermissionError:
             logger.error("Capture requires root privileges")
             sys.exit(1)
@@ -277,14 +319,38 @@ class BridgeTap:
             # premise is that the scout's evidence comes from this
             # capture.
             #
-            # `_running` is lowered so that the one thing which *can*
-            # see this -- a later `stop()`, and `status` -- is not told
-            # a capture is up.
+            # `_running` is lowered so that `capturing` answers False:
+            # an earlier version of this comment claimed a `status` on
+            # this class, which does not exist, and nothing outside
+            # this file read the flag at all -- so the hunk logged the
+            # death and left the harm it names ("the device looked
+            # operational and collected nothing") exactly as it was.
+            # `watchdog.main` asks `capturing` now.
             self._running = False
             logger.error(
                 "The capture on %s ended with %s, so this device is "
                 "collecting nothing; the bridge itself may still be up, "
                 "which is all check_bridge looks at", self.bridge, exc)
+
+    @property
+    def capturing(self) -> bool:
+        """Whether a capture thread is alive and writing.
+
+        **The reader the flag did not have.** `check_bridge` runs
+        `brctl show`, so a live bridge with a dead capture thread reads
+        healthy -- measured, and that is the whole harm the broad
+        `except` around `sniff()` was written for: the device goes on
+        looking operational and collects nothing, while rung 3's and
+        rung 4's premise is that the scout's evidence comes from these
+        pcaps.
+
+        Both halves, because either alone is wrong: `_running` is this
+        object's intent and a dead `AsyncSniffer` leaves it False, and
+        `running` is scapy's own answer about its thread.
+        """
+        return bool(self._running
+                    and self._sniffer is not None
+                    and self._sniffer.running)
 
     def stop(self):
         """Stop capture and close writers.
@@ -292,8 +358,20 @@ class BridgeTap:
         `_running` first, because `_packet_handler` reads it: scapy
         calls `prn` before `stop_filter`, so one frame arrives after
         this and would otherwise open a file nothing closes.
+
+        Then the capture itself, which `stop_filter` alone could not
+        end -- see `start_capture`. A sniffer that already died raises
+        from `stop()` (scapy re-raises what the thread caught), and
+        `start_capture` has already reported that, so it is swallowed
+        here: a teardown that raises leaves the writers open.
         """
         self._running = False
+        sniffer, self._sniffer = self._sniffer, None
+        if sniffer is not None and sniffer.running:
+            try:
+                sniffer.stop()
+            except Exception as exc:
+                logger.debug("the capture had already ended: %s", exc)
         for _, _, writer in self._writers:
             writer.close()
         logger.info("Capture stopped, all PCAP files closed")

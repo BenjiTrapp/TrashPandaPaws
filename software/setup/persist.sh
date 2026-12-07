@@ -104,20 +104,33 @@ case "$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null)" in
     active|activating|reloading|deactivating) exit 0 ;;
 esac
 
-# **A guard that is not a file is not a guard.** Measured on
-# util-linux 2.38.1: `flock -n` on a path that is a **directory** exits
-# **0** -- "free" -- while `beacon_standalone.write_pid` opens the same
-# path `O_RDWR|O_CREAT` and fails with `EISDIR`. So the two readers of
-# one guard disagreed exactly there: this one said "restart it" and the
-# start could never succeed, every 300 s for the life of the
-# deployment, which is verbatim the 288-restarts-a-day footprint the
-# two previous shapes of this check were written to stop. Nothing a
-# watchdog does can fix it, so it says so once per run and stops.
+# **A guard that is not a file cannot be asked, so it is not asked.**
+# Measured on util-linux 2.38.1: `flock -n` on a **FIFO** blocks for
+# ever -- under this unit's `TimeoutStartUSec=infinity` the check hung
+# at exit 124 and never reached the restart -- and on a **directory**
+# it exits 0, "free", which this script would read as "nothing is
+# running".
+#
+# **But it still restarts.** An earlier form of this `exit 0`'d here,
+# on the reasoning that "no beacon can take the guard and restarting
+# cannot help". Measured against the code: both starters *continue*
+# without a guard. `beacon_standalone.main()` logs "the
+# duplicate-beacon guard %s could not be taken (%s), so this beacon
+# starts without one" and runs, and `software/main.py` takes the same
+# branch -- so a restart does produce a beacon, and that `exit 0`
+# silenced layer 5 for good on a device whose premise is that the
+# beacon is the way in. That is the state the whole of layer 5 exists
+# to prevent, reached by the guard against a different harm.
+#
+# So: skip the `flock` that would hang, say what is wrong, and restart.
+# The one thing lost is the duplicate check, which this path has no way
+# to make anyway.
 if [ -e "$GUARD" ] && [ ! -f "$GUARD" ]; then
     logger -t raccoon-beacon-check \
-        "$GUARD is not a regular file, so no beacon can take the guard and \
-restarting cannot help" 2>/dev/null || true
-    exit 0
+        "$GUARD is not a regular file, so no beacon can hold it and flock \
+cannot be asked about it; restarting the beacon, which will run without a \
+guard" 2>/dev/null || true
+    exec systemctl restart "$UNIT"
 fi
 
 # The guard is the question, and `flock` has **four** answers.

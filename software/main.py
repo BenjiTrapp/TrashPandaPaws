@@ -386,7 +386,27 @@ def way_out_identity_poller(config):
         # teardown does not overwrite: it is set where the host is
         # discovered and nothing clears it.
         phase = getattr(bypass, "_phase", "?")
-        if getattr(bypass, "_rewrite_attempted", False):
+        if getattr(bypass, "_mac_moved", False):
+            # **The MAC really moved, which is not the same failure.**
+            # This arm read `_rewrite_attempted`, which is set *before*
+            # the MAC read-back and so covers both "the bridge refused
+            # the address" and "the bridge took it and then could not be
+            # given an IPv4 address to use it with". Measured through
+            # the real sequence on a real bridge with no DHCP server:
+            # the record said "the bridge would not take its address, so
+            # nothing was rewritten" while the journal two screens above
+            # said `Bridge MAC spoofed to <host>` and five
+            # ebtables/arptables rules had gone in and come back out.
+            # Both halves false, in the one durable statement about an
+            # irreversible move -- so whoever recovers the device is
+            # told the port never saw a second MAC and does not look for
+            # the latch, the port-security violation or the switch's
+            # MAC-move event that really happened.
+            why = ("the bridge did wear the host's MAC and could not be "
+                   "given an address to use it with, so the switch has "
+                   "seen a second MAC on this port and the rewrite rules "
+                   "were put back")
+        elif getattr(bypass, "_rewrite_attempted", False):
             why = ("the host was found and the bridge would not take its "
                    "address, so nothing was rewritten")
         elif getattr(bypass, "victim_mac", None):
@@ -454,7 +474,8 @@ def way_out_identity_poller(config):
         disarmed, which `_watch`'s own comment calls "a second one is
         what a port-security violation is". And
         `raccoon-implant.service` is `Restart=always, RestartSec=10`,
-        so a crash or a `systemctl restart` within 180 s of rung 4
+        so a crash or a `systemctl restart` within `_SEQUENCE_DEADLINE`
+        of rung 4
         firing re-runs the one irreversible move by itself, up to the
         unit's burst limit, with a reboot resetting the counter.
 
