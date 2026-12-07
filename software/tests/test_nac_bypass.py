@@ -8,6 +8,7 @@ All subprocess calls are mocked.
 """
 
 import os
+import pathlib
 import shutil
 import subprocess
 import tempfile
@@ -282,47 +283,186 @@ class _Exploding:
         self._boom()
 
 
-class TestOffSegment(unittest.TestCase):
-    """`_off_segment` answers for its own sake, like its two siblings.
+class TestTheSequenceFitsInsideTheDeadlineThatWatchesIt(unittest.TestCase):
+    """The one irreversible rung's wall clock, computed and not asserted.
 
-    It decides whether the host's SYN **left** the segment, which is
-    what makes its destination MAC a next hop rather than a peer. One
-    range at a time, because a table driven only through the reader
-    missed `172.16/12` entirely -- its mutation survived the whole
-    suite.
+    Nothing held any of the three numbers that bound it: mutations
+    removing the SYN capture's 30 s cap, the ARP capture's 60 s cap and
+    changing the ARP frame count all survived the whole suite, because
+    the fixture uses `discovery_timeout: 30` where `min(30, 30)` and
+    `min(30, 60)` are both 30 -- so neither cap is exercised. The
+    shipped `configs/raccoon.yaml` uses 120.
+
+    And the sum was wrong: 10 + 30 + 60 + 90 is **190 s** against a
+    `_SEQUENCE_DEADLINE` of 180, so the poller recorded a failure while
+    the sequence was still running. Measured on a real bridge: a quiet
+    host's `discover_hosts()` took 90.0 s once the SYN capture went to
+    ten frames, where `-c 1` had returned in about 1.5 s.
     """
 
-    def test_a_public_address_is_off_segment(self):
-        from software.nac_bypass import _off_segment
-        for value in ("1.1.1.1", "8.8.8.8", "93.184.216.34",
-                      "172.32.0.1", "192.167.1.1", "11.0.0.1",
-                      "126.255.255.255", "223.255.255.255"):
-            self.assertTrue(_off_segment(value), value)
+    def test_the_two_capture_caps_are_the_ones_the_deadline_assumes(self):
+        import re as _re
 
-    def test_every_range_a_segment_can_hold_is_not(self):
-        from software.nac_bypass import _off_segment
-        # Each on its own, and at both ends of the range where it has
-        # one: a reader-driven table reached 10/8 and 192.168/16 and
-        # left 172.16/12 untested.
-        for value in (
-                "10.0.0.1", "10.255.255.254",            # RFC 1918
-                "172.16.0.1", "172.31.255.254",          # RFC 1918
-                "192.168.0.1", "192.168.255.254",        # RFC 1918
-                "169.254.0.1", "169.254.255.254",        # link-local
-                "127.0.0.1", "127.255.255.254",          # loopback
-                "100.64.0.1", "100.127.255.254",         # RFC 6598 CGNAT
-                "198.18.0.1", "198.19.255.254",          # RFC 2544
-                "0.0.0.0", "0.1.2.3",                    # this network
-                "224.0.0.1", "239.1.1.1", "255.255.255.255"):
-            self.assertFalse(_off_segment(value), value)
+        from software import nac_bypass as nac_mod
 
-    def test_anything_that_is_not_a_dotted_quad_is_not_off_segment(self):
-        from software.nac_bypass import _off_segment
-        # False and not True: this answers "did the frame certainly
-        # leave", and a string nobody can read certainly did not.
-        for value in ("", "1.2.3", "1.2.3.4.5", "a.b.c.d", "1.2.3.400",
-                      "1.2.3.-1", "None"):
-            self.assertFalse(_off_segment(value), repr(value))
+        source = pathlib.Path(nac_mod.__file__).read_text()
+        caps = _re.findall(r"min\(self\.discovery_timeout, (\d+)\)",
+                           source)
+        self.assertEqual(
+            caps, ["30", "60"],
+            "the capture caps moved, and `_SEQUENCE_DEADLINE`'s "
+            "arithmetic is written against 30 and 60: %r" % (caps,))
+
+    def test_the_deadline_covers_the_worst_case_the_constants_allow(self):
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        # The steps, each bounded by a constant rather than by the
+        # operator's `discovery_timeout`: that is what makes the sum
+        # finite at all.
+        pause = 10
+        syn = 30
+        arp = 60
+        worst = pause + syn + arp + nac_mod._NAC_DHCP_TIMEOUT
+        self.assertEqual(worst, 190,
+                         "the sequence's worst case changed; the comment "
+                         "on `_SEQUENCE_DEADLINE` says 190")
+
+        poller = main_mod.way_out_identity_poller
+        deadline = poller.__globals__.get("_SEQUENCE_DEADLINE")
+        if deadline is None:
+            import re as _re
+            found = _re.search(r"_SEQUENCE_DEADLINE = (\d+)",
+                               pathlib.Path(main_mod.__file__).read_text())
+            self.assertIsNotNone(found, "`_SEQUENCE_DEADLINE` is gone")
+            deadline = int(found.group(1))
+        self.assertGreater(
+            deadline, worst,
+            "the poller gives up after %ds on a sequence that may "
+            "legitimately take %ds, so it records a failure while the "
+            "sequence is still running" % (deadline, worst))
+
+
+class TestARouterIsToldFromAPeer(unittest.TestCase):
+    """The question `_off_segment` tried to answer from an address alone.
+
+    It called every public address off-segment, so on a LAN that routes
+    public IPv4 -- a university, a hospital, an ISP, a large legacy
+    enterprise, which is exactly where an IP phone sits -- a SYN to a
+    peer on the host's **own subnet** named that peer as the next hop.
+    Measured on a real bridge with three namespaces on one public /24:
+    `default via <a colleague's workstation>` went in and `ip route get
+    1.1.1.1` answered through it, while the real router was in the same
+    capture and was refused.
+
+    The capture answers it exactly: if the MAC the SYN was addressed to
+    claims, in its own ARP, the **same address** the SYN was sent to,
+    it is the peer; if it claims a different one, it forwards for that
+    destination. No address range, no netmask.
+    """
+
+    ARP = ("02:00:00:00:00:57 > ff:ff:ff:ff:ff:ff, ARP, "
+           "Request who-has 129.13.5.99 tell 129.13.5.57\n"
+           "02:00:00:00:00:99 > ff:ff:ff:ff:ff:ff, ARP, "
+           "Request who-has 129.13.5.7 tell 129.13.5.99\n"
+           "02:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, ARP, "
+           "Request who-has 129.13.5.57 tell 129.13.5.1\n")
+
+    def _discover(self, syn, arp=None):
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        with patch.object(nac_mod, "_run",
+                          _discovery_shell(syn=syn,
+                                           arp=self.ARP if arp is None
+                                           else arp)):
+            self.assertTrue(nac.discover_hosts())
+        return nac
+
+    def test_a_peer_on_a_public_subnet_is_not_the_gateway(self):
+        for port, what in (("445", "a file share"), ("139", "NetBIOS"),
+                           ("3128", "a local proxy")):
+            with self.subTest(port=port):
+                nac = self._discover(
+                    "02:00:00:00:00:57 > 02:00:00:00:00:99, ethertype IPv4 "
+                    "(0x0800), length 74: 129.13.5.57.53190 > "
+                    "129.13.5.99.%s: Flags [S], length 0\n" % port)
+                self.assertEqual(
+                    nac.gateway_ip, "129.13.5.1",
+                    "%s on the host's own public /24 was read as the "
+                    "gateway" % what)
+                self.assertEqual(nac.gateway_mac, "02:00:00:00:00:01")
+
+    def test_a_peer_on_a_private_subnet_is_not_either(self):
+        # The case the old heuristic did catch, kept: it must still be
+        # caught by the new reading, which looks at a different thing.
+        arp = self.ARP.replace("129.13.5", "10.20.3")
+        nac = self._discover(
+            "02:00:00:00:00:57 > 02:00:00:00:00:99, ethertype IPv4 "
+            "(0x0800), length 74: 10.20.3.57.53190 > 10.20.3.99.445: "
+            "Flags [S], length 0\n", arp=arp)
+        self.assertEqual(nac.gateway_ip, "10.20.3.1")
+
+    def test_a_router_on_a_public_subnet_is_the_gateway(self):
+        # The other half: a MAC that claims a *different* address than
+        # the one the SYN went to is forwarding, and that is an
+        # observation rather than a guess.
+        nac = self._discover(
+            "02:00:00:00:00:57 > 02:00:00:00:00:01, ethertype IPv4 "
+            "(0x0800), length 74: 129.13.5.57.53191 > 1.1.1.1.443: "
+            "Flags [S], length 0\n")
+        self.assertEqual(nac.gateway_mac, "02:00:00:00:00:01")
+        self.assertEqual(nac.gateway_ip, "129.13.5.1")
+
+    def test_the_log_says_which_of_the_two_readings_it_used(self):
+        from software import nac_bypass as nac_mod
+
+        peer = ("02:00:00:00:00:57 > 02:00:00:00:00:99, ethertype IPv4 "
+                "(0x0800), length 74: 129.13.5.57.53190 > "
+                "129.13.5.99.445: Flags [S], length 0\n")
+        router = ("02:00:00:00:00:57 > 02:00:00:00:00:01, ethertype IPv4 "
+                  "(0x0800), length 74: 129.13.5.57.53191 > 1.1.1.1.443: "
+                  "Flags [S], length 0\n")
+        for syn, expected, refused in (
+                (peer, "which is a guess", "confirmed by the address"),
+                (router, "confirmed by the address", "which is a guess")):
+            with self.subTest(expected=expected):
+                nac = _make_nac()
+                with patch.object(nac_mod, "_run",
+                                  _discovery_shell(syn=syn, arp=self.ARP)):
+                    with self.assertLogs("raccoon.nac", level="INFO") as logs:
+                        nac.discover_hosts()
+                said = " ".join(logs.output)
+                self.assertIn(expected, said)
+                self.assertNotIn(refused, said)
+
+    def test_a_candidate_that_claims_nothing_is_not_an_observation(self):
+        """Unknown is not the same answer as either.
+
+        The host may have had the gateway's MAC cached, so that MAC
+        never ARPs inside the window. Then whether it forwards cannot
+        be told from the wire, and the guess stands -- said in the log,
+        because an operator cannot otherwise tell this from a peer.
+        """
+        from software import nac_bypass as nac_mod
+
+        arp = ("02:00:00:00:00:57 > ff:ff:ff:ff:ff:ff, ARP, "
+               "Request who-has 129.13.5.1 tell 129.13.5.57\n"
+               "02:00:00:00:00:07 > ff:ff:ff:ff:ff:ff, ARP, "
+               "Request who-has 129.13.5.57 tell 129.13.5.7\n")
+        nac = _make_nac()
+        with patch.object(nac_mod, "_run", _discovery_shell(
+                syn="02:00:00:00:00:57 > 02:00:00:00:00:aa, ethertype IPv4 "
+                    "(0x0800), length 74: 129.13.5.57.53190 > "
+                    "1.1.1.1.443: Flags [S], length 0\n", arp=arp)):
+            with self.assertLogs("raccoon.nac", level="INFO") as logs:
+                nac.discover_hosts()
+
+        said = " ".join(logs.output)
+        self.assertIn("claimed no address in this window", said)
+        self.assertIn("which is a guess", said)
+        self.assertEqual(nac.gateway_mac, "02:00:00:00:00:07",
+                         "the fallback candidate was not used")
 
 
 class TestIsGroupMac(unittest.TestCase):
@@ -515,7 +655,7 @@ class TestPhase2Discovery(unittest.TestCase):
             stderr="33:33:00:00:00:16 > 02:aa:bb:cc:dd:01, IPv4")
         nac = _make_nac()
         nac.implant_mac = "aa:bb:cc:dd:ee:ff"
-        victim, next_hop = nac._discover_from_a_syn()
+        victim, next_hop, _dest = nac._discover_from_a_syn()
         self.assertIsNone(victim, "a group sender named the host")
         self.assertIsNone(next_hop)
 
@@ -902,95 +1042,77 @@ class TestPhase2Discovery(unittest.TestCase):
                 nac.implant_mac = "00:11:22:33:44:55"
                 mock_run.return_value = _completed(stdout=syn)
 
-                victim, next_hop = nac._discover_from_a_syn()
+                victim, next_hop, _dest = nac._discover_from_a_syn()
                 self.assertEqual(victim, "02:aa:bb:cc:dd:01")
                 self.assertIsNone(next_hop,
                                   "a group address became the host's next "
                                   "hop")
 
     @patch("software.nac_bypass._run")
-    def test_a_syn_that_never_left_the_segment_names_no_next_hop(
-            self, mock_run):
-        """The precondition the reader's own docstring stated and skipped.
+    def test_the_reader_names_a_candidate_and_decides_nothing(self, mock_run):
+        """Which MAC the host addressed, and the destination it was for.
 
-        The destination MAC of the host's SYN is its next hop **only if
-        the SYN left the segment**. Without that test, a connection to
-        a file share, a domain controller, a print server or a local
-        proxy made that peer the gateway -- and because the ARP arm
-        then accepts no other sender, the real router could not be
-        found at all.
+        **The direction test used to be here and was unsound.** It
+        called every public address off-segment, so on a LAN routing
+        public IPv4 a SYN to a peer on the host's own subnet named that
+        peer as the gateway -- measured end to end, `default via <a
+        colleague's workstation>`. Telling a router from a peer needs
+        the candidate's *own* claimed address, which is in the ARP
+        capture and not in this one, so the decision belongs there:
+        `TestARouterIsToldFromAPeer` holds it.
 
-        Measured end to end on a real bridge with three namespaces, the
-        host's only connection in the window being to a colleague at
-        `10.20.3.58:445`: `default via 10.20.3.58` went in, the kernel
-        accepted it, `ip route get 1.1.1.1` answered `via 10.20.3.58`,
-        and `_phase` was `active` -- so `main.py` wrote
-        `trigger.taken(..., started=True)` and the journal said "the
-        next hop this host's own SYN was addressed to", which reads as
-        an observation because the other branch says "which is a
-        guess". The one-shot spent on a default route pointing at a
-        workstation, which is verbatim the harm the reader was written
-        to prevent.
-
-        Every fixture for this reader used `> 1.1.1.1.443`, so none of
-        them could see it.
+        What this reader owes its caller is the pair, and the
+        destination the candidate was addressed for.
         """
-        from software import nac_bypass as nac_mod
+        syn = ("02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype IPv4 "
+               "(0x0800), length 74: 10.20.3.57.53190 > 10.20.3.58.445: "
+               "Flags [S], length 0\n")
+        nac = _make_nac()
+        nac.implant_mac = "00:11:22:33:44:55"
+        mock_run.return_value = _completed(stdout=syn)
 
-        for destination, why in (
-                ("10.20.3.58.445", "a file share on the host's own /24"),
-                ("10.20.1.5.445", "a peer elsewhere in the same /22"),
-                ("192.168.9.9.3128", "a proxy on another private range"),
-                ("169.254.1.1.80", "a link-local address"),
-                ("127.0.0.1.8080", "the host's own loopback")):
-            with self.subTest(destination=destination):
-                syn = ("02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype "
-                       "IPv4 (0x0800), length 74: 10.20.3.57.53190 > %s: "
-                       "Flags [S], length 0\n" % destination)
-                nac = _make_nac()
-                nac.implant_mac = "00:11:22:33:44:55"
-                mock_run.return_value = _completed(stdout=syn)
-
-                victim, next_hop = nac._discover_from_a_syn()
-                self.assertEqual(victim, "02:00:00:00:00:57")
-                self.assertIsNone(
-                    next_hop,
-                    "%s was read as the host's next hop" % why)
+        victim, next_hop, dest = nac._discover_from_a_syn()
+        self.assertEqual(victim, "02:00:00:00:00:57")
+        self.assertEqual(next_hop, "02:00:00:00:00:58")
+        self.assertEqual(dest, "10.20.3.58",
+                         "the destination the candidate was addressed for "
+                         "is not passed on, so nothing downstream can tell "
+                         "a router from a peer")
 
     @patch("software.nac_bypass._run")
-    def test_a_later_syn_that_did_leave_names_the_next_hop(self, mock_run):
-        """Ten frames, not one, because the first is as likely to be local.
+    def test_ten_frames_are_captured_and_the_first_candidate_wins(
+            self, mock_run):
+        """One frame is not enough, and a later frame must not overwrite.
 
         A reader that gave up after the first SYN would fall back to the
         ARP guess whenever the host happened to open a local connection
-        first -- which on a workstation is most of the time.
+        first, which on a workstation is most of the time. And the
+        *first* candidate is the one the host's own default route
+        produced for its first off-segment destination; a later frame
+        overwriting it was a behaviour no fixture could tell apart,
+        because every one of them carried a single candidate.
         """
-        from software import nac_bypass as nac_mod
-
         syn = (
-            "02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype IPv4 "
-            "(0x0800), length 74: 10.20.3.57.53190 > 10.20.3.58.445: "
-            "Flags [S], length 0\n"
-            "02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype IPv4 "
-            "(0x0800), length 74: 10.20.3.57.53191 > 10.20.1.5.139: "
-            "Flags [S], length 0\n"
             "02:00:00:00:00:57 > 02:00:00:00:00:01, ethertype IPv4 "
-            "(0x0800), length 74: 10.20.3.57.53192 > 1.1.1.1.443: "
+            "(0x0800), length 74: 10.20.3.57.53190 > 1.1.1.1.443: "
+            "Flags [S], length 0\n"
+            "02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype IPv4 "
+            "(0x0800), length 74: 10.20.3.57.53191 > 8.8.8.8.443: "
             "Flags [S], length 0\n")
         nac = _make_nac()
         nac.implant_mac = "00:11:22:33:44:55"
         mock_run.return_value = _completed(stdout=syn)
 
-        victim, next_hop = nac._discover_from_a_syn()
-        self.assertEqual(victim, "02:00:00:00:00:57",
-                         "the host's MAC must come from its first frame, "
-                         "not from the one that happened to leave")
-        self.assertEqual(next_hop, "02:00:00:00:00:01")
+        victim, next_hop, dest = nac._discover_from_a_syn()
+        self.assertEqual(victim, "02:00:00:00:00:57")
+        self.assertEqual(next_hop, "02:00:00:00:00:01",
+                         "a later frame overwrote the first candidate")
+        self.assertEqual(dest, "1.1.1.1")
 
         command = mock_run.call_args[0][0]
         self.assertIn("-c 10", command,
-                      "one frame is not enough to find a SYN that left "
-                      "the segment")
+                      "one frame is not enough to find a SYN the host sent "
+                      "off its own segment")
 
     @patch("software.nac_bypass._run")
     def test_only_the_hosts_own_frames_may_name_a_next_hop(self, mock_run):
@@ -998,10 +1120,12 @@ class TestPhase2Discovery(unittest.TestCase):
         # `-Q in` filter admits anything arriving on the downstream
         # port, including a second device behind the host's switch. Only
         # the MAC the first frame named may name a next hop.
+        # The host's own first frame carries no addresses the reader can
+        # use -- a truncated line -- so the only candidate on offer is
+        # the *other* device's, and it must still be refused.
         syn = (
             "02:00:00:00:00:57 > 02:00:00:00:00:58, ethertype IPv4 "
-            "(0x0800), length 74: 10.20.3.57.53190 > 10.20.3.58.445: "
-            "Flags [S], length 0\n"
+            "(0x0800), length 74: truncated\n"
             "02:00:00:00:00:99 > 02:00:00:00:00:aa, ethertype IPv4 "
             "(0x0800), length 74: 10.20.3.99.53191 > 1.1.1.1.443: "
             "Flags [S], length 0\n")
@@ -1009,7 +1133,7 @@ class TestPhase2Discovery(unittest.TestCase):
         nac.implant_mac = "00:11:22:33:44:55"
         mock_run.return_value = _completed(stdout=syn)
 
-        victim, next_hop = nac._discover_from_a_syn()
+        victim, next_hop, _dest = nac._discover_from_a_syn()
         self.assertEqual(victim, "02:00:00:00:00:57")
         self.assertIsNone(next_hop,
                           "another device's gateway was read as the "
@@ -1041,7 +1165,7 @@ class TestPhase2Discovery(unittest.TestCase):
         nac.implant_mac = "00:11:22:33:44:55"
         mock_run.return_value = _completed(stdout=syn)
 
-        victim, next_hop = nac._discover_from_a_syn()
+        victim, next_hop, _dest = nac._discover_from_a_syn()
         self.assertEqual(victim, "02:aa:bb:cc:dd:01")
         self.assertEqual(next_hop, "02:00:00:00:00:01",
                          "a tagged SYN's addresses were not found, so the "
@@ -1065,7 +1189,7 @@ class TestPhase2Discovery(unittest.TestCase):
                 nac.implant_mac = "00:11:22:33:44:55"
                 mock_run.return_value = _completed(stdout=syn)
 
-                victim, next_hop = nac._discover_from_a_syn()
+                victim, next_hop, _dest = nac._discover_from_a_syn()
                 self.assertEqual(victim, "02:aa:bb:cc:dd:01")
                 self.assertIsNone(next_hop,
                                   "%s was read as the host's next hop" % why)
@@ -1959,6 +2083,70 @@ class TestTeardown(_TheBridgeAgrees):
         self.assertEqual(len(left), 1, "%r" % (left,))
         self.assertIn("arptables OUTPUT", left[0])
 
+    def test_a_previous_runs_snats_are_named_with_no_address_to_match(self):
+        """The hole was exactly where `victim_ip` is most often absent.
+
+        `victim_ip` is None whenever the ARP window carried no address,
+        which a quiet segment produces routinely -- and the reader
+        `continue`d past the `iptables` chain entirely, so the three
+        SNAT rules a *previous* process installed were invisible.
+        Measured over two processes on a real kernel: the first learned
+        `10.20.3.57` and installed them, was killed, and the second
+        restored with no address. The rules survived the climb **and**
+        the teardown; `_identity_rules_left` named the arptables residue
+        and not one word about them, `status` said `snat_ip: None`, and
+        the log said the bridge was transparent.
+
+        `docs/WAY_OUT.md` makes the opposite claim in so many words --
+        "that answer also catches a rule this implant installed and its
+        own teardown ledger did not know about, which is how three
+        `iptables` SNATs were once left rewriting every packet to an
+        authenticated workstation's address while the record said the
+        device was clean".
+
+        With no address to match, the question is the rule's **shape**.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = None
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-P POSTROUTING ACCEPT\n"
+                    "-A POSTROUTING -o br0 -p tcp -j SNAT "
+                    "--to-source 10.20.3.57:61000-62000\n"
+                    "-A POSTROUTING -o br0 -p icmp -j SNAT "
+                    "--to-source 10.20.3.57\n"})):
+            left = nac._identity_rules_left()
+
+        self.assertEqual(len(left), 2, "%r" % (left,))
+        for sentence in left:
+            self.assertIn("iptables nat POSTROUTING", sentence)
+            self.assertIn("10.20.3.57", sentence,
+                          "the rule's own text is not in the sentence, so "
+                          "an operator cannot see which address is being "
+                          "rewritten to")
+
+    def test_someone_elses_masquerade_is_not_named_without_an_address(self):
+        # The shape is `-j SNAT` **out of this bridge**, not everything
+        # in the chain: an operator's MASQUERADE for their own uplink,
+        # or a SNAT out of another interface, is not this rung's
+        # residue. Claiming it would be the same mistake the ledger
+        # exists to avoid, read backwards.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = None
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-P POSTROUTING ACCEPT\n"
+                    "-A POSTROUTING -o wlan0 -j MASQUERADE\n"
+                    "-A POSTROUTING -o wlan0 -j SNAT --to-source 10.9.9.9\n"
+                    "-A POSTROUTING -o br0 -j ACCEPT\n"})):
+            self.assertEqual(nac._identity_rules_left(), [])
+
     def test_empty_chains_leave_nothing_behind(self):
         # The ordinary teardown. A false residue here would make
         # `_stop_the_sequence` answer `failed` for every clean stop.
@@ -1993,10 +2181,20 @@ class TestTeardown(_TheBridgeAgrees):
                              "--mangle-mac-s 11:22:33:44:55:66\n"})):
             self.assertEqual(nac._identity_rules_left(), [])
 
-    def test_no_identity_means_no_chain_is_even_read(self):
-        # Nothing was ever written under an identity this object does
-        # not have, and searching for the string "None" would match a
-        # chain that merely mentions it.
+    def test_no_mac_means_the_mac_chains_are_not_read(self):
+        """Two kinds of chain, and only one of them has a shape to read.
+
+        Nothing was written under an identity this object does not
+        have, and searching for the string "None" would match a chain
+        that merely mentions it -- so a MAC chain with no MAC is not
+        read at all.
+
+        **The `iptables` chain is**, by shape: `victim_ip` is None
+        whenever the ARP window carried no address, and a previous
+        process's three SNATs are then the one residue nothing else can
+        see. An earlier form of this test required *every* chain to be
+        skipped, which is what made that hole invisible.
+        """
         from software import nac_bypass as nac_mod
 
         asked = []
@@ -2010,8 +2208,13 @@ class TestTeardown(_TheBridgeAgrees):
 
         with patch.object(nac_mod, "_run", read):
             self.assertEqual(nac._identity_rules_left(), [])
-        self.assertEqual(asked, [], "chains were read with no identity to "
-                                    "look for: %r" % (asked,))
+        self.assertEqual(
+            [cmd for cmd in asked if "iptables" not in cmd], [],
+            "a MAC chain was read with no MAC to look for: %r" % (asked,))
+        self.assertTrue(
+            [cmd for cmd in asked if "iptables -t nat -S" in cmd],
+            "the one chain that can be read by shape was skipped, which "
+            "is where a previous process's SNATs hide: %r" % (asked,))
 
     def test_a_tool_that_is_not_installed_claims_nothing(self):
         # `apply_rewrite_rules` runs the same binary, so a rule it could
@@ -4859,7 +5062,23 @@ class TestThePhaseIsWhatTheKernelAgreesTo(unittest.TestCase):
             self.addCleanup(patcher.stop)
         return recorded
 
-    def test_a_bridge_that_took_the_address_is_active(self):
+    def test_a_bridge_that_took_the_mac_is_spoofed_and_not_yet_active(self):
+        """Two statements, two phases, and they were one.
+
+        `"spoofed"` says the switch has seen the MAC move -- the
+        irreversible fact. `"active"` says the bridge also has an
+        address and a route to use the identity with, and `main.py`
+        reads *that* as the take: it writes
+        `trigger.taken(..., started=True)`, the one durable record, and
+        arms the restore to re-run the sequence at every boot.
+
+        This line used to set `"active"` one phase before
+        `configure_network`, whose DHCP arm runs for up to 90 s --
+        measured in a two-process run, the record was on the disk
+        saying `started: true` **3.9 s before** `_run_sequence` logged
+        that the sequence was being torn down rather than recorded as a
+        take.
+        """
         nac = _make_nac()
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         nac.implant_mac = "11:22:33:44:55:66"
@@ -4867,7 +5086,11 @@ class TestThePhaseIsWhatTheKernelAgreesTo(unittest.TestCase):
 
         nac.apply_rewrite_rules()
 
-        self.assertEqual(nac._phase, "active")
+        self.assertEqual(nac._phase, "spoofed")
+        self.assertNotEqual(
+            nac._phase, "active",
+            "main.py reads this phase as the take, and nothing has been "
+            "given an address yet")
 
     def test_a_bridge_that_did_not_is_not(self):
         nac = _make_nac()

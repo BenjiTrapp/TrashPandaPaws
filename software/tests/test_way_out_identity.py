@@ -495,6 +495,25 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._rewrite_attempted = True
                 self._installed = True
 
+            def spoof_the_mac(self):
+                """The MAC moved; nothing has an address yet.
+
+                **The phase the fake had no room for.** It set
+                `_rewrite_attempted`, `_installed` and
+                `_phase = "active"` in one step, so the two phases the
+                real sequence has -- the switch has seen the MAC move,
+                and the bridge can use the identity -- were collapsed
+                into one and the window between them was untestable.
+                `main.py` reads `"active"` as the take, and the real
+                `configure_network` runs for up to 90 s after the MAC
+                moves.
+                """
+                self.discover()
+                if self._running:
+                    self._rewrite_attempted = True
+                    self._installed = True
+                    self._phase = "spoofed"
+
             def become_active(self):
                 self.discover()
                 # As the real sequence does: a bypass that has been
@@ -912,6 +931,54 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             self.assertIsNone(poller())
             self.last.become_active_as("de:ad:be:ef:00:01")
             self.assertIsNotNone(poller())
+
+    def test_a_spoofed_mac_alone_is_not_recorded_as_a_take(self):
+        """The window between the MAC moving and the bridge being usable.
+
+        `main.py` reads `_phase == "active"` as the take and then writes
+        `trigger.taken(..., started=True)` -- the only durable record of
+        the irreversible move, which also arms the restore to re-run the
+        whole sequence at every boot. That phase used to be set one step
+        *before* `configure_network`, whose DHCP arm runs for up to 90 s,
+        so the 1 Hz poll landed inside that window every time. Measured
+        in a two-process run with the real `NACBypass`: the record was on
+        the disk saying `started: true` **3.9 seconds before**
+        `_run_sequence` logged that the sequence was "being torn down
+        rather than recorded as a take", and the record never changed.
+
+        The fake had no room for this either -- it set
+        `_rewrite_attempted`, `_installed` and `"active"` in one step,
+        collapsing the two phases the defect lives between.
+        """
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        self.beacon()._exec_egress("identity")
+        started = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(started)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.spoof_the_mac()
+            self.assertEqual(self.last._phase, "spoofed")
+
+            # The poll that lands inside the window.
+            self.assertIsNone(poller())
+            record = self.request()
+            self.assertFalse(
+                record.get("started"),
+                "the one durable record says the move worked while the "
+                "bridge has no address and no route: %r" % (record,))
+
+            # And once the sequence really finishes, it is a take.
+            self.last.become_active()
+            poller()
+
+        record = self.request()
+        self.assertTrue(record.get("started"),
+                        "a completed sequence was not recorded as a take, "
+                        "so this test would pass on a poller that records "
+                        "nothing at all")
 
     def test_a_sequence_that_takes_nothing_is_recorded_as_a_failure(self):
         # The defect this two-step exists for: `start()` returning was

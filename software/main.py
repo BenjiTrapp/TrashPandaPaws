@@ -233,7 +233,19 @@ def way_out_identity_poller(config):
     # never does, which is `nac_bypass`'s own documented failure mode and
     # is often *why* the port went quiet. Generous, and bounded, because
     # the answer is written into the one record of an irreversible move.
-    _SEQUENCE_DEADLINE = 180
+    #
+    # **Larger than the sequence's own worst case, which it was not.**
+    # The steps are fixed by `nac_bypass`'s own caps and do not grow
+    # with `discovery_timeout`: 10 s for the 802.1X pause, up to 30 s
+    # for the SYN capture, up to 60 s for the ARP capture, and up to
+    # `_NAC_DHCP_TIMEOUT` = 90 s for `dhclient -1` -- **190 s**. This
+    # was 180, so the poller recorded a failure while the sequence was
+    # still running, which is the same species as writing a success
+    # while it still was. Measured: a quiet host on a real bridge took
+    # 90 s in discovery alone once the SYN capture went to ten frames.
+    # `test_nac_bypass` computes the sum from those constants and fails
+    # if this stops covering it.
+    _SEQUENCE_DEADLINE = 240
 
     def poll():
         if attempt["bypass"] is not None:

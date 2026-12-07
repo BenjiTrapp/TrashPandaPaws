@@ -104,19 +104,38 @@ case "$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null)" in
     active|activating|reloading|deactivating) exit 0 ;;
 esac
 
-# The guard is the question, and it has **three** answers, not two.
-# `flock` exits 0 when nobody holds it, 1 when somebody does, and 73
-# when it cannot open the lock file at all -- a read-only or full
-# `/run`, a path replaced by a directory. `127` is bash's answer when
-# `flock` is not installed. An earlier form read every non-zero exit as
-# "a beacon is alive", so a guard it could not open silenced the
-# watchdog for good: measured, exit 73 and exit 127 both left the unit
-# `inactive` with the script answering 0.
+# **A guard that is not a file is not a guard.** Measured on
+# util-linux 2.38.1: `flock -n` on a path that is a **directory** exits
+# **0** -- "free" -- while `beacon_standalone.write_pid` opens the same
+# path `O_RDWR|O_CREAT` and fails with `EISDIR`. So the two readers of
+# one guard disagreed exactly there: this one said "restart it" and the
+# start could never succeed, every 300 s for the life of the
+# deployment, which is verbatim the 288-restarts-a-day footprint the
+# two previous shapes of this check were written to stop. Nothing a
+# watchdog does can fix it, so it says so once per run and stops.
+if [ -e "$GUARD" ] && [ ! -f "$GUARD" ]; then
+    logger -t raccoon-beacon-check \
+        "$GUARD is not a regular file, so no beacon can take the guard and \
+restarting cannot help" 2>/dev/null || true
+    exit 0
+fi
+
+# The guard is the question, and `flock` has **four** answers.
+# Measured, same util-linux: 0 when nobody holds it, 1 when somebody
+# does, 66 when the lock file's directory does not exist, and 73 when
+# it cannot be opened -- a read-only or full `/run`. `127` is bash's
+# answer when `flock` is not installed. An earlier form read every
+# non-zero exit as "a beacon is alive", so a guard it could not open
+# silenced the watchdog for good: measured, 73 and 127 both left the
+# unit `inactive` with this script answering 0. An earlier version of
+# this comment also named "a path replaced by a directory" as a 73; it
+# is a 0, and the test above is what that case needs.
 #
-# `beacon_standalone.write_pid` separates exactly these two on purpose
-# -- "a guard that cannot be written ... means 'start one and say so',
-# because a device with no beacon is a device with no way in" -- and
-# this follows that ruling rather than reversing it.
+# `beacon_standalone.write_pid` separates "held" from "cannot be
+# written" on purpose -- "a guard that cannot be written ... means
+# 'start one and say so', because a device with no beacon is a device
+# with no way in" -- and this follows that ruling rather than
+# reversing it.
 flock -n "$GUARD" -c true
 case $? in
     1)  exit 0 ;;                      # held: a beacon is alive

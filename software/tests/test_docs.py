@@ -1301,7 +1301,9 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
          "unknown -- and a device with no beacon is a device with no way "
          "in, which is the ruling `write_pid` makes about the same file"),
         ("inactive", None, True,
-         "`flock` is not installed, which bash answers with 127"),
+         "`flock` is not installed, which bash answers with 127 -- driven "
+         "with the stub directory as the whole PATH, because with "
+         "`/usr/bin` on it the real binary ran and created the guard"),
         ("active", 1, False, "it is running"),
         ("active", 0, False, "it is running and has not taken the "
                              "guard yet"),
@@ -1311,6 +1313,68 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
         ("deactivating", 0, False, "it is stopping"),
         ("reloading", 1, False, "it is reloading"),
     )
+
+    def _watchdog_guard(self, kind):
+        """What the check does when the guard path is not a regular file.
+
+        Measured on util-linux 2.38.1: `flock -n` on a **directory**
+        exits **0** -- "free" -- while `beacon_standalone.write_pid`
+        opens the same path `O_RDWR|O_CREAT` and fails with `EISDIR`. So
+        the two readers of one guard disagreed there, and this one said
+        "restart it" every 300 s for a start that can never succeed.
+        """
+        import subprocess
+        import tempfile
+
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+
+        with tempfile.TemporaryDirectory() as root:
+            guard = os.path.join(root, "guard")
+            if kind == "dir":
+                os.mkdir(guard)
+            elif kind == "file":
+                with open(guard, "w"):
+                    pass
+            check = os.path.join(root, "check")
+            with open(check, "w") as handle:
+                handle.write(body.replace(
+                    "GUARD=/run/raccoon-beacon.pid", "GUARD=%s" % guard))
+            os.chmod(check, 0o755)
+            log = os.path.join(root, "calls")
+            bin_dir = os.path.join(root, "bin")
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "systemctl"), "w") as handle:
+                handle.write(
+                    "#!/bin/bash\n"
+                    "echo \"$@\" >> %s\n"
+                    "case \"$1\" in show) echo inactive ;; esac\n"
+                    "exit 0\n" % log)
+            os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+            done = subprocess.run(
+                [check], capture_output=True, text=True,
+                env={"PATH": bin_dir + ":/usr/bin:/bin"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            try:
+                with open(log) as handle:
+                    return handle.read()
+            except OSError:
+                return ""
+
+    def test_a_guard_that_is_not_a_file_is_not_restarted_around(self):
+        self.assertIn("restart ", self._watchdog_guard("missing"),
+                      "a guard that does not exist yet is an ordinary "
+                      "first boot and must be restarted into")
+        self.assertIn("restart ", self._watchdog_guard("file"))
+        self.assertNotIn(
+            "restart ", self._watchdog_guard("dir"),
+            "a directory at the guard's path makes `flock` answer 'free' "
+            "and `write_pid` fail with EISDIR, so this restarts a start "
+            "that can never succeed -- 288 times a day, which is the "
+            "footprint the two previous shapes of this check were written "
+            "to stop")
 
     def _watchdog(self, state, flock_exit):
         """Run the installed check with `systemctl` and `flock` stubbed.
@@ -1349,9 +1413,19 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                 os.chmod(os.path.join(bin_dir, "flock"), 0o755)
             os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
 
+            # **`bin_dir` alone when the row says `flock` is absent.**
+            # With `/usr/bin` on the path the real `/usr/bin/flock` ran
+            # instead -- measured on a real install: `stderr` was empty
+            # where a missing binary prints "command not found", the
+            # guard file `/run/raccoon-beacon.pid` was **created** by
+            # it, and with a beacon holding that guard the row's own
+            # assertion failed. So the one row the table was added for
+            # was a function of the machine's `/run`, not of the script.
+            path = bin_dir if flock_exit is None \
+                else bin_dir + ":/usr/bin:/bin"
             done = subprocess.run(
                 [check], capture_output=True, text=True,
-                env={"PATH": bin_dir + ":/usr/bin:/bin"})
+                env={"PATH": path})
             self.assertEqual(done.returncode, 0,
                              "the check failed: %r" % done.stderr)
             try:

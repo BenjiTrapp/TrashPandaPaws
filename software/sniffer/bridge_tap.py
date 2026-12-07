@@ -237,6 +237,12 @@ class BridgeTap:
         """Start sniffing on the bridge interface."""
         self._running = True
         self._init_writers()
+        # **Cleared with the writers.** `_init_writers` makes new
+        # `PcapRotator` objects, and the set that suppresses a repeated
+        # warning survived them -- so after `watchdog._restart_capture`,
+        # which is the moment an operator most needs the line, the new
+        # writer's first failure was silent. Measured.
+        self._writers_that_failed.clear()
 
         combined_filter = self._build_filter()
         logger.info(
@@ -256,6 +262,29 @@ class BridgeTap:
         except PermissionError:
             logger.error("Capture requires root privileges")
             sys.exit(1)
+        except Exception as exc:
+            # **Everything else, because the thread dies here.** This
+            # caught `PermissionError` alone, and `sniff()` raises
+            # plenty besides -- measured with real scapy, an interface
+            # that is not there gives `ValueError: Interface
+            # 'doesnotexist0' not found !` and a device that vanished
+            # gives `OSError: [Errno 19] No such device`. The thread is
+            # created unguarded in `main.py` and re-created unguarded in
+            # `watchdog.py`, so the exception escaped into nothing,
+            # `_running` stayed True, and `check_bridge` -- which runs
+            # `brctl show` -- went on reading healthy. The device looked
+            # operational and collected nothing, and rung 4's whole
+            # premise is that the scout's evidence comes from this
+            # capture.
+            #
+            # `_running` is lowered so that the one thing which *can*
+            # see this -- a later `stop()`, and `status` -- is not told
+            # a capture is up.
+            self._running = False
+            logger.error(
+                "The capture on %s ended with %s, so this device is "
+                "collecting nothing; the bridge itself may still be up, "
+                "which is all check_bridge looks at", self.bridge, exc)
 
     def stop(self):
         """Stop capture and close writers.

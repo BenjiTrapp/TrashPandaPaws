@@ -234,8 +234,11 @@ class TestPacketDispatch(unittest.TestCase):
                 tap._packet_handler(http)
             self.assertIn("No space left", " ".join(logs.output))
 
-            # The other writers keep going, and the failing one is not
-            # tried again -- a full disk produces these a second.
+            # The other writers keep going. (A `dns` frame cannot reach
+            # the `http` writer at all, so this line says nothing about
+            # the failing one -- an earlier comment here claimed it was
+            # "not tried again", which the assertion eight lines below
+            # contradicts.)
             tap._packet_handler(dns)
             writers = {name: w for name, _, w in tap._writers}
             self.assertEqual(writers["dns"].write_packet.call_count, 1,
@@ -257,6 +260,106 @@ class TestPacketDispatch(unittest.TestCase):
                     28, "No space left on device")
                 with self.assertLogs("raccoon.bridge", level="ERROR"):
                     tap._packet_handler(http)
+
+    def test_the_silence_is_cleared_when_the_capture_restarts(self):
+        """The moment an operator most needs the line is after a recovery.
+
+        `_init_writers` makes new `PcapRotator` objects and the set that
+        suppresses a repeated warning survived them -- so after
+        `watchdog._restart_capture`, which runs `stop()` then
+        `start_capture()` on the **same** `BridgeTap`, the new writer's
+        first failure was silent. Measured.
+        """
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            tap._init_writers()
+            tap._running = True
+            for name, _port_filter, writer in tap._writers:
+                if name == "http":
+                    writer.write_packet = MagicMock(
+                        side_effect=OSError(28, "No space left on device"))
+
+            http = Ether() / IP() / TCP(dport=80)
+            with self.assertLogs("raccoon.bridge", level="ERROR"):
+                tap._packet_handler(http)
+            self.assertEqual(tap._writers_that_failed, {"http"})
+
+            # **What the watchdog does, through the real
+            # `start_capture`.** An earlier form of this called
+            # `clear()` itself, which is the production line's job --
+            # so removing that line survived its own mutation.
+            from software.sniffer import bridge_tap as bridge_mod
+
+            tap.stop()
+            with patch.object(bridge_mod, "sniff", lambda **_kwargs: None):
+                tap.start_capture()
+            self.assertEqual(
+                tap._writers_that_failed, set(),
+                "the suppression survived the restart, so the new "
+                "writer's first failure is silent")
+
+            # And the new writer's first failure is said.
+            tap._running = True
+            for name, _port_filter, writer in tap._writers:
+                if name == "http":
+                    writer.write_packet = MagicMock(
+                        side_effect=OSError(5, "I/O error"))
+            with self.assertLogs("raccoon.bridge", level="ERROR") as logs:
+                tap._packet_handler(http)
+            self.assertIn("I/O error", " ".join(logs.output))
+
+    def test_a_capture_that_raises_lowers_the_running_flag(self):
+        """`start_capture` caught `PermissionError` and nothing else.
+
+        Measured with real scapy: an interface that is not there gives
+        `ValueError: Interface 'doesnotexist0' not found !`, and a
+        device that vanished gives `OSError: [Errno 19] No such
+        device`. The thread is created unguarded in `main.py` and
+        re-created unguarded in `watchdog.py`, so the exception escaped
+        into nothing, `_running` stayed True, and `check_bridge` --
+        which runs `brctl show` -- went on reading healthy. The device
+        looked operational and collected nothing, and rung 4's premise
+        is that the scout's evidence comes from this capture.
+        """
+        from software.sniffer import bridge_tap as bridge_mod
+        from software.sniffer.bridge_tap import BridgeTap
+
+        for error in (ValueError("Interface 'doesnotexist0' not found !"),
+                      OSError(19, "No such device")):
+            with self.subTest(error=type(error).__name__):
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    config = _make_config(capture_dir=tmpdir)
+                    tap = BridgeTap(config)
+                    with patch.object(bridge_mod, "sniff",
+                                      side_effect=error):
+                        with self.assertLogs("raccoon.bridge",
+                                             level="ERROR") as logs:
+                            tap.start_capture()
+                    self.assertFalse(
+                        tap._running,
+                        "the capture thread died with the flag still up, "
+                        "so nothing can tell this from a live capture")
+                    self.assertIn("collecting nothing",
+                                  " ".join(logs.output))
+
+    def test_a_permission_error_still_ends_the_process(self):
+        # The one case that is not recoverable and never was: without
+        # root there is no capture on any interface, and exiting is
+        # what tells the operator why.
+        from software.sniffer import bridge_tap as bridge_mod
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            with patch.object(bridge_mod, "sniff",
+                              side_effect=PermissionError(1, "nope")):
+                with self.assertLogs("raccoon.bridge", level="ERROR"):
+                    with self.assertRaises(SystemExit):
+                        tap.start_capture()
 
     def test_no_file_is_opened_after_stop(self):
         """scapy calls `prn` before `stop_filter`, so one frame follows stop().
