@@ -322,45 +322,62 @@ decorative — a tint on one tick box — and not because it was a colour.
 
 This repository has worked around a family of tests for weeks by calling
 them load-sensitive: `test_egress_verbs.TestTheCarrierVerb`,
-`test_gsocket_carrier.TestLifecycle`, `test_gsocket_server.
-TestTheCarrierSupervisor` and their neighbours fail in a busy run and
-pass in a quiet one, and every round so far has recorded that as
-timing and moved on. It is not load. **Measured on 2026-12-07:**
+`test_gsocket_carrier.TestLifecycle`, `test_gsocket_leg`,
+`test_gsocket_server.TestTheCarrierSupervisor` and
+`test_tunnel_endpoint.TestAShellSession` fail in a busy run and pass in a
+quiet one, and every round so far has recorded that as timing and moved
+on. The proximate cause is narrower than load. **Measured on
+2026-12-07:**
 
-| Execution | Time |
-|---|---|
-| first run of a freshly written script in a fresh temp directory | **18.370 s** |
-| the same file, second run | 0.005 s |
-| a new file in the now-warm directory, first run | 0.104 s |
+| Execution | `syspolicyd` | Time |
+|---|---|---|
+| first script ever written to a fresh temp directory | 38–58 % CPU | **18.370 s** |
+| the same file again | — | 0.005 s |
+| a new file, same directory | — | 0.104 s |
+| a new file in a **new** directory, once that daemon was quiet | 5.4 % | 0.096–0.153 s |
 
-`/usr/libexec/syspolicyd` was at 38.6 % CPU while that was measured.
-macOS evaluates a newly written executable the first time it is
-executed, and in a cold temp directory on a busy machine that evaluation
-took eighteen seconds. Each of these tests writes a fresh stand-in
-binary and then waits **five** seconds for it to run and exit, which is
-a generous bound against anything except a notarisation check.
+macOS assesses a newly written executable the first time it runs. While
+`/usr/libexec/syspolicyd` is busy that assessment took **eighteen
+seconds**; once it was idle, the same thing took a tenth of one. Each of
+these tests writes a fresh stand-in binary and then waits **five**
+seconds for it to run and exit — a generous bound against anything
+except a policy evaluation.
 
 That explains every observation the "load" story could not:
 
 * the test fails **alone** and passes **inside the full suite** — the
-  inverse of a load symptom. Alone, its temp directory is cold; by the
-  time the suite reaches it, an earlier test has paid the check.
+  inverse of a load symptom. Alone, it is the first spawn of the run and
+  pays the assessment; by the time a full suite reaches it, an earlier
+  test has paid it.
 * driving the same fixture by hand passed, because the probe happened to
   execute the script once directly before handing it to the carrier, so
   the carrier's spawn was the second execution.
 * `main` at `50d5017`, with none of this round's changes, fails the same
-  three tests identically, individually, under the same load.
+  tests identically, individually, under the same conditions.
+* and decisively: with that daemon back at 5.4 % CPU, **all 101 tests of
+  the whole family pass in 35.7 seconds** — the same binaries, the same
+  branch, the same five-second bounds.
 
-**Ruling: not fixed here.** The honest fix is in those tests — warm the
-directory in `setUp`, or execute the stand-in once before the assertion
-that times it — and that is somebody else's round: these tests belong to
-the gsocket carrier work, the defect is in their fixtures and not in
-their subject, and a look round that reached into them would be changing
-another round's promises on the strength of one machine's policy daemon.
-**Cost if wrong:** the family keeps failing on busy macOS hosts and
-keeps being written off as load, which is what this paragraph exists to
-stop. It is worth its own small round, and the measurement above is all
-it needs.
+**Ruling: not fixed here.** The honest fix is in those tests — spawn the
+stand-in once in `setUp` before anything times it, which pays the
+assessment outside the assertion — and that is somebody else's round:
+the tests belong to the gsocket carrier work, the defect is in their
+fixtures rather than in their subject, and a look round that reached into
+them would be rewriting another round's promises on the strength of one
+machine's policy daemon. **Cost if wrong:** the family keeps failing on
+busy macOS hosts and keeps being written off as load, which is what this
+paragraph exists to stop. It is worth its own small round, and the table
+above is all it needs.
+
+### Correction to the first version of this entry
+
+Written first as "macOS evaluates a newly written executable the first
+time it is executed", which read as a cost paid per file and would mean
+every one of these tests is unfixable on a Mac. The follow-up measurement
+— six fresh directories, each 0.1 s — showed it is a one-time cold start
+of that daemon, not a per-file toll. Which is why the fix above is cheap
+and why the family is green again without a line of code changing.
+
 
 `24_automated_attack_button.png` is shot by the storyboard, committed,
 and shown by no document: 65 figure references across the markdown and
