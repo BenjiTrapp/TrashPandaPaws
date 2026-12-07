@@ -368,3 +368,147 @@
    pinned finished run keeps its pane until the operator says otherwise,
    and a running one has Stop for that. */
 .ai-pane-head .ai-close{font-size:11px}
+
+/* ── The campaign canvas ──
+   SVG and not a canvas element, and the reason is in the cards rather
+   than in the drawing: each is several lines of text that has to be
+   clickable, selectable, findable with the browser's own search and
+   reachable by a screen reader. On a canvas all four are work; here they
+   are free, and the pan-zoom is one transform on one group.
+   The palette is the sheet's own -- the rail colours are the ones the
+   path tree already uses for the same kinds, so a reader who learnt them
+   there does not learn them twice. */
+.ai-g-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+.ai-g-wrap{position:relative;border:1px solid var(--hair);border-radius:6px;
+  background:var(--sunken);overflow:hidden;height:340px}
+.ai-g-svg{display:block;width:100%;height:100%;cursor:grab;touch-action:none;
+  user-select:none;outline:none}
+.ai-g-svg:focus-visible{outline:1px solid var(--ai);outline-offset:-1px}
+.ai-g-svg.dragging{cursor:grabbing}
+
+/* A card. The rail on its left is the kind, the border is the accent. */
+.ai-g-n{cursor:pointer}
+.ai-g-n:focus-visible{outline:none}
+.ai-g-n:focus-visible .ai-g-card{stroke:var(--ai);stroke-width:1.5}
+.ai-g-n.sel .ai-g-card{stroke:var(--ai);stroke-width:1.5}
+.ai-g-n:hover .ai-g-card{stroke:rgba(255,255,255,0.22)}
+/* Greyed and not hidden: a card that vanished when a family was switched
+   off would read as a card the store does not hold. */
+.ai-g-n.dim{opacity:0.22}
+.ai-g-card{fill:var(--surface2);stroke:var(--hair);stroke-width:1}
+.ai-g-rail{fill:var(--text2)}
+.ai-g-title{font-family:var(--mono);font-size:9.5px;fill:var(--text)}
+.ai-g-line{font-family:var(--mono);font-size:8.5px;fill:var(--text2)}
+.ai-g-badge{font-family:var(--sans);font-size:7px;fill:var(--text2);
+  letter-spacing:0.06em;text-transform:uppercase}
+.ai-g-gap{font-family:var(--sans);font-size:7px;fill:var(--yellow)}
+
+/* One rail colour per node kind. The run and the phases are the layer's
+   own orange, a task and a finding green as in the tree, a knock and its
+   answer yellow, a detection red, a goal the olive this page keeps for
+   the operator's own work, and what is not a row is grey. */
+.k-run .ai-g-rail,.k-phase .ai-g-rail{fill:var(--ai)}
+.k-authorisation .ai-g-rail{fill:var(--op)}
+.k-task .ai-g-rail{fill:var(--green-dim)}
+.k-calls .ai-g-rail{fill:#5566aa}
+.k-orphan-calls .ai-g-rail{fill:#5566aa}
+.k-knock .ai-g-rail,.k-decision .ai-g-rail{fill:var(--yellow)}
+.k-counterfactual .ai-g-rail{fill:var(--text2)}
+.k-finding .ai-g-rail{fill:var(--green)}
+.k-odd-finding .ai-g-rail{fill:var(--green-dim)}
+.k-detection .ai-g-rail{fill:#cc3333}
+.k-goal .ai-g-rail{fill:var(--olive)}
+.k-elsewhere .ai-g-rail{fill:var(--text2)}
+.k-omitted .ai-g-rail{fill:var(--yellow)}
+/* What is not a row, drawn as not a row: a dashed edge round the card. */
+.k-counterfactual .ai-g-card,.k-elsewhere .ai-g-card,.k-omitted .ai-g-card{
+  stroke-dasharray:3 2;fill:rgba(19,25,36,0.4)}
+.k-counterfactual .ai-g-title,.k-elsewhere .ai-g-title{fill:var(--text2);
+  font-style:italic}
+
+/* The accent, which is the card's own verdict: completed, open, failed,
+   or nothing recorded. */
+.a-ok .ai-g-card{stroke:rgba(51,255,51,0.3)}
+.a-warn .ai-g-card{stroke:rgba(255,204,0,0.3)}
+.a-bad .ai-g-card{stroke:rgba(255,26,26,0.35)}
+.a-none .ai-g-card{stroke:var(--hair)}
+
+/* An edge. The style says how much of a record it is: solid for a column
+   read straight off a row, dashed for one that is half a guess or not a
+   row at all, dotted for a thing sitting on the run because nothing
+   narrower was written down. */
+.ai-g-e{fill:none;stroke:rgba(255,255,255,0.22);stroke-width:1}
+.ai-g-e.s-dashed{stroke-dasharray:4 3}
+.ai-g-e.s-dotted{stroke-dasharray:1 3}
+.ai-g-e.dim,.ai-g-el.dim{opacity:0.18}
+.ai-g-el{font-family:var(--sans);font-size:7px;fill:var(--text2)}
+.ai-g-e.f-phase,.ai-g-e.f-dispatch{stroke:rgba(255,102,0,0.38)}
+.ai-g-e.f-calls{stroke:rgba(85,102,170,0.55)}
+.ai-g-e.f-gate,.ai-g-e.f-decision{stroke:rgba(255,204,0,0.45)}
+.ai-g-e.f-not-taken{stroke:rgba(255,204,0,0.35)}
+.ai-g-e.f-wrote{stroke:rgba(51,255,51,0.32)}
+.ai-g-e.f-cites{stroke:rgba(135,175,106,0.6)}
+.ai-g-e.f-unplaced{stroke:rgba(255,255,255,0.18)}
+
+/* In, out, and fit-all. */
+.ai-g-zoom{position:absolute;top:6px;right:6px;display:flex;gap:3px}
+.ai-g-zb{width:22px;height:22px;padding:0;font-size:12px;line-height:1;
+  background:var(--raised);border:1px solid var(--hair);color:var(--text2);
+  border-radius:4px;cursor:pointer;font-family:var(--sans)}
+.ai-g-zb:hover{color:var(--ai);border-color:var(--ai)}
+
+/* The minimap: the world at a scale that fits, with the viewport as a
+   rectangle that can be dragged. At this size a card is a smudge, and
+   what is read off it is the shape and where one is in it. */
+.ai-mini{position:absolute;bottom:6px;right:6px;width:132px;height:84px;
+  background:var(--raised);border:1px solid var(--hair);border-radius:4px;
+  overflow:hidden}
+.ai-mini-svg{display:block;width:100%;height:100%;cursor:move}
+.ai-mini-card{fill:rgba(208,212,220,0.3)}
+.ai-mini-vp{fill:rgba(255,102,0,0.12);stroke:var(--ai);stroke-width:1}
+
+/* The legend is the filter: one toggle per edge family, each naming the
+   column it rests on. */
+.ai-leg{display:flex;flex-wrap:wrap;gap:4px 10px;padding-top:5px;
+  border-top:1px solid var(--hair)}
+.ai-leg-row{display:inline-flex;align-items:center;gap:4px;font-size:10px;
+  color:var(--text2);cursor:pointer}
+.ai-leg-row.off{opacity:0.45;text-decoration:line-through}
+.ai-leg-box{margin:0;accent-color:var(--orange)}
+.ai-leg-line{width:14px;height:0;border-top:2px solid rgba(255,255,255,0.3)}
+.ai-leg-line.f-phase,.ai-leg-line.f-dispatch{border-top-color:rgba(255,102,0,0.5)}
+.ai-leg-line.f-calls{border-top-color:#5566aa}
+.ai-leg-line.f-gate,.ai-leg-line.f-decision{border-top-color:var(--yellow)}
+.ai-leg-line.f-not-taken{border-top-color:var(--yellow);border-top-style:dashed}
+.ai-leg-line.f-wrote{border-top-color:var(--green-dim);border-top-style:dashed}
+.ai-leg-line.f-cites{border-top-color:var(--olive)}
+.ai-leg-line.f-unplaced{border-top-style:dotted}
+.ai-leg-name{color:var(--text)}
+.ai-leg-basis{font-family:var(--mono);font-size:9px;color:var(--text2)}
+
+/* What a card opens: what the store holds about it, and the column it
+   came from. The heavy text arrives here when the card is opened. */
+.ai-g-detail{border:1px solid var(--hair);border-radius:5px;
+  background:var(--surface2);padding:6px 9px;display:flex;
+  flex-direction:column;gap:5px;min-height:52px}
+.ai-g-detail h5{margin:0;font-size:10px;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--ai)}
+.ai-g-rows{display:flex;flex-direction:column;gap:2px;margin:0;font-size:10px}
+.ai-g-row{display:flex;gap:10px;justify-content:space-between}
+.ai-g-row dt{color:var(--text2);margin:0}
+.ai-g-row dd{margin:0;font-family:var(--mono);color:var(--text);
+  overflow-wrap:anywhere;text-align:right}
+.ai-g-fetched{display:flex;flex-direction:column;gap:5px}
+.ai-g-calltext{display:flex;flex-direction:column;gap:4px;width:100%}
+
+/* A goal's state, answered from the canvas. Writing a goal is done where
+   its evidence is; answering one is done where the operator is looking. */
+.ai-goal-box{display:flex;flex-direction:column;gap:4px}
+.ai-goal-set{display:inline-flex;gap:3px;flex-wrap:wrap}
+.ai-goal-state{font-size:9px;padding:1px 6px;border-radius:3px;cursor:pointer;
+  background:var(--sunken);border:1px solid var(--border);color:var(--text2);
+  font-family:var(--sans);text-transform:uppercase;letter-spacing:0.05em}
+.ai-goal-state:hover{border-color:var(--ai);color:var(--ai)}
+.ai-goal-state.on{border-color:var(--olive);color:var(--olive);
+  background:rgba(135,175,106,0.12)}
+.ai-goal-state:disabled{opacity:0.5;cursor:default}

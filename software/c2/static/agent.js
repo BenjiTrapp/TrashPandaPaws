@@ -669,7 +669,14 @@ async function pollView(){
   // DOM, which takes the caret with it; a triage note is typed a word at
   // a time and a search box a letter at a time, and neither should have
   // to race a timer.
-  if(host.contains(document.activeElement)){
+  //
+  // A field, and not any focused element: the canvas's own <svg> takes
+  // focus so the arrow keys can pan it, and a canvas that stopped
+  // following the run the moment it was clicked would be the one tab
+  // that did not.
+  const focused = document.activeElement;
+  if(focused && host.contains(document.activeElement)
+     && ["INPUT", "TEXTAREA", "SELECT"].indexOf(focused.tagName) >= 0){
     return {ok: true, status: 200, data: null};
   }
   return await loadView(A.paneView, host);
@@ -1220,16 +1227,17 @@ function onClosePane(){
 // Nothing is placed by timestamp to cover for a missing column, because a
 // view that guessed would be read as one that knew.
 
-const TABS = ["stream", "path", "findings", "llm"];
+const TABS = ["stream", "path", "findings", "llm", "graph"];
 
 const TAB_LABELS = {stream: "Stream", path: "Path", findings: "Findings",
-                    llm: "LLM"};
+                    llm: "LLM", graph: "Graph"};
 
 const TAB_HELP = {
   stream: "every event the campaign emitted, as it arrives",
   path: "run, phase, task and the model calls each task spent",
   findings: "every finding with its evidence, its proof basis and your triage",
   llm: "what the model cost, which link answered, and against which budget",
+  graph: "the campaign as a canvas: typed cards, labelled edges and the goals you set",
 };
 
 // Mirrors queries.TRIAGE_STATUSES. Not a convenience copy: a test
@@ -1247,8 +1255,20 @@ const TRIAGE_HELP = {
   "reported": "written into the deliverable",
 };
 
-const FINDING_GROUPS = ["host", "phase", "type", "proof", "run"];
+// Mirrors queries.GOAL_STATES, and in its order. Not a convenience copy:
+// a test compares the two lists, so a state added in Python and not here
+// fails the suite rather than producing a control that submits a value
+// the service refuses.
+const GOAL_STATES = ["open", "met", "missed", "abandoned"];
 
+const GOAL_HELP = {
+  "open": "set, and not yet answered",
+  "met": "you say it was reached, and the rows you cited are why",
+  "missed": "you say it was not reached",
+  "abandoned": "no longer wanted; kept so the record shows it was dropped",
+};
+
+const FINDING_GROUPS = ["host", "phase", "type", "proof", "run"];
 const GROUP_LABELS = {host: "by host", phase: "by phase", type: "by type",
                       proof: "by proof basis", run: "by campaign"};
 
@@ -1265,6 +1285,14 @@ const CSV_COLUMNS = ["id", "run_id", "host", "finding_type", "proof_basis",
 // while the panel shows the whole store's findings, and a single state
 // object would have the two overwriting each other's filter.
 
+// The canvas's own state. Here and not in the DOM for the reason the
+// notes are: the view is rebuilt by its own poll, and a transform read
+// back out of an attribute would be whatever the last redraw wrote.
+function newGraphState(){
+  return {cam: null, off: {}, sel: null, hash: "", detail: null,
+          fetched: {}, busy: {}};
+}
+
 function newView(rid, kind){
   return {rid: rid, kind: kind, data: null, error: "", loading: false,
           group: "host",
@@ -1274,6 +1302,7 @@ function newView(rid, kind){
           // by every filter change, and a note read back out of the input
           // would be lost on the next redraw.
           notes: {},
+          graph: newGraphState(),
           open: {}, triaging: {}, call: null, callBody: null,
           scrollToCall: false, panel: false};
 }
@@ -1359,6 +1388,15 @@ function setTab(tab){
 
 function renderView(v, host){
   if(!host) return;
+  // The canvas is the one view that can decline a redraw: its answer
+  // carries a content hash, and a campaign between dispatches is most
+  // polls. A rebuild that changed nothing would still have thrown away
+  // the selection and the viewport.
+  if(v.kind === "graph" && v.data && !v.error
+     && !graphShouldDraw(v.graph, v.data,
+                         !!host.querySelector(".ai-g-svg"))){
+    return;
+  }
   host.textContent = "";
   host.appendChild(viewBar(v, host));
   // After the bar, because that is what carries the strip: marking a tab
@@ -1378,6 +1416,7 @@ function renderView(v, host){
   host.appendChild(body);
   if(v.kind === "path") drawPath(v, body);
   else if(v.kind === "findings") drawFindings(v, body, host);
+  else if(v.kind === "graph") drawGraph(v, body, host);
   else drawLlm(v, body, host);
 }
 
@@ -1392,9 +1431,10 @@ function viewBar(v, host){
       v.data = null;
       v.call = null;
       v.callBody = null;
+      v.graph = newGraphState();
       markTabs(host, kind);
       loadView(v, host).catch(report);
-    }, ["path", "findings", "llm"]));
+    }, ["path", "findings", "llm", "graph"]));
     bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
       text: "Refresh", title: "Read the campaign store again",
       onclick: function(){ loadView(v, host).catch(report); }}));
@@ -1611,6 +1651,611 @@ function graphFitAll(world, vw, vh){
   const k = Math.min(vw / w, vh / h);
   const s = Math.min(GRAPH_ZOOM.max, isFinite(k) && k > 0 ? k : 0.01);
   return {s: s, x: (vw - w * s) / 2, y: (vh - h * s) / 2};
+}
+
+// Whether the canvas has to be rebuilt at all.
+//
+// The layout answer carries a content hash, and the tab rides the same
+// four-second poll the other three do. An unchanged hash is a poll that
+// costs one request and touches no DOM; a rebuild that changed nothing
+// would still have thrown away the selection and the viewport.
+function graphShouldDraw(state, layout, mounted){
+  if(!layout) return false;
+  if(!mounted) return true;
+  return !state || state.hash !== layout.hash;
+}
+
+// The operator's viewport, kept across a redraw.
+//
+// A world that grew because a task was dispatched does not refit: a refit
+// moves what someone was reading, and the one thing worse than a stale
+// drawing is a drawing that jumps.
+function graphCamFor(state, layout, vw, vh){
+  const cam = state && state.cam;
+  if(cam && isFinite(cam.s) && isFinite(cam.x) && isFinite(cam.y)) return cam;
+  return graphFitAll(layout && layout.world, vw, vh);
+}
+
+// The focus order: left to right by rank, then down a rank in row order,
+// which is the order the layout stacks them in. Tabbing through a canvas
+// that jumped between ranks would be worse than no keyboard at all.
+function graphTabOrder(layout){
+  return ((layout && layout.nodes) || []).slice().sort(function(a, b){
+    return a.x - b.x || a.y - b.y || (a.id < b.id ? -1 : 1);
+  }).map(function(n){ return n.id; });
+}
+
+// ── The campaign canvas: the thin builder ──
+//
+// Everything above decided *what* is drawn. This turns a draw list into
+// SVG and wires the controls, and it is kept deliberately thin: text goes
+// in through `textContent` and nothing else, because a node's title
+// carries hostnames, finding data and command excerpts -- strings from
+// the target network -- and this file has never let those near innerHTML.
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+// The smallest zoom at which an edge's label is still worth reading.
+// Below it the labels are dropped rather than drawn as grey mush.
+const GRAPH_LABEL_ZOOM = 0.62;
+
+const GRAPH_MINI = {w: 132, h: 84};
+
+function svgEl(tag, attrs, text){
+  const el = document.createElementNS(SVG_NS, tag);
+  const a = attrs || {};
+  Object.keys(a).forEach(function(key){
+    if(a[key] == null || a[key] === false) return;
+    el.setAttribute(key, a[key] === true ? "" : a[key]);
+  });
+  if(text != null) el.textContent = text;
+  return el;
+}
+
+function drawGraph(v, body, host){
+  const layout = v.data;
+  const g = v.graph;
+  body.appendChild(graphBar(v, host));
+
+  const svg = svgEl("svg", {class: "ai-g-svg", tabindex: "0",
+                            role: "group",
+                            "aria-label": "The campaign as a canvas"});
+  const mini = svgEl("svg", {class: "ai-mini-svg",
+                             viewBox: "0 0 " + GRAPH_MINI.w + " "
+                                      + GRAPH_MINI.h});
+  const wrap = h("div", {class: "ai-g-wrap"});
+  wrap.appendChild(svg);
+  wrap.appendChild(h("div", {class: "ai-g-zoom"},
+    h("button", {type: "button", class: "ai-g-zb", text: "+",
+                 title: "Zoom in", onclick: function(){ graphZoomBy(v, 1.25); }}),
+    h("button", {type: "button", class: "ai-g-zb", text: "\u2212",
+                 title: "Zoom out", onclick: function(){ graphZoomBy(v, 1 / 1.25); }}),
+    h("button", {type: "button", class: "ai-g-zb", text: "\u25A1",
+                 title: "Fit the whole campaign",
+                 onclick: function(){ graphFit(v); }})));
+  const miniBox = h("div", {class: "ai-mini"});
+  miniBox.appendChild(mini);
+  wrap.appendChild(miniBox);
+  body.appendChild(wrap);
+
+  const detail = h("div", {class: "ai-g-detail"});
+  body.appendChild(graphLegend(v, host));
+  body.appendChild(detail);
+
+  // The elements the repaint writes into. Held on the view's state for
+  // the same reason the transform is: the poll rebuilds this host, and a
+  // repaint has to find its own canvas rather than query the document.
+  g.el = {svg: svg, mini: mini, detail: detail, host: host};
+  g.view = v;
+
+  svg.addEventListener("mousedown", guard(function(e){ graphDrag(v, e); }));
+  svg.addEventListener("wheel", guard(function(e){
+    e.preventDefault();
+    const box = svg.getBoundingClientRect();
+    g.cam = graphZoomAt(graphCam(v), e.clientX - box.left,
+                        e.clientY - box.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
+    graphPaint(v);
+  }), {passive: false});
+  svg.addEventListener("keydown", guard(function(e){ graphKeys(v, e); }));
+  mini.addEventListener("mousedown", guard(function(e){ graphMiniDrag(v, e); }));
+
+  graphPaint(v);
+  graphDetailFill(v);
+
+  const hit = [];
+  (layout.nodes || []).forEach(function(n){ if(n.gap) hit.push(n.gap); });
+  (layout.edges || []).forEach(function(e){ if(e.gap) hit.push(e.gap); });
+  const footer = gapFooter(layout, hit);
+  if(footer) body.appendChild(footer);
+}
+
+function graphBar(v, host){
+  const layout = v.data || {};
+  const counts = {};
+  (layout.nodes || []).forEach(function(n){
+    counts[n.kind] = (counts[n.kind] || 0) + 1;
+  });
+  const bar = h("div", {class: "ai-g-bar"},
+    h("span", {class: "ai-v-sum",
+      text: (layout.nodes || []).length + " card(s) \u00B7 "
+            + (layout.edges || []).length + " edge(s) \u00B7 "
+            + (counts.goal || 0) + " goal(s)"}),
+    h("span", {class: "ai-note",
+      text: "drag to pan \u00B7 wheel to zoom \u00B7 click a card \u00B7 "
+            + "0 fits, + and \u2212 zoom, arrows pan"}));
+  if(v.rid != null){
+    bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
+      text: "Every campaign", title: "The goals that cite across campaigns",
+      onclick: function(){ graphOpenRun(v, host, null); }}));
+  }
+  return bar;
+}
+
+// The legend is the filter: one toggle per edge family, each naming the
+// column it rests on. Switching one off hides its edges and greys the
+// cards nothing then reaches -- greyed and not hidden, because a card
+// that vanished would read as a card the store does not hold.
+function graphLegend(v, host){
+  const box = h("div", {class: "ai-leg"});
+  ((v.data && v.data.families) || []).forEach(function(family){
+    const input = h("input", {type: "checkbox", class: "ai-leg-box"});
+    input.checked = !v.graph.off[family.id];
+    input.addEventListener("change", guard(function(){
+      if(input.checked) delete v.graph.off[family.id];
+      else v.graph.off[family.id] = true;
+      label.classList.toggle("off", !input.checked);
+      graphPaint(v);
+    }));
+    const label = h("label", {class: "ai-leg-row",
+                              title: family.label + " \u2014 " + family.basis},
+      input,
+      h("span", {class: "ai-leg-line f-" + family.id}),
+      h("span", {class: "ai-leg-name", text: family.label}),
+      h("code", {class: "ai-leg-basis", text: family.basis}));
+    if(!input.checked) label.classList.add("off");
+    box.appendChild(label);
+  });
+  return box;
+}
+
+function graphCam(v){
+  const el = v.graph.el && v.graph.el.svg;
+  const vw = (el && el.clientWidth) || 640;
+  const vh = (el && el.clientHeight) || 360;
+  return graphCamFor(v.graph, v.data, vw, vh);
+}
+
+// One repaint: the draw list into the group that carries the transform,
+// and the minimap beside it. The chrome is not rebuilt, so a legend
+// toggle costs the cards and nothing else.
+function graphPaint(v){
+  const el = v.graph.el;
+  if(!el || !el.svg || !v.data) return;
+  const cam = v.graph.cam = graphCam(v);
+  const list = graphDrawList(v.data, v.graph);
+  const order = graphTabOrder(v.data);
+  const cards = {};
+  list.nodes.forEach(function(n){ cards[n.id] = n; });
+
+  el.svg.textContent = "";
+  const group = svgEl("g", {transform: "translate(" + cam.x + "," + cam.y
+                                       + ") scale(" + cam.s + ")"});
+  list.edges.forEach(function(e){
+    group.appendChild(svgEl("path", {class: e.cls, d: e.d}));
+  });
+  if(cam.s >= GRAPH_LABEL_ZOOM){
+    list.labels.forEach(function(label){
+      group.appendChild(svgEl("text", {class: label.cls, x: label.x,
+                                       y: label.y,
+                                       "text-anchor": label.anchor},
+                              label.text));
+    });
+  }
+  order.forEach(function(id){
+    const n = cards[id];
+    if(n) group.appendChild(graphCard(v, n));
+  });
+  el.svg.appendChild(group);
+  graphMini(v, cam);
+  v.graph.hash = v.data.hash || "";
+}
+
+function graphCard(v, n){
+  const card = svgEl("g", {class: n.cls, tabindex: "0", role: "button",
+                           "aria-label": n.badge + ": " + n.title});
+  card.appendChild(svgEl("rect", {class: "ai-g-card", x: n.x, y: n.y,
+                                  width: n.w, height: n.h, rx: 4}));
+  card.appendChild(svgEl("rect", {class: "ai-g-rail", x: n.x, y: n.y,
+                                  width: 2, height: n.h}));
+  card.appendChild(svgEl("text", {class: "ai-g-badge", x: n.x + n.w - 5,
+                                  y: n.y + 9, "text-anchor": "end"},
+                         n.badge));
+  card.appendChild(svgEl("text", {class: "ai-g-title", x: n.x + 7,
+                                  y: n.y + 14}, n.title));
+  n.lines.forEach(function(line, i){
+    card.appendChild(svgEl("text", {class: "ai-g-line", x: n.x + 7,
+                                    y: n.y + 26 + i * 12}, line));
+  });
+  if(n.gap){
+    card.appendChild(svgEl("text", {class: "ai-g-gap", x: n.x + 7,
+                                    y: n.y + n.h - 3},
+                           "\u26A0 " + (GAP_CHIPS[n.gap] || "not recorded")));
+  }
+  card.addEventListener("click", guard(function(){ graphSelect(v, n.id); }));
+  card.addEventListener("keydown", guard(function(e){
+    if(e.key === "Enter" || e.key === " "){
+      e.preventDefault();
+      graphSelect(v, n.id);
+    }
+  }));
+  return card;
+}
+
+// The world at a scale that fits, with the viewport as a rectangle that
+// can be dragged. A scaled copy of the cards rather than a second draw
+// list: at this size a card is a smudge, and what the operator reads off
+// it is the shape and where they are in it.
+function graphMini(v, cam){
+  const el = v.graph.el;
+  if(!el || !el.mini || !v.data) return;
+  const world = v.data.world || {width: 1, height: 1};
+  const k = Math.min(GRAPH_MINI.w / Math.max(1, world.width),
+                     GRAPH_MINI.h / Math.max(1, world.height));
+  el.mini.textContent = "";
+  const group = svgEl("g", {transform: "scale(" + k + ")"});
+  (v.data.nodes || []).forEach(function(n){
+    group.appendChild(svgEl("rect", {class: "ai-mini-card", x: n.x, y: n.y,
+                                     width: n.w, height: n.h}));
+  });
+  const vw = el.svg.clientWidth || 640;
+  const vh = el.svg.clientHeight || 360;
+  const tl = graphScreenToWorld(cam, 0, 0);
+  const br = graphScreenToWorld(cam, vw, vh);
+  group.appendChild(svgEl("rect", {class: "ai-mini-vp", x: tl.x, y: tl.y,
+                                   width: Math.max(4, br.x - tl.x),
+                                   height: Math.max(4, br.y - tl.y)}));
+  el.mini.appendChild(group);
+}
+
+// ── Moving about ──
+
+function graphDrag(v, e){
+  const start = graphCam(v);
+  const from = {x: e.clientX, y: e.clientY};
+  const svg = v.graph.el.svg;
+  svg.classList.add("dragging");
+  const onMove = guard(function(ev){
+    v.graph.cam = {s: start.s, x: start.x + (ev.clientX - from.x),
+                   y: start.y + (ev.clientY - from.y)};
+    graphPaint(v);
+  });
+  const onUp = guard(function(){
+    svg.classList.remove("dragging");
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+  });
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+}
+
+function graphMiniDrag(v, e){
+  const world = (v.data && v.data.world) || {width: 1, height: 1};
+  const k = Math.min(GRAPH_MINI.w / Math.max(1, world.width),
+                     GRAPH_MINI.h / Math.max(1, world.height));
+  const mini = v.graph.el.mini;
+  const centre = guard(function(ev){
+    const box = mini.getBoundingClientRect();
+    const scale = box.width ? GRAPH_MINI.w / box.width : 1;
+    const wx = (ev.clientX - box.left) * scale / k;
+    const wy = (ev.clientY - box.top) * scale / k;
+    const cam = graphCam(v);
+    const vw = v.graph.el.svg.clientWidth || 640;
+    const vh = v.graph.el.svg.clientHeight || 360;
+    v.graph.cam = {s: cam.s, x: vw / 2 - wx * cam.s, y: vh / 2 - wy * cam.s};
+    graphPaint(v);
+  });
+  centre(e);
+  const onUp = guard(function(){
+    document.removeEventListener("mousemove", centre);
+    document.removeEventListener("mouseup", onUp);
+  });
+  document.addEventListener("mousemove", centre);
+  document.addEventListener("mouseup", onUp);
+}
+
+function graphZoomBy(v, k){
+  const el = v.graph.el.svg;
+  v.graph.cam = graphZoomAt(graphCam(v), (el.clientWidth || 640) / 2,
+                            (el.clientHeight || 360) / 2, k);
+  graphPaint(v);
+}
+
+function graphFit(v){
+  const el = v.graph.el.svg;
+  v.graph.cam = graphFitAll(v.data && v.data.world, el.clientWidth || 640,
+                            el.clientHeight || 360);
+  graphPaint(v);
+}
+
+function graphKeys(v, e){
+  const step = 40;
+  const cam = graphCam(v);
+  if(e.key === "0") graphFit(v);
+  else if(e.key === "+" || e.key === "=") graphZoomBy(v, 1.25);
+  else if(e.key === "-") graphZoomBy(v, 1 / 1.25);
+  else if(e.key === "ArrowLeft") graphPan(v, cam, step, 0);
+  else if(e.key === "ArrowRight") graphPan(v, cam, -step, 0);
+  else if(e.key === "ArrowUp") graphPan(v, cam, 0, step);
+  else if(e.key === "ArrowDown") graphPan(v, cam, 0, -step);
+  else return;
+  e.preventDefault();
+}
+
+function graphPan(v, cam, dx, dy){
+  v.graph.cam = {s: cam.s, x: cam.x + dx, y: cam.y + dy};
+  graphPaint(v);
+}
+
+// ── What a card opens ──
+
+function graphSelect(v, id){
+  v.graph.sel = v.graph.sel === id ? null : id;
+  graphPaint(v);
+  graphDetailFill(v);
+  if(v.graph.sel) graphOpenDetail(v).catch(report);
+}
+
+function graphNode(v, id){
+  const nodes = (v.data && v.data.nodes) || [];
+  for(let i = 0; i < nodes.length; i++){
+    if(nodes[i].id === id) return nodes[i];
+  }
+  return null;
+}
+
+function graphDetailFill(v){
+  const el = v.graph.el;
+  if(!el || !el.detail) return;
+  const box = el.detail;
+  box.textContent = "";
+  const node = graphNode(v, v.graph.sel);
+  if(!node){
+    box.appendChild(h("p", {class: "ai-note",
+      text: "Click a card and what the store holds about it appears here, "
+            + "with the column it came from. A finding's evidence and a "
+            + "model call's text are fetched when the card is opened, "
+            + "never carried by the poll."}));
+    return;
+  }
+  const d = node.detail || {};
+  box.appendChild(h("h5", {text: node.badge + " \u00B7 " + node.title}));
+  if(node.lines.length){
+    box.appendChild(h("ul", {class: "ai-v-list"}, node.lines.map(function(line){
+      return h("li", {text: line});
+    })));
+  }
+  if(d.facts && d.facts.length){
+    box.appendChild(h("dl", {class: "ai-g-rows"}, d.facts.map(function(pair){
+      return h("div", {class: "ai-g-row"},
+        h("dt", {text: String(pair[0])}),
+        h("dd", {text: pair[1] == null ? "\u2014" : String(pair[1])}));
+    })));
+  }
+  if(d.table){
+    box.appendChild(h("p", {class: "ai-note", text: "from " + d.table}));
+  }
+  if(d.is_row === false){
+    box.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "not a row"}),
+      h("span", {text: " " + (d.note || "")})));
+  } else if(d.note){
+    box.appendChild(h("p", {class: "ai-note", text: d.note}));
+  }
+  if(node.gap) box.appendChild(gapNote(v.data, node.gap));
+  if(node.kind === "goal") box.appendChild(graphGoalControls(v, node));
+  if(node.kind === "elsewhere" && d.run_id != null){
+    box.appendChild(h("button", {class: "ai-btn-inline", type: "button",
+      text: "Open run " + d.run_id,
+      title: "Draw the campaign that holds the row this citation names",
+      onclick: function(){ graphOpenRun(v, el.host, d.run_id); }}));
+  }
+  const slot = h("div", {class: "ai-g-fetched"});
+  box.appendChild(slot);
+  v.graph.el.slot = slot;
+  if(v.graph.busy[node.id]){
+    slot.appendChild(h("p", {class: "ai-note", text: "reading\u2026"}));
+  }
+}
+
+// Answering a goal from the canvas. Writing one is done where its
+// evidence is -- the Goals band above the findings list -- but an
+// operator looking at the drawing is exactly who decides a goal is met.
+function graphGoalControls(v, node){
+  const d = node.detail || {};
+  const row = h("div", {class: "ai-goal-set"});
+  GOAL_STATES.forEach(function(state){
+    row.appendChild(h("button", {type: "button",
+      class: "ai-goal-state" + (state === d.state ? " on" : ""),
+      text: state, title: GOAL_HELP[state] || "",
+      disabled: !!v.graph.busy[node.id],
+      onclick: function(){ setGoalState(v, node, state).catch(report); }}));
+  });
+  const box = h("div", {class: "ai-goal-box"}, row);
+  box.appendChild(h("p", {class: "ai-note",
+    text: "The state is your verdict: nothing derives it from the rows, "
+          + "and the model is never told the goals. " + (d.citation_count
+      ? d.citation_count + " row(s) are cited for it."
+      : "No row is cited for it.")}));
+  return box;
+}
+
+async function setGoalState(v, node, state){
+  const id = (node.detail || {}).goal_id;
+  if(id == null || v.graph.busy[node.id]) return;
+  v.graph.busy[node.id] = true;
+  graphDetailFill(v);
+  const r = await aiCall("goals/" + id, {
+    method: "POST", body: JSON.stringify({state: state})});
+  delete v.graph.busy[node.id];
+  if(r.ok && r.data && typeof r.data === "object"){
+    notify("success", "Goal " + state, "Goal " + id + " is now " + state, 3000);
+    // Reread rather than patched in place: the store stamps decided_at
+    // and the layout's hash moves, which is what makes the redraw happen.
+    const host = v.graph.el && v.graph.el.host;
+    if(host) loadView(v, host).catch(report);
+  } else {
+    notify("error", "Goal not changed", reasonOf(r), 7000);
+    graphDetailFill(v);
+  }
+}
+
+function graphOpenRun(v, host, rid){
+  if(v.panel && host){
+    // The panel is a snapshot of one scope, so it follows the stub.
+    v.rid = rid;
+    v.data = null;
+    v.graph = newGraphState();
+    renderView(v, host);
+    loadView(v, host).catch(report);
+    return;
+  }
+  // The pane follows the campaign being watched and must not be moved off
+  // it, so another campaign's canvas opens beside it.
+  openViewPanel(rid, "graph");
+}
+
+// One fetch per route, kept: a card opened twice should not ask twice,
+// and the three routes this reaches already serve the heavy text.
+async function graphFetch(v, route){
+  if(Object.prototype.hasOwnProperty.call(v.graph.fetched, route)){
+    return v.graph.fetched[route];
+  }
+  const r = await aiCall(route);
+  v.graph.fetched[route] = (r.ok && r.data && typeof r.data === "object")
+    ? r.data : null;
+  return v.graph.fetched[route];
+}
+
+// The heavy text, fetched when a card is opened and never polled. No new
+// route: a finding's evidence is in "findings", a model call's text in
+// "llm", and a task's own closing answer in "path".
+async function graphOpenDetail(v){
+  const node = graphNode(v, v.graph.sel);
+  if(!node) return;
+  const d = node.detail || {};
+  if(!d.fetched) return;
+  const rid = v.rid != null ? v.rid : d.run_id;
+  if(rid == null) return;
+  let route = null;
+  if(d.finding_id != null) route = "campaign/" + rid + "/findings";
+  else if(d.caller_context != null) route = "campaign/" + rid + "/llm";
+  else if(d.task_id != null || d.phase != null) route = "campaign/" + rid + "/path";
+  if(!route) return;
+  v.graph.busy[node.id] = true;
+  graphDetailFill(v);
+  const data = await graphFetch(v, route);
+  delete v.graph.busy[node.id];
+  if(v.graph.sel !== node.id) return;
+  graphDetailFill(v);
+  const slot = v.graph.el.slot;
+  if(!slot) return;
+  if(!data){
+    slot.appendChild(h("p", {class: "ai-note",
+      text: "The store could not be read for this card's own text."}));
+    return;
+  }
+  if(d.finding_id != null) graphFindingText(slot, data, d.finding_id);
+  else if(d.caller_context != null) graphCallList(v, slot, rid, data, d);
+  else graphTaskText(slot, data, d);
+}
+
+function graphFindingText(slot, data, id){
+  const rows = (data.findings || []).filter(function(row){
+    return row.id === id;
+  });
+  if(!rows.length){
+    slot.appendChild(h("p", {class: "ai-note",
+      text: "This finding is no longer in the store's answer."}));
+    return;
+  }
+  const row = rows[0];
+  slot.appendChild(h("p", {class: "ai-v-sum", text: row.data || ""}));
+  if(row.evidence_chars) slot.appendChild(evidenceBox(row, 0));
+  else slot.appendChild(h("p", {class: "ai-note",
+    text: "The agent recorded no evidence for this finding."}));
+}
+
+function graphCallList(v, slot, rid, data, d){
+  const rows = (data.calls || []).filter(function(row){
+    return row.caller_context === d.caller_context;
+  });
+  if(!rows.length){
+    slot.appendChild(h("p", {class: "ai-note",
+      text: "No model call of this caller is in the store's answer."}));
+    return;
+  }
+  slot.appendChild(h("ul", {class: "ai-v-list"}, rows.map(function(row){
+    const text = h("div", {class: "ai-g-calltext"});
+    return h("li", {},
+      h("span", {class: "ai-node-meta",
+        text: "#" + row.id + " \u00B7 " + row.status + " \u00B7 "
+              + fmtTokens(row.total_tokens) + " tokens \u00B7 "
+              + callTextLabel(row)}),
+      h("button", {class: "ai-btn-inline", type: "button", text: "Text",
+        disabled: !(row.has_prompt || row.has_response),
+        title: "This call's prompt and response, as the store holds them",
+        onclick: function(){
+          graphCallText(v, rid, row.id, text).catch(report);
+        }}),
+      text);
+  })));
+}
+
+async function graphCallText(v, rid, id, box){
+  box.textContent = "";
+  box.appendChild(h("p", {class: "ai-note", text: "reading\u2026"}));
+  const data = await graphFetch(v, "campaign/" + rid + "/llm/" + id);
+  box.textContent = "";
+  if(!data){
+    box.appendChild(h("p", {class: "ai-note",
+      text: "This call's text could not be read."}));
+    return;
+  }
+  const state = data.text || {};
+  if(state.reason){
+    box.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "no text"}),
+      h("span", {text: " " + state.reason})));
+  }
+  [["prompt", data.prompt_text], ["response", data.response_text]]
+    .forEach(function(pair){
+      if(pair[1] == null) return;
+      box.appendChild(h("div", {class: "ai-ev-box"},
+        h("div", {class: "ai-ev-head", text: pair[0]}),
+        h("pre", {text: String(pair[1])})));
+    });
+}
+
+function graphTaskText(slot, data, d){
+  const phases = data.phases || [];
+  for(let i = 0; i < phases.length; i++){
+    const tasks = phases[i].tasks || [];
+    for(let j = 0; j < tasks.length; j++){
+      if(tasks[j].id !== d.task_id) continue;
+      const result = tasks[j].result || {};
+      if(result.text == null){
+        slot.appendChild(h("p", {class: "ai-note",
+          text: "This task recorded no closing answer."}));
+        return;
+      }
+      slot.appendChild(h("div", {class: "ai-ev-box"},
+        h("div", {class: "ai-ev-head",
+          text: "the task's own answer \u00B7 " + result.chars
+                + " characters" + (result.clipped ? ", clipped here" : "")}),
+        h("pre", {text: String(result.text)})));
+      return;
+    }
+  }
+  slot.appendChild(h("p", {class: "ai-note",
+    text: "The path answer carries no row for this card."}));
 }
 
 // ── The path ──
@@ -2466,7 +3111,7 @@ function viewButtons(rid){
   // move it. A test reads the same attributes.
   return h("span", {class: "ai-v-buttons",
                     "data-run": rid == null ? "all" : String(rid)},
-    ["path", "findings", "llm"].map(function(kind){
+    ["path", "findings", "llm", "graph"].map(function(kind){
       return h("button", {class: "ai-btn-inline", type: "button",
         "data-view": kind,
         text: TAB_LABELS[kind], title: TAB_HELP[kind],

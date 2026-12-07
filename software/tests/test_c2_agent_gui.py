@@ -1345,5 +1345,243 @@ class TestTheGraphDrawList(unittest.TestCase):
                                  "be checked without one" % name)
 
 
+# ── The fifth tab ──
+
+
+def _graph_block():
+    """The canvas's own stretch of agent.js, between two headings."""
+    js = AGENT_JS.read_text()
+    start = js.index("// \u2500\u2500 The campaign canvas:")
+    end = js.index("// \u2500\u2500 The path \u2500\u2500", start)
+    return js[start:end]
+
+
+class TestTheGraphTab(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+        cls.css = AGENT_CSS.read_text()
+        cls.layout, cls.rows = _layout()
+
+    def run_js(self, names, consts, call):
+        from software.tests.test_agent_views import _run_in_node
+        return _run_in_node(names, consts, call)
+
+    def test_the_strip_has_five_tabs_and_stream_is_still_default(self):
+        from software.tests.test_agent_views import _js_list
+        self.assertEqual(_js_list("TABS"),
+                         ["stream", "path", "findings", "llm", "graph"])
+
+    def test_the_fifth_tab_has_a_label_and_a_sentence(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn('graph: "Graph"', _const("TAB_LABELS"))
+        self.assertRegex(_const("TAB_HELP"), r"graph:\s*\"[^\"]{20,}\"")
+
+    def test_both_the_pane_and_the_panel_carry_the_fifth_tab(self):
+        from software.tests.test_agent_views import _function
+        # The pane's strip is the whole of TABS, so the fifth rides along.
+        self.assertIn("kinds || TABS", _function("tabStrip"))
+        # The panel's strip and the per-run buttons name their kinds.
+        for name in ("viewBar", "viewButtons"):
+            self.assertIn('"graph"', _function(name),
+                          "%s does not offer the canvas, so a finished "
+                          "campaign cannot be drawn" % name)
+
+    def test_the_view_state_keeps_the_viewport_and_the_filter(self):
+        from software.tests.test_agent_views import _function
+        state = _function("newGraphState")
+        for field in ("cam", "off", "sel", "hash"):
+            self.assertIn(field + ":", state)
+        self.assertIn("newGraphState()", _function("newView"))
+
+    def test_the_state_control_offers_exactly_what_the_store_takes(self):
+        from software.agent.store import queries
+        from software.tests.test_agent_views import _js_list
+        self.assertEqual(_js_list("GOAL_STATES"), list(queries.GOAL_STATES))
+
+    def test_every_state_has_a_sentence_saying_what_it_means(self):
+        from software.agent.store import queries
+        from software.tests.test_agent_views import _const
+        helps = re.findall(r'"([a-z-]+)":', _const("GOAL_HELP"))
+        self.assertEqual(sorted(helps), sorted(queries.GOAL_STATES))
+
+    def test_the_canvas_can_change_a_goals_state(self):
+        # Setting a goal is not done here -- that is the Findings band --
+        # but answering one while looking at the canvas is what an
+        # operator wants, so the detail panel of a goal node offers the
+        # closed list and posts it.
+        from software.tests.test_agent_views import _function
+        detail = _function("graphGoalControls")
+        self.assertIn("GOAL_STATES", detail)
+        self.assertIn("setGoalState(", detail)
+        self.assertIn('"goals/"', _function("setGoalState"))
+        self.assertIn("aiCall(", _function("setGoalState"))
+
+    def test_an_elsewhere_stub_opens_the_run_it_names(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphOpenRun(", _function("graphDetailFill"))
+        opener = _function("graphOpenRun")
+        self.assertIn("openViewPanel(", opener)
+        self.assertIn("loadView(", opener)
+
+    def test_server_py_names_nothing_of_the_canvas(self):
+        # The existing fence, widened to this round: server.py may not
+        # carry the agent layer's markup, handlers or function names.
+        source = SERVER_PY.read_text()
+        for name in ("drawGraph", "graphDrawList", "graphFitAll", "svgEl",
+                     "ai-g-", "ai-mini", "ai-leg", "ai-goal"):
+            self.assertNotIn(name, source)
+
+    def test_no_svg_text_goes_through_inner_html(self):
+        # Comments stripped: the block's own heading explains why innerHTML
+        # is barred here, and the fence is about the code.
+        code = re.sub(r"//.*$", "", _graph_block(), flags=re.M)
+        self.assertFalse("innerHTML" in code,
+                         "the canvas writes markup; node titles carry "
+                         "hostnames and finding data from the target "
+                         "network")
+        from software.tests.test_agent_views import _function
+        builder = _function("svgEl")
+        self.assertIn("createElementNS", builder)
+        self.assertIn("textContent", builder)
+
+    def test_the_legend_lists_one_toggle_per_family_with_its_basis(self):
+        from software.tests.test_agent_views import _function
+        legend = _function("graphLegend")
+        self.assertIn("families", legend)
+        self.assertIn(".label", legend)
+        self.assertIn(".basis", legend)
+        self.assertIn("checkbox", legend)
+        self.assertIn("v.graph.off", legend)
+
+    def test_an_unchanged_hash_does_not_redraw(self):
+        got = self.run_js(
+            ["graphShouldDraw"], [],
+            '[graphShouldDraw({hash: "abc"}, {hash: "abc"}, true),'
+            ' graphShouldDraw({hash: "abc"}, {hash: "def"}, true),'
+            ' graphShouldDraw({hash: "abc"}, {hash: "abc"}, false),'
+            ' graphShouldDraw({hash: ""}, null, true)]')
+        self.assertEqual(got, [False, True, True, False])
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphShouldDraw(", _function("renderView"))
+
+    def test_the_transform_and_the_filter_survive_a_redraw(self):
+        grown = dict(self.layout)
+        grown["world"] = {"width": 9000, "height": 9000}
+        got = self.run_js(
+            ["graphFitAll", "graphCamFor"], ["GRAPH_ZOOM"],
+            '[graphCamFor({cam: {s: 1.4, x: -220, y: 60}, off: {"cites": true}},'
+            ' %s, 820, 430), graphCamFor({cam: null, off: {}}, %s, 820, 430)]'
+            % (json.dumps(grown), json.dumps(grown)))
+        self.assertEqual(got[0], {"s": 1.4, "x": -220, "y": 60},
+                         "a world that grew refitted under the operator's "
+                         "cursor")
+        self.assertNotEqual(got[1]["s"], 1.4)
+
+    def test_a_campaign_with_no_tasks_renders_without_throwing(self):
+        # Review Focus 1, as far as node reaches: the draw list, the
+        # camera and the focus order over a campaign that died at launch.
+        from software.agent import graph
+        from software.tests.test_agent_graph import _conn, _run
+        conn = _conn()
+        self.addCleanup(conn.close)
+        empty = graph.campaign(conn, _run(conn))
+        got = self.run_js(
+            ["graphReached", "graphStranded", "graphDrawList", "graphFitAll",
+             "graphCamFor", "graphTabOrder", "graphScreenToWorld"],
+            ["GRAPH_ZOOM", "GRAPH_ROOTS"],
+            '(function(){ const l = %s;'
+            ' return {list: graphDrawList(l, {off: {}, sel: null}),'
+            '         cam: graphCamFor({cam: null}, l, 820, 430),'
+            '         order: graphTabOrder(l)}; })()'
+            % json.dumps(empty))
+        self.assertEqual(len(got["list"]["nodes"]), 2)
+        self.assertEqual(got["list"]["edges"], [])
+        self.assertEqual(got["list"]["labels"], [])
+        self.assertGreater(got["cam"]["s"], 0)
+        self.assertEqual(len(got["order"]), 2)
+
+    def test_the_keyboard_reaches_every_node_in_rank_order(self):
+        order = self.run_js(["graphTabOrder"], [],
+                            "graphTabOrder(%s)" % json.dumps(self.layout))
+        at = {n["id"]: n for n in self.layout["nodes"]}
+        self.assertEqual(sorted(order), sorted(at))
+        places = [(at[nid]["x"], at[nid]["y"]) for nid in order]
+        self.assertEqual(places, sorted(places),
+                         "the focus order does not run left to right and "
+                         "then down, so tabbing through the canvas jumps")
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphTabOrder(", _function("graphPaint"))
+        self.assertIn("tabindex", _function("graphCard"))
+        self.assertIn("Enter", _function("graphCard"))
+
+    def test_the_canvas_keeps_following_the_run_once_it_is_clicked(self):
+        # The canvas's own <svg> takes focus so the arrow keys can pan it.
+        # The poll's guard against redrawing under a typing operator has
+        # to be about fields, or clicking the canvas would stop the one
+        # tab that is supposed to follow the campaign.
+        from software.tests.test_agent_views import _function
+        poll = _function("pollView")
+        self.assertIn("host.contains(document.activeElement)", poll)
+        for field in ("INPUT", "TEXTAREA", "SELECT"):
+            self.assertIn(field, poll)
+        self.assertIn('tabindex: "0"', _function("drawGraph"))
+
+    def test_the_heavy_text_is_fetched_and_not_polled(self):
+        from software.tests.test_agent_views import _function
+        opener = _function("graphOpenDetail")
+        self.assertIn("aiCall(", _function("graphFetch"))
+        for route in ("/findings", "/llm", "/path"):
+            self.assertTrue(route in opener,
+                            "the detail panel does not reach %s, so some "
+                            "card's own text has nowhere to come from"
+                            % route)
+        # And the poll's own answer carries none of it: the layout's nodes
+        # name a table and an id for the capped kinds and nothing more.
+        from software.agent import graph
+        for node in self.layout["nodes"]:
+            if node["kind"] in graph._FETCHED_KINDS:
+                self.assertNotIn("facts", node["detail"])
+
+    def test_the_canvas_reaches_the_service_only_through_the_choke_point(self):
+        block = _graph_block()
+        self.assertNotIn("fetch(", block)
+        self.assertIn("aiCall(", block)
+
+    def test_the_canvas_brings_no_library(self):
+        block = _graph_block()
+        for forbidden in ("<script", "d3.", "cytoscape", "vis.", "mermaid",
+                          "require("):
+            self.assertNotIn(forbidden, block)
+
+    def test_every_class_the_canvas_wears_has_a_rule(self):
+        worn = set()
+        for literal in re.findall(r'class: "([^"]+)"', _graph_block()):
+            for token in literal.replace("+", " ").split():
+                if token.startswith(("ai-g-", "ai-goal", "ai-mini",
+                                     "ai-leg")):
+                    worn.add(token)
+        self.assertGreater(len(worn), 8,
+                           "only %d canvas classes found, so this reader "
+                           "has stopped finding them" % len(worn))
+        styled = set(re.findall(r"\.([a-z][a-z0-9-]*)",
+                                re.sub(r"/\*.*?\*/", "", self.css,
+                                       flags=re.S)))
+        self.assertEqual(sorted(worn - styled), [],
+                         "the canvas wears classes no rule draws")
+
+    def test_the_kinds_and_the_accents_the_layout_sends_are_all_drawn(self):
+        from software.agent import graph
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        for kind in graph.NODE_KINDS:
+            self.assertIn(".k-%s" % kind, rules,
+                          "the canvas draws a %s node and the sheet has no "
+                          "rule for it" % kind)
+        for accent in sorted({n["accent"] for n in self.layout["nodes"]}):
+            self.assertIn(".a-%s" % accent, rules)
+        for family in graph.FAMILIES:
+            self.assertIn(".f-%s" % family["id"], rules)
+
+
 if __name__ == "__main__":
     unittest.main()

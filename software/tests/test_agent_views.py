@@ -1015,9 +1015,14 @@ class TestTheFormsTablesMatchPython(unittest.TestCase):
 
     def test_the_tabs_begin_with_the_stream(self):
         # Stream is what the pane did before this round and stays the
-        # default: the three views are additions, not a replacement.
-        self.assertEqual(_js_list("TABS"),
-                         ["stream", "path", "findings", "llm"])
+        # default: the views are additions, not a replacement. The exact
+        # list belongs to whichever round last added a tab; what this
+        # holds is that the three this round introduced are still there
+        # and that none of them took the first place.
+        tabs = _js_list("TABS")
+        self.assertEqual(tabs[0], "stream")
+        for kind in ("path", "findings", "llm"):
+            self.assertIn(kind, tabs)
 
     def test_the_export_carries_every_field_a_row_shows(self):
         columns = _js_list("CSV_COLUMNS")
@@ -1211,7 +1216,8 @@ class TestTheNewClassesAreDrawn(unittest.TestCase):
     page's language -- and a rule nothing wears is dead weight."""
 
     FAMILIES = ("ai-tab", "ai-tabs", "ai-view", "ai-v-", "ai-tree", "ai-node",
-                "ai-gap", "ai-f-", "ai-ev-", "ai-n", "ai-form-nav")
+                "ai-gap", "ai-f-", "ai-ev-", "ai-n", "ai-form-nav",
+                "ai-g-", "ai-goal", "ai-mini", "ai-leg")
 
     def _mine(self, text):
         found = set()

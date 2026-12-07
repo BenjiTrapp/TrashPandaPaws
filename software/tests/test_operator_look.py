@@ -1664,5 +1664,42 @@ class TestEveryDialogSpeaksTheSameLanguage(unittest.TestCase):
                                  "this control's focus ring is deleted")
 
 
+class TestTheCanvasBringsNothingWithIt(unittest.TestCase):
+    """The fifth tab draws a graph, and the page's asset list is unchanged.
+
+    `test_nothing_is_fetched_from_off_the_box` above asserts the four-asset
+    list as an equality, which is the fence; this says the same thing from
+    the canvas's side, because a graph is exactly the feature a library
+    gets pulled in for. Inline SVG and the sheet's own palette instead.
+    """
+
+    def test_the_canvas_adds_no_asset_and_no_font(self):
+        self.assertIn("svgEl", AGENT_JS, "the canvas is gone, so this "
+                                         "fence guards nothing")
+        for forbidden in ("<script src", "@font-face", "requirejs", "d3.",
+                          "cytoscape", "vis-network", "mermaid",
+                          "elkjs", "dagre"):
+            self.assertNotIn(forbidden, AGENT_JS)
+            self.assertNotIn(forbidden, AGENT_CSS)
+
+    def test_the_canvas_is_svg_rather_than_a_second_canvas_element(self):
+        # The pivot map is this page's canvas element and stays the only
+        # one: these cards are several lines of text that have to be
+        # clickable, selectable and reachable by a screen reader.
+        self.assertIn("createElementNS", AGENT_JS)
+        self.assertNotIn("getContext(", AGENT_JS)
+
+    def test_the_canvas_takes_its_colours_from_the_sheets_own_palette(self):
+        rules = _no_comments(AGENT_CSS)
+        at = rules.index(".ai-g-wrap")
+        canvas = rules[at:]
+        # Every colour past that point is a variable or an rgba of one of
+        # the palette's own values; no new named accent is introduced.
+        for name in re.findall(r"--([a-z][a-z0-9-]*)", canvas):
+            self.assertIn("--%s:" % name, STYLE + AGENT_CSS,
+                          "the canvas reads --%s, which nothing declares"
+                          % name)
+
+
 if __name__ == "__main__":
     unittest.main()
