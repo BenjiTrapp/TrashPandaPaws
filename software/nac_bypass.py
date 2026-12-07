@@ -42,6 +42,16 @@ logger = logging.getLogger("raccoon.nac")
 # is what ends this and the deadline is only the backstop; and shorter
 # than rung 4's own 240 s watch, so a wedged client is killed before the
 # poller gives up on the sequence.
+# How long the sequence waits for the host's own 802.1X exchange after
+# EAPOL forwarding goes in. **A constant because the deadline's
+# arithmetic adds it**: `_SEQUENCE_DEADLINE` must cover
+# `_NAC_AUTH_PAUSE` + the two capture caps + `_NAC_DHCP_TIMEOUT`, and
+# the test that computes that sum wrote this `10` out as a literal of
+# its own -- so changing `time.sleep(10)` to 60 made the real forward
+# path 240 s, equal to the deadline, with the suite still asserting
+# 190. The mutation survived.
+_NAC_AUTH_PAUSE = 10
+
 # The widest prefix a *derived* netmask may be, before the static arm
 # stops believing it and asks DHCP instead.
 #
@@ -629,6 +639,8 @@ class NACBypass:
         # Whether the bridge ever really wore the host's MAC. Never
         # cleared: see `apply_rewrite_rules`.
         self._mac_moved = False
+        # One teardown at a time: see `stop`.
+        self._teardown_lock = threading.Lock()
         # The address the three `iptables SNAT` rules actually rewrite
         # to, which is **not** always `victim_ip`: `configure_network`
         # may refuse the static pair and take a DHCP lease instead, and
@@ -1220,13 +1232,27 @@ class NACBypass:
         definition of a NAC violation, produced during the one step
         whose guard exists to prevent it.
 
-        The member ports stay, because a raw socket bound to one is not
-        covered by the bridge's rule, and `ip6tables` is asked for the
-        bridge too: the leak the capture caught was half IPv6, and the
-        kernel emits MLD and neighbour solicitations on link-up without
-        anything in this repository asking it to. A build with no
-        `ip6tables` loses that one rule and nothing else -- `_run_quiet`
-        swallows it -- which is named here rather than assumed away.
+        The member ports stay, and the reason given for them was
+        **wrong**: it said "a raw socket bound to one is not covered by
+        the bridge's rule", and an `AF_PACKET` socket bypasses
+        netfilter altogether, so the member-port rules do not cover
+        that case either -- measured, two frames from a raw socket on
+        the upstream port left the device with all three `iptables`
+        OUTPUT counters at zero. Nothing in `iptables` can stop an
+        `AF_PACKET` send; that is a residual of this window, named
+        here rather than claimed away. What the member-port rules
+        really cover is a socket bound to a member port *by address* --
+        which an operator can create and this implant does not -- and
+        they cost one comparison each.
+
+        `ip6tables` is asked for **all three** devices, not the bridge
+        alone: the leak the capture caught was half IPv6, and the
+        member ports keep their own `fe80::` link-local address while
+        enslaved -- measured, both of them -- so the kernel emits MLD
+        and neighbour solicitations there too. A build with no
+        `ip6tables` loses those rules and nothing else, because
+        `_run_quiet` swallows it; that is named rather than assumed
+        away.
 
         Every one of these is deleted by *spec* in `_go_live`, and a
         spec matches an operator's identical rule as readily as this
@@ -1234,10 +1260,9 @@ class NACBypass:
         than guarded by a flag.
         """
         rules = []
-        for command in ("arptables", "iptables"):
+        for command in ("arptables", "iptables", "ip6tables"):
             for device in (self.upstream, self.downstream, self.bridge):
                 rules.append((command, f"OUTPUT -o {device} -j DROP"))
-        rules.append(("ip6tables", f"OUTPUT -o {self.bridge} -j DROP"))
         return rules
 
     def _go_silent(self):
@@ -1997,8 +2022,9 @@ class NACBypass:
         try:
             self.enable_eapol_forwarding()
 
-            logger.info("Waiting 10s for 802.1X auth to complete...")
-            time.sleep(10)
+            logger.info("Waiting %ds for 802.1X auth to complete...",
+                        _NAC_AUTH_PAUSE)
+            time.sleep(_NAC_AUTH_PAUSE)
 
             if not self._running:
                 logger.info("NAC bypass was stopped before discovery; the "
@@ -2236,9 +2262,23 @@ class NACBypass:
         `--to`, and prefixes `-A <chain>`; a line without `--to-source`
         is not a source rewrite and has no shape here. Measured against
         real `iptables` output.
+
+        **And the target's own shape counts.** This rung writes a
+        *single* address, with a port range for tcp and udp and bare
+        for icmp. An operator's `--to-source 10.9.9.9-10.9.9.20` is an
+        address **range**, which this rung never writes, and it matched
+        -- measured, and `main.py:_stop_the_sequence` turns any
+        non-empty residue list into `"failed"`, so on a device with an
+        operator's own SNAT range on the bridge every rung-4 teardown
+        reported failure for ever and attributed their rule to this
+        implant. A range is refused by the one character that can only
+        be in a range: the `-` between two addresses.
         """
         tokens = line.split()
         if "--to-source" not in tokens:
+            return None
+        target = tokens[tokens.index("--to-source") + 1:]
+        if not target or "-" in target[0].split(":")[0]:
             return None
         return tuple(tokens[2:tokens.index("--to-source")])
 
@@ -2407,6 +2447,21 @@ class NACBypass:
         # `main.py:_stop_the_sequence`, which turns a non-empty list into
         # its `"failed"` answer -- an answer that already existed and was
         # reachable only when `stop()` *raised*.
+        # **One teardown at a time.** Two can overlap: `_run_sequence`
+        # calls `stop()` when `configure_network` fails, that `stop()`
+        # runs `dhclient -r` under a 90 s timeout, and the rung-4
+        # poller's deadline then calls `stop()` again from its own
+        # thread. Measured on a real kernel with a slow release: the
+        # second entry reset this list, both appended to it, and the
+        # operator was told **two** things were left where one was --
+        # and two `dhclient -r` ran for one lease against one `-pf`
+        # file. The lock makes the second wait for the first, which
+        # then finds nothing left to undo and says so.
+        with self._teardown_lock:
+            return self._stop_once()
+
+    def _stop_once(self):
+        """One teardown, holding `_teardown_lock`. See `stop`."""
         self._teardown_left = []
 
         # **By name, not by flushing the table.** `ebtables -t nat -F`

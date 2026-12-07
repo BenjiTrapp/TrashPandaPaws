@@ -91,6 +91,75 @@ def _restart_capture(bridge_tap):
         logger.error("Failed to restart capture: %s", e)
 
 
+def check_once(upstream: str, downstream: str, bridge: str) -> list:
+    """One health cycle: what is wrong, and what was repaired.
+
+    A function rather than the body of `main`'s `while True`, so that
+    the order of the checks can be driven once. Nothing could reach it
+    before: the only test that tried regexed `main`'s source and then
+    ran its own copy of two of these statements, which is why the
+    capture being restarted **twice per cycle** was invisible.
+    """
+    issues = []
+    if not check_interface(upstream):
+        issues.append(f"{upstream} is DOWN")
+    if not check_interface(downstream):
+        issues.append(f"{downstream} is DOWN")
+
+    bridge_restarted = False
+    if not check_bridge(bridge):
+        issues.append(f"bridge {bridge} not active")
+        restart_bridge(upstream, downstream, bridge)
+        bridge_restarted = True
+
+    if not check_service("raccoon-implant"):
+        issues.append("raccoon-implant service not active")
+
+    # `restarted=`, because `restart_bridge` has already restarted the
+    # capture in that case -- see `check_capture`.
+    issues.extend(check_capture(restarted=bridge_restarted))
+    return issues
+
+
+def check_capture(restarted: bool = False) -> list:
+    """Whether the capture is alive, restarting it if it is not.
+
+    **The capture, and not only the bridge.** `check_bridge` runs
+    `brctl show`, so a bridge that is up with a dead capture thread
+    read healthy for the life of the process -- measured with real
+    scapy, where one exception out of the capture ended the thread and
+    nothing observed it. The device looked operational and collected
+    nothing, and the scout's evidence, which rungs 3 and 4 are decided
+    on, comes from those pcaps.
+
+    **`restarted` is why this is a function.** Inline in `main`'s loop
+    it ran immediately after `restart_bridge` had already called
+    `_restart_capture`, when `capturing` is still False because the new
+    thread has not reached its first frame -- so every failed cycle
+    restarted the capture **twice**, 0.0 s apart, and reported a
+    capture fault the watchdog itself had created. Measured on a real
+    bridge: eight `_restart_capture` calls in three cycles, in exact
+    pairs, and ten cycles left nine live AsyncSniffer threads writing
+    four frames 36 times. One restart per cycle, and the cycle that
+    bounced the bridge has already had its one.
+
+    A function rather than two statements in the loop, because the loop
+    is an endless `while True` around `load_config()` and the only test
+    that could reach those statements re-implemented them beside a
+    regex of the source.
+    """
+    if restarted or _bridge_tap_ref is None:
+        # Nothing to say: either the bridge bounce has just restarted
+        # the capture, or this build has no sniffer -- `main.py`
+        # registers a tap only when it is enabled, and a build without
+        # one must not report a missing capture as a fault.
+        return []
+    if _bridge_tap_ref.capturing:
+        return []
+    _restart_capture(_bridge_tap_ref)
+    return ["the packet capture is not running"]
+
+
 def check_service(name: str) -> bool:
     try:
         result = subprocess.run(
@@ -121,35 +190,7 @@ def main():
     failure_count = 0
 
     while True:
-        issues = []
-
-        if not check_interface(upstream):
-            issues.append(f"{upstream} is DOWN")
-
-        if not check_interface(downstream):
-            issues.append(f"{downstream} is DOWN")
-
-        if not check_bridge(bridge):
-            issues.append(f"bridge {bridge} not active")
-            restart_bridge(upstream, downstream, bridge)
-
-        if not check_service("raccoon-implant"):
-            issues.append("raccoon-implant service not active")
-
-        # **The capture, and not only the bridge.** `check_bridge` runs
-        # `brctl show`, so a bridge that is up with a dead capture
-        # thread read healthy for the life of the process -- measured
-        # with real scapy, where one exception out of `sniff()` ended
-        # the thread and nothing observed it. The device looked
-        # operational and collected nothing, and the scout's evidence,
-        # which rungs 3 and 4 are decided on, comes from those pcaps.
-        #
-        # Only when a tap was registered at all: `main.py` registers
-        # one when the sniffer is enabled, and a build without it must
-        # not report a missing capture as a fault.
-        if _bridge_tap_ref is not None and not _bridge_tap_ref.capturing:
-            issues.append("the packet capture is not running")
-            _restart_capture(_bridge_tap_ref)
+        issues = check_once(upstream, downstream, bridge)
 
         if issues:
             failure_count += 1

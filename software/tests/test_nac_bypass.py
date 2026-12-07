@@ -399,10 +399,24 @@ class TestTheSequenceFitsInsideTheDeadlineThatWatchesIt(unittest.TestCase):
         # The steps, each bounded by a constant rather than by the
         # operator's `discovery_timeout`: that is what makes the sum
         # finite at all.
-        pause = 10
-        syn = 30
-        arp = 60
-        worst = pause + syn + arp + nac_mod._NAC_DHCP_TIMEOUT
+        #
+        # **Read, not written.** `pause` was the literal `10` here
+        # while the code said `time.sleep(10)` -- so changing the sleep
+        # to 60 made the real forward path 240 s, equal to the
+        # deadline, with this test still asserting 190. The mutation
+        # survived. The two capture caps come from the source in the
+        # sibling test above; this one comes from the module.
+        import re as _re
+
+        pause = nac_mod._NAC_AUTH_PAUSE
+        source = pathlib.Path(nac_mod.__file__).read_text()
+        self.assertIn("time.sleep(_NAC_AUTH_PAUSE)", source,
+                      "the 802.1X pause is no longer the constant this "
+                      "sum reads")
+        caps = [int(value) for value in _re.findall(
+            r"min\(self\.discovery_timeout, (\d+)\)", source)]
+        self.assertEqual(len(caps), 2, "%r" % (caps,))
+        worst = pause + sum(caps) + nac_mod._NAC_DHCP_TIMEOUT
         self.assertEqual(worst, 190,
                          "the sequence's worst case changed; the comment "
                          "on `_SEQUENCE_DEADLINE` says 190")
@@ -1836,9 +1850,15 @@ class TestSilentPhase(unittest.TestCase):
                               % (command, port), asked,
                               "a raw socket bound to a member port is not "
                               "covered by the bridge's rule")
-        # Half the measured leak was IPv6: the kernel emits MLD and
-        # neighbour solicitations on link-up by itself.
-        self.assertIn("ip6tables -A OUTPUT -o br0 -j DROP", asked)
+        # Half the measured leak was IPv6, and **all three** devices
+        # need it: the member ports keep their own `fe80::` link-local
+        # address while enslaved -- measured, both of them -- so the
+        # kernel emits MLD and neighbour solicitations there too.
+        for device in ("br0", "eth0", "eth1"):
+            self.assertIn("ip6tables -A OUTPUT -o %s -j DROP" % device,
+                          asked,
+                          "IPv6 can still leave by %s, which holds a "
+                          "link-local address while enslaved" % device)
 
     @patch("software.nac_bypass._run_quiet")
     def test_go_live_removes_exactly_what_go_silent_added(self, mock_rq):
@@ -1855,7 +1875,7 @@ class TestSilentPhase(unittest.TestCase):
         self.assertEqual(
             [line.replace(" -A ", " -D ") for line in added], removed,
             "the install and the teardown no longer name the same rules")
-        self.assertEqual(len(added), 7, "%r" % (added,))
+        self.assertEqual(len(added), 9, "%r" % (added,))
 
 
 class _TheBridgeAgrees(unittest.TestCase):
@@ -2462,6 +2482,111 @@ class TestTeardown(_TheBridgeAgrees):
                     self.assertIn("10.20.3.57", sentence,
                                   "the sentence does not say which address "
                                   "is being rewritten to")
+
+    def test_an_operators_snat_range_is_not_this_rungs_rule(self):
+        """This rung writes a single address, never a range.
+
+        The shape was everything up to `--to-source`, so an operator's
+        `-o br0 -p tcp -j SNAT --to-source 10.9.9.9-10.9.9.20` matched
+        -- measured against real `iptables` output. And
+        `main.py:_stop_the_sequence` turns any non-empty residue list
+        into `"failed"`, so on a device with their own SNAT range on
+        the bridge every rung-4 teardown reported failure for ever and
+        named their rule as this implant's.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = None
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-P POSTROUTING ACCEPT\n"
+                    "-A POSTROUTING -o br0 -p tcp -j SNAT "
+                    "--to-source 10.9.9.9-10.9.9.20\n"
+                    "-A POSTROUTING -o br0 -p udp -j SNAT "
+                    "--to-source 10.9.9.9-10.9.9.20:1024-65535\n"})):
+            self.assertEqual(nac._identity_rules_left(), [])
+
+        # And a single address with a port range, which is exactly what
+        # this rung writes, is still residue.
+        with patch.object(nac_mod, "_run", self._chain_reader({
+                "iptables -t nat -S POSTROUTING":
+                    "-P POSTROUTING ACCEPT\n"
+                    "-A POSTROUTING -o br0 -p tcp -j SNAT "
+                    "--to-source 10.20.3.57:61000-62000\n"})):
+            self.assertEqual(len(nac._identity_rules_left()), 1)
+
+    def test_two_teardowns_at_once_report_one_set_of_residue(self):
+        """`_run_sequence`'s own `stop()` and the poller's can overlap.
+
+        `_run_sequence` calls `stop()` when `configure_network` fails,
+        that `stop()` runs `dhclient -r` under a 90 s timeout, and the
+        rung-4 poller's deadline then calls `stop()` from its own
+        thread. Measured on a real kernel with a slow release: the
+        second entry reset `_teardown_left`, both appended to it, and
+        the operator was told **two** things were left where one was.
+        """
+        import threading
+        import time
+
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.20.3.57"
+        nac._installed = True
+        nac._mac_taken = "11:22:33:44:55:66"
+        nac._lease_taken = True      # what makes `dhclient -r` run
+
+        inside = threading.Event()
+        may_go = threading.Event()
+
+        released = []
+
+        def slow(command, *_args, **_kwargs):
+            # The release goes through `_run_quiet`, which is where its
+            # 90-second `timeout` lives.
+            if "dhclient" in command and " -r " in command:
+                released.append(command)
+                inside.set()
+                may_go.wait(5)
+            return True
+
+        with patch.object(nac_mod, "_run_quiet", slow), \
+                patch.object(nac_mod, "_run",
+                             lambda *a, **k: _completed(stdout="")), \
+                patch.object(nac_mod, "_keep_addr_read", lambda _d: "0"), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_bridge_devices",
+                             lambda _b: ["br0"]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _s: "11:22:33:44:55:66"):
+            first = threading.Thread(target=nac.stop, name="sequence")
+            first.start()
+            self.assertTrue(inside.wait(5),
+                            "the first teardown never reached the release")
+            second = threading.Thread(target=nac.stop, name="poller")
+            second.start()
+            time.sleep(0.2)
+            may_go.set()
+            first.join(5)
+            second.join(5)
+
+        # **One release for one lease.** Without the lock both
+        # teardowns entered while `_lease_taken` was still True, so
+        # `dhclient -r` ran twice against one `-pf` file -- and the
+        # second signals whatever pid that file names, which on a
+        # tmpfs `/run` after a boot belongs to something else.
+        self.assertEqual(
+            len(released), 1,
+            "the lease was released twice for one lease: %r" % (released,))
+        self.assertEqual(
+            nac._teardown_left, [],
+            "the second teardown found something to undo after the first "
+            "had finished, or the two shared one ledger: %r"
+            % (nac._teardown_left,))
 
     def test_the_bridge_is_compared_as_a_device_and_not_as_text(self):
         # `("-o %s" % self.bridge) in line` is a substring test, and

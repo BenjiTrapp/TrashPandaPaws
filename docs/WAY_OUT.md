@@ -643,7 +643,7 @@ the state directory and `software/main.py` polls it.
   then measured again one round later with the exit status read for
   four of the seven and the answer still saying `torn-down`.
 
-  The residues it cannot be precise about: the seven `OUTPUT … -j DROP`
+  The residues it cannot be precise about: the nine `OUTPUT … -j DROP`
   rules come off by spec, so a teardown that installed none of them
   removes the first rule matching each spec whoever added it (an
   in-memory ledger would be worse — a fresh process after a restart

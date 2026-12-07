@@ -4221,7 +4221,8 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         # silent and one that is not.
         from software.tests.test_nac_bypass import _make_nac
 
-        words = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight"}
+        words = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight",
+                 9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
         count = len(_make_nac()._silence_rules())
         self.claim("the residues it cannot be precise about",
                    "the %s `output … -j drop`" % words[count],

@@ -5,6 +5,8 @@ PcapRotator rotation/encryption, and Exfiltrator persistence.
 """
 
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch, call
@@ -137,31 +139,6 @@ class TestPacketMatches(unittest.TestCase):
 # ── Packet dispatch (Fix #1) ──
 
 
-def _watchdog_capture_issue(watchdog_mod):
-    """The one branch of `watchdog.main`'s loop this suite can drive.
-
-    `main()` is an endless loop around a `load_config()`, so the
-    capture check is lifted out by running its own condition against
-    the module's registered tap -- the same two statements, in the same
-    order, read from the source so that deleting them fails this.
-    """
-    import inspect
-    import re
-
-    source = inspect.getsource(watchdog_mod.main)
-    found = re.search(
-        r"if _bridge_tap_ref is not None and not "
-        r"_bridge_tap_ref\.capturing:\n"
-        r"\s+issues\.append\((\"[^\"]+\")\)\n"
-        r"\s+_restart_capture\(_bridge_tap_ref\)", source)
-    assert found, "watchdog.main no longer checks the capture"
-    tap = watchdog_mod._bridge_tap_ref
-    if tap is not None and not tap.capturing:
-        watchdog_mod._restart_capture(tap)
-        return found.group(1).strip('"')
-    return None
-
-
 class _FakeSniffer:
     """An `AsyncSniffer` that runs no thread.
 
@@ -176,6 +153,7 @@ class _FakeSniffer:
         self.kwargs = kwargs
         self._raises = raises
         self.running = True
+        self.exception = None
         self.started = 0
         self.joined = 0
         self.stopped = 0
@@ -184,10 +162,21 @@ class _FakeSniffer:
         self.started += 1
 
     def join(self):
+        """**As scapy does it, which is the opposite of the old fake.**
+
+        `AsyncSniffer._run` sets `self.running = False` as its *last
+        statement*, after an `except KeyboardInterrupt` and with no
+        `finally` -- read from scapy 2.8.0's source. So a capture that
+        died of anything else leaves `running` **True** and records the
+        exception. This fake lowered the flag *before* raising, which
+        is why two tests passed over a `capturing` that answered True
+        for a capture killed by `PermissionError`.
+        """
         self.joined += 1
-        self.running = False
         if self._raises is not None:
+            self.exception = self._raises
             raise self._raises
+        self.running = False
 
     def stop(self):
         self.stopped += 1
@@ -519,25 +508,168 @@ class TestPacketDispatch(unittest.TestCase):
                     "stopped writing: `_packet_handler` drops every frame "
                     "while `_running` is False")
 
+                # **And the window scapy leaves open.** The capture
+                # thread records its exception and `join()` has not
+                # re-raised yet, so `_running` and `running` are both
+                # still True -- measured, `capturing` answered True for
+                # a capture that was already dead. The exception is
+                # part of the question.
+                tap._running = True
+                made[0].running = True
+                made[0].exception = OSError(19, "No such device")
+                self.assertFalse(
+                    tap.capturing,
+                    "a capture whose thread has already recorded its "
+                    "death reads as live")
+                made[0].exception = None
+
                 # And what `stop()` leaves behind.
                 tap._running = True
                 tap.stop()
                 self.assertFalse(tap.capturing)
 
-            # The watchdog asks, and restarts: a build with no tap
-            # registered must not report a missing capture as a fault.
+            # **The real `check_capture`**, because the helper that
+            # used to stand here regexed `watchdog.main`'s source and
+            # then ran its own copy of the two statements -- a test
+            # that checks the source instead of the artefact, and the
+            # reason the double restart below was invisible.
             restarted = []
             watchdog_mod.set_bridge_tap(None)
             self.addCleanup(watchdog_mod.set_bridge_tap, None)
             with patch.object(watchdog_mod, "_restart_capture",
                               lambda tap: restarted.append(tap)):
-                self.assertIsNone(_watchdog_capture_issue(watchdog_mod))
+                self.assertEqual(
+                    watchdog_mod.check_capture(), [],
+                    "a build with no sniffer reports a missing capture as "
+                    "a fault")
                 watchdog_mod.set_bridge_tap(tap)
-                self.assertEqual(_watchdog_capture_issue(watchdog_mod),
-                                 "the packet capture is not running")
-            self.assertEqual(restarted, [tap],
-                             "the watchdog saw a dead capture and did not "
-                             "restart it")
+                self.assertEqual(watchdog_mod.check_capture(),
+                                 ["the packet capture is not running"])
+                self.assertEqual(restarted, [tap],
+                                 "the watchdog saw a dead capture and did "
+                                 "not restart it")
+
+                # **And not in the cycle that bounced the bridge**,
+                # which has already restarted it: inline in `main`'s
+                # loop this ran 0.0 s after `restart_bridge`, when
+                # `capturing` is still False because the new thread has
+                # not reached its first frame. Measured on a real
+                # bridge: eight restarts in three cycles, in exact
+                # pairs, nine live AsyncSniffer threads after ten
+                # cycles, and four frames written 36 times.
+                del restarted[:]
+                self.assertEqual(
+                    watchdog_mod.check_capture(restarted=True), [],
+                    "the capture is reported missing in the cycle that "
+                    "just restarted it")
+                self.assertEqual(restarted, [],
+                                 "the capture was restarted twice in one "
+                                 "cycle")
+
+                # A live capture is neither reported nor restarted.
+                with patch.object(bridge_mod, "AsyncSniffer",
+                                  _sniffer_factory()):
+                    tap._running = True
+                    tap._sniffer = bridge_mod.AsyncSniffer(iface=tap.bridge)
+                self.assertEqual(watchdog_mod.check_capture(), [])
+                self.assertEqual(restarted, [])
+
+    def test_one_health_cycle_restarts_the_capture_at_most_once(self):
+        """The whole cycle, in order, driven once.
+
+        Inline in `main`'s endless loop the capture check ran 0.0 s
+        after `restart_bridge` had already restarted it, when
+        `capturing` is still False -- measured on a real bridge, eight
+        restarts in three cycles in exact pairs, nine live AsyncSniffer
+        threads after ten cycles, four frames written 36 times. The
+        only test that could have seen it regexed `main`'s source and
+        ran its own copy of two statements.
+        """
+        from software import watchdog as watchdog_mod
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tap = BridgeTap(_make_config(capture_dir=tmpdir))
+            self.assertFalse(tap.capturing)
+            watchdog_mod.set_bridge_tap(tap)
+            self.addCleanup(watchdog_mod.set_bridge_tap, None)
+
+            restarted = []
+            bounced = []
+            with patch.object(watchdog_mod, "check_interface",
+                              lambda _i: True), \
+                    patch.object(watchdog_mod, "check_service",
+                                 lambda _n: True), \
+                    patch.object(watchdog_mod, "_restart_capture",
+                                 lambda tap: restarted.append(tap)), \
+                    patch.object(watchdog_mod, "restart_bridge",
+                                 lambda *a: bounced.append(a)):
+                with patch.object(watchdog_mod, "check_bridge",
+                                  lambda _b: False):
+                    issues = watchdog_mod.check_once("eth0", "eth1", "br0")
+                self.assertEqual(len(bounced), 1)
+                self.assertEqual(
+                    restarted, [],
+                    "the bridge bounce restarts the capture, and this "
+                    "cycle restarted it a second time")
+                self.assertEqual(issues, ["bridge br0 not active"],
+                                 "the cycle reports a capture fault it "
+                                 "created itself")
+
+                # A cycle where only the capture is down: one restart.
+                with patch.object(watchdog_mod, "check_bridge",
+                                  lambda _b: True):
+                    issues = watchdog_mod.check_once("eth0", "eth1", "br0")
+                self.assertEqual(restarted, [tap])
+                self.assertEqual(issues,
+                                 ["the packet capture is not running"])
+
+    def test_two_starts_at_once_still_build_one_capture(self):
+        """The window two unsynchronised callers shared.
+
+        `watchdog._restart_capture` calls `stop()` and
+        `start_capture()` back to back from its own thread, so the
+        second call's `stop()` nulled `_sniffer` while the first was
+        still between `_running = True` and building the
+        `AsyncSniffer` -- and each pair leaked a live one. Driven here
+        by holding a thread inside `_init_writers`, which is where that
+        window is.
+        """
+        from software.sniffer import bridge_tap as bridge_mod
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tap = BridgeTap(_make_config(capture_dir=tmpdir))
+            made = []
+            inside = threading.Event()
+            may_go = threading.Event()
+            real_init = tap._init_writers
+
+            def slow_init():
+                inside.set()
+                may_go.wait(5)
+                return real_init()
+
+            tap._init_writers = slow_init
+            with patch.object(bridge_mod, "AsyncSniffer",
+                              _sniffer_factory(made=made)):
+                first = threading.Thread(target=tap.start_capture,
+                                         name="first")
+                first.start()
+                self.assertTrue(inside.wait(5),
+                                "the first starter never reached the window")
+                second = threading.Thread(target=tap.start_capture,
+                                          name="second")
+                second.start()
+                time.sleep(0.2)
+                may_go.set()
+                first.join(5)
+                second.join(5)
+
+            self.assertEqual(
+                len(made), 1,
+                "two captures were built on one object, and each writes "
+                "every frame to the same files: %d" % len(made))
 
     def test_a_capture_that_raises_lowers_the_running_flag(self):
         """`start_capture` caught `PermissionError` and nothing else.
@@ -570,13 +702,31 @@ class TestPacketDispatch(unittest.TestCase):
                         tap._running,
                         "the capture thread died with the flag still up, "
                         "so nothing can tell this from a live capture")
+                    self.assertFalse(
+                        tap.capturing,
+                        "scapy leaves its own `running` True on any "
+                        "exception but KeyboardInterrupt, so this is the "
+                        "answer the watchdog gets")
+                    self.assertIsNone(
+                        tap._sniffer,
+                        "the dead capture is still held, so the watchdog's "
+                        "restart is refused for the life of the process")
                     self.assertIn("collecting nothing",
                                   " ".join(logs.output))
 
     def test_a_permission_error_still_ends_the_process(self):
-        # The one case that is not recoverable and never was: without
-        # root there is no capture on any interface, and exiting is
-        # what tells the operator why.
+        """Without root there is no capture on any interface.
+
+        **And the flag is lowered first.** `sys.exit(1)` raises
+        `SystemExit` on *this* thread, and `main.py` and `watchdog.py`
+        both run `start_capture` on a daemon thread where
+        `threading.excepthook` swallows it -- measured with real scapy
+        and no `CAP_NET_RAW`: the thread was gone, the process was
+        still alive, and `capturing` answered **True**, because scapy
+        leaves its own `running` True on any exception but
+        `KeyboardInterrupt`. So the watchdog's capture check was blind
+        in the one case it was written for.
+        """
         from software.sniffer import bridge_tap as bridge_mod
         from software.sniffer.bridge_tap import BridgeTap
 
@@ -589,6 +739,48 @@ class TestPacketDispatch(unittest.TestCase):
                 with self.assertLogs("raccoon.bridge", level="ERROR"):
                     with self.assertRaises(SystemExit):
                         tap.start_capture()
+
+            self.assertFalse(
+                tap.capturing,
+                "a capture killed by PermissionError reads as live, so the "
+                "watchdog never restarts it and the device looks "
+                "operational while collecting nothing")
+            self.assertFalse(tap._running)
+
+    def test_a_second_start_while_one_is_coming_up_is_refused(self):
+        """The window the watchdog called into, twice per cycle.
+
+        `capturing` is False between building the sniffer and its
+        thread reaching its first frame, so a guard on `.running` read
+        "nothing is running" and a second capture went up beside the
+        first. Measured on a real bridge: ten failed watchdog cycles
+        left **nine** live AsyncSniffer threads, each holding an
+        AF_PACKET socket in promiscuous mode, and four frames on the
+        wire were written **36** times -- while `capturing` reported
+        one capture.
+        """
+        from software.sniffer import bridge_tap as bridge_mod
+        from software.sniffer.bridge_tap import BridgeTap
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = _make_config(capture_dir=tmpdir)
+            tap = BridgeTap(config)
+            made = []
+            with patch.object(bridge_mod, "AsyncSniffer",
+                              _sniffer_factory(made=made)):
+                tap._running = True
+                tap._sniffer = bridge_mod.AsyncSniffer(iface=tap.bridge)
+                # Not yet at its first frame, which is the whole point.
+                made[0].running = False
+                self.assertFalse(tap.capturing)
+
+                with self.assertLogs("raccoon.bridge", level="ERROR") as logs:
+                    tap.start_capture()
+            self.assertEqual(
+                len(made), 1,
+                "a second capture went up beside one that is still coming "
+                "up, and both write every frame to the same files")
+            self.assertIn("already running", " ".join(logs.output))
 
     def test_no_file_is_opened_after_stop(self):
         """scapy calls `prn` before `stop_filter`, so one frame follows stop().

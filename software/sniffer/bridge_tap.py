@@ -9,6 +9,7 @@ import subprocess
 import logging
 import shlex
 import sys
+import threading
 from pathlib import Path
 
 from scapy.all import AsyncSniffer, Ether, IP, TCP, UDP
@@ -74,6 +75,16 @@ class BridgeTap:
         # The live capture, so that `stop()` can really end it. See
         # `start_capture`.
         self._sniffer = None
+        # **One capture at a time, enforced.** `stop()` and
+        # `start_capture` both write `_running` and `_sniffer`, and the
+        # watchdog calls them back to back from its own thread -- so
+        # the second call's `stop()` nulled `_sniffer` while the first
+        # was still between `_running = True` and building the
+        # `AsyncSniffer`, and each pair leaked a live one. Measured on
+        # a real bridge: ten failed watchdog cycles left **nine**
+        # AsyncSniffer threads and four frames were written 36 times,
+        # while `capturing` reported one capture.
+        self._capture_lock = threading.Lock()
 
     def setup_bridge(self) -> bool:
         """Create the Linux bridge between upstream and downstream interfaces."""
@@ -262,32 +273,47 @@ class BridgeTap:
         returns in 0.01 s with no further frame needed, leaves no
         thread behind, and the stopped capture handles nothing more.
         """
-        if self._sniffer is not None and self._sniffer.running:
-            # A second capture on one object is the leak, not a
-            # recovery. Refused by name rather than ignored, because
-            # the caller believes it restarted something.
-            logger.error(
-                "A capture on %s is already running, so this one is not "
-                "started: two would each write every frame to the same "
-                "files", self.bridge)
-            return
-        self._running = True
-        self._init_writers()
-        # **Cleared with the writers.** `_init_writers` makes new
-        # `PcapRotator` objects, and the set that suppresses a repeated
-        # warning survived them -- so after `watchdog._restart_capture`,
-        # which is the moment an operator most needs the line, the new
-        # writer's first failure was silent. Measured.
-        self._writers_that_failed.clear()
+        with self._capture_lock:
+            if self._sniffer is not None:
+                # A second capture on one object is the leak, not a
+                # recovery. Refused by name rather than ignored,
+                # because the caller believes it restarted something.
+                #
+                # **`is not None` and not `.running`**: a sniffer that
+                # has been built but has not reached its first frame
+                # answers `running` True only once its thread gets
+                # there, so the window the watchdog calls into read as
+                # "nothing is running" and a second capture went up
+                # beside the first. The field is cleared by `stop()`
+                # and by the arms below, so holding it means exactly
+                # "this object has a capture".
+                logger.error(
+                    "A capture on %s is already running, so this one is "
+                    "not started: two would each write every frame to "
+                    "the same files", self.bridge)
+                return
+            self._running = True
+            self._init_writers()
+            # **Cleared with the writers.** `_init_writers` makes new
+            # `PcapRotator` objects, and the set that suppresses a
+            # repeated warning survived them -- so after
+            # `watchdog._restart_capture`, which is the moment an
+            # operator most needs the line, the new writer's first
+            # failure was silent. Measured.
+            self._writers_that_failed.clear()
 
-        combined_filter = self._build_filter()
-        logger.info(
-            "Starting capture on %s%s",
-            self.bridge,
-            f" filter='{combined_filter}'" if combined_filter else " (all traffic)",
-        )
+            combined_filter = self._build_filter()
+            logger.info(
+                "Starting capture on %s%s",
+                self.bridge,
+                f" filter='{combined_filter}'" if combined_filter
+                else " (all traffic)",
+            )
 
-        try:
+            # Built **inside the lock**, so that the window between
+            # `_running = True` and this assignment cannot be entered
+            # by a second starter. The `join()` below is outside it,
+            # because it blocks for the life of the capture.
             self._sniffer = AsyncSniffer(
                 iface=self.bridge,
                 filter=combined_filter or None,
@@ -295,13 +321,28 @@ class BridgeTap:
                 store=False,
                 stop_filter=lambda _: not self._running,
             )
-            self._sniffer.start()
+            sniffer = self._sniffer
+
+        try:
+            sniffer.start()
             # Blocking here keeps the contract `main.py` and
             # `watchdog.py` built their threads around, and `join()`
             # re-raises whatever the capture thread died of -- which
             # the arms below then report.
-            self._sniffer.join()
+            sniffer.join()
         except PermissionError:
+            # **The flag first, then the exit.** `sys.exit(1)` raises
+            # `SystemExit` on *this* thread, and `main.py` and
+            # `watchdog.py` both run this on a daemon thread, where
+            # `threading.excepthook` swallows it -- measured, the
+            # process was still alive with the capture dead. So the
+            # process does not end here on those paths, and the one
+            # thing that can be observed has to be set: without this,
+            # `_running` stayed True and `capturing` answered **True**
+            # for a capture killed by `PermissionError`, which is the
+            # one case the watchdog's capture check exists for.
+            self._running = False
+            self._sniffer = None
             logger.error("Capture requires root privileges")
             sys.exit(1)
         except Exception as exc:
@@ -319,14 +360,14 @@ class BridgeTap:
             # premise is that the scout's evidence comes from this
             # capture.
             #
-            # `_running` is lowered so that `capturing` answers False:
-            # an earlier version of this comment claimed a `status` on
-            # this class, which does not exist, and nothing outside
-            # this file read the flag at all -- so the hunk logged the
-            # death and left the harm it names ("the device looked
-            # operational and collected nothing") exactly as it was.
-            # `watchdog.main` asks `capturing` now.
+            # `_running` is lowered, and the sniffer let go of, so
+            # that `capturing` answers False -- see there for why
+            # scapy's own flag cannot be trusted. An earlier version of
+            # this comment claimed a `status` on this class, which does
+            # not exist, and nothing outside this file read the flag at
+            # all; `watchdog.main` asks `capturing` now.
             self._running = False
+            self._sniffer = None
             logger.error(
                 "The capture on %s ended with %s, so this device is "
                 "collecting nothing; the bridge itself may still be up, "
@@ -344,13 +385,23 @@ class BridgeTap:
         rung 4's premise is that the scout's evidence comes from these
         pcaps.
 
-        Both halves, because either alone is wrong: `_running` is this
-        object's intent and a dead `AsyncSniffer` leaves it False, and
-        `running` is scapy's own answer about its thread.
+        **And scapy's own flag is not enough.** `AsyncSniffer._run`
+        sets `self.running = False` as its *last statement*, after an
+        `except KeyboardInterrupt` and with no `finally` -- read from
+        scapy 2.8.0's source -- so a capture that died of anything else
+        leaves `running` **True**. Measured with real scapy and no
+        `CAP_NET_RAW`: the thread was gone, `exception` held
+        `PermissionError(1, 'Operation not permitted')`, and this
+        property answered True. The exception is therefore part of the
+        question, and so is this object's own intent: `_running` is
+        False once either arm of `start_capture` has reported the
+        death.
         """
+        sniffer = self._sniffer
         return bool(self._running
-                    and self._sniffer is not None
-                    and self._sniffer.running)
+                    and sniffer is not None
+                    and sniffer.running
+                    and getattr(sniffer, "exception", None) is None)
 
     def stop(self):
         """Stop capture and close writers.
@@ -365,13 +416,14 @@ class BridgeTap:
         `start_capture` has already reported that, so it is swallowed
         here: a teardown that raises leaves the writers open.
         """
-        self._running = False
-        sniffer, self._sniffer = self._sniffer, None
-        if sniffer is not None and sniffer.running:
-            try:
-                sniffer.stop()
-            except Exception as exc:
-                logger.debug("the capture had already ended: %s", exc)
-        for _, _, writer in self._writers:
-            writer.close()
+        with self._capture_lock:
+            self._running = False
+            sniffer, self._sniffer = self._sniffer, None
+            if sniffer is not None and sniffer.running:
+                try:
+                    sniffer.stop()
+                except Exception as exc:
+                    logger.debug("the capture had already ended: %s", exc)
+            for _, _, writer in self._writers:
+                writer.close()
         logger.info("Capture stopped, all PCAP files closed")

