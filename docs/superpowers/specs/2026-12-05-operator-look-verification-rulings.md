@@ -197,6 +197,34 @@ objective gates it on explicit approval. Nothing under
 `docs/screenshots/` was touched in this round, including the 12 ad-hoc
 figures (`02b`, `02c`, `03`, `14_profile_verification`, `21`, `30`–`37`).
 
+Checked for that step, so it does not have to be rediscovered: the badge
+reads `39 stills + 2 GIFs` and `docs/screenshots/` holds 39 PNGs and 2
+GIFs. All 26 names the capture writes already exist there, so copying
+them overwrites rather than adds and both counts stay put —
+`test_docs.test_the_badge_counts_the_figures` needs no edit.
+
+## What this round changed, by figure
+
+A pixel comparison of the 26 new stills against the committed ones, as
+the proportion of pixels differing by more than 24 of 255. Most of it is
+the stack's own variance — ports, timestamps, uptimes, a live process
+list — and the four at 0.00 % are the dialogs nothing in this round
+touched:
+
+| Figure | Moved | Why |
+|---|---|---|
+| `06_procs` | 5.62 % | the live process list |
+| `27_tunnel_console` | 3.33 % | **the note, now 10 px and yellow**, plus live counters |
+| `08_netstat` | 3.37 % | live connections |
+| `24_automated_attack_button` | 2.77 % | the terminal's scrollback |
+| `15_impacket` | 1.82 % | **the Pass-the-Hash tick box**, plus scrollback |
+| `20_server_log` | 1.76 % | the log |
+| `13_beacon_config` | 1.52 % | **the jitter slider**, plus scrollback |
+| `16_nxc` | 1.10 % | **the custom field, 14 px → 196 px** |
+| `02_beacon_generator` | 0.83 % | **four tick boxes, the slider, the protocol note** |
+| `17_responder` / `18_relayking` / `22_rdp_vnc` | 0.07 / 0.16 / 0.04 % | **their tick boxes and radios** |
+| `10_profile_editor`, `11_profile_library`, `12_burp_import`, `14_profile_lint`, `26_listener_new`, `28_tunnel_new` | 0.00 % | nothing in this round reaches them |
+
 ## Not pinned, on purpose
 
 **"Labels stay English" has no test.** It was measured — 415 visible text
