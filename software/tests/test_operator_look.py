@@ -1600,6 +1600,43 @@ class TestEveryDialogSpeaksTheSameLanguage(unittest.TestCase):
                          "an unticked one the browser's; the controls are "
                          "drawn now")
 
+    def test_the_custom_command_field_is_not_squeezed_to_nothing(self):
+        """Read off `16_nxc.png`, and measured in Chrome.
+
+        The NetExec and Impacket menus each end in a row holding a field
+        for a command of your own and a Run button. `.nxc-menu button`
+        sets `width:100%`, which is right for the menu's entries -- they
+        are full-width rows -- and in this one row the button is a flex
+        item, so 100 % becomes its flex base size. `.nxc-custom button`
+        then said `flex-shrink:0`, so it refused to give any of that back.
+
+        Measured in Chrome with exactly these rules: a 268 px row, a
+        **14 px** field and a 244 px button. The field was 14 pixels
+        wide in both dialogs the objective names, and the figure has
+        shown it as a small dark square beside the word Run since the
+        menu was built. With `width:auto` on the button: a 196 px field
+        and a 44 px button.
+
+        The fence is on the declaration because the suite has no layout
+        engine; the measurement is in this docstring and in the figure.
+        """
+        rules = [body for selector, body in _blocks(_no_comments(STYLE))
+                 if selector.strip() == ".nxc-custom button"]
+        self.assertTrue(rules, "the Run button has no rule of its own")
+        flat = re.sub(r"\s+", "", "".join(rules))
+        self.assertIn("width:auto", flat,
+                      "the Run button still takes `width:100%` from "
+                      "`.nxc-menu button` as its flex base, which leaves "
+                      "the field beside it 14px wide")
+        # And the rule it has to beat is still there, so this is not
+        # guarding against a cascade that has gone away.
+        menu = [body for selector, body in _blocks(_no_comments(STYLE))
+                if selector.strip() == ".nxc-menu button"]
+        self.assertTrue(menu)
+        self.assertIn("width:100%", re.sub(r"\s+", "", menu[0]),
+                      "`.nxc-menu button` no longer claims the full row, "
+                      "so this guard is stale and should be retired")
+
     def test_drawing_the_controls_took_no_focus_ring_away(self):
         """`appearance:none` must not come with `outline:none`.
 

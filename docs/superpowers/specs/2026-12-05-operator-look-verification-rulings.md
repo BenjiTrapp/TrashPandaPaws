@@ -162,3 +162,41 @@ paths from a beacon would fire on data rather than on a label. A test
 that cries wolf at a hostname is worse than the measurement in this
 document. **Cost if wrong:** a German label could be added without the
 suite noticing; the next reviewer reads it in the figure.
+
+**The 221 inline `style=` attributes stay.** 128 of them carry paint —
+a background, a colour or a border — and the obvious next move after
+fixing two of them is to move all 128 into the sheet.
+
+Measured before deciding: they read the page's own custom properties.
+`background:var(--green-dim)`, `color:var(--text2)`, `border:1px solid
+var(--border)`. Every `var(--x)` the page and `agent.css` read either
+resolves in `:root` or carries a fallback — checked across all 35 names,
+with only `--ai-pane-h` (set by `agent.js` at runtime), `--blue-dim` and
+`--orange-dim` undefined and all three read with a fallback. So the
+*look* those attributes produce is already the page's language; what sits
+in the wrong place is the mechanism, not the colour.
+
+**Ruling:** moving them is a refactor of the markup, not of the look, and
+it does not belong in a round whose proof is a set of figures. 221
+attributes also carry layout — flex, gap, margin, width — and no test in
+this repository can tell an intended layout change from an accidental
+one; the only instrument is the figures, and they would all move at once.
+
+The two that *were* fixed were a different thing in each case: the
+`accent-color` attribute left a control **native**, and
+`.bgen-proto-note` wore a class that promised a rule which did not
+exist. Both are breaks in the language; `background:var(--green-dim)` on
+an Install button is not.
+
+**Cost if wrong:** the page keeps two ways of saying the same thing, and
+the next re-skin has to grep the markup as well as the sheet. Which is
+exactly how `accent-color` survived the last one — so this ruling is the
+one most worth revisiting, as its own round, with the figures as the
+check.
+
+**Green and orange are not a third accent.** The Install button is
+green and a caution pill is orange. Those are status colours, the axis
+the online dot and the warning triangle already live on, and the design's
+"one second accent" is about the *decorative* axis: red leads, the beret's
+olive marks the action groups. `--cyan` was removed because it was
+decorative — a tint on one tick box — and not because it was a colour.

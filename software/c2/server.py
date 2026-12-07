@@ -7391,7 +7391,15 @@ header .info{font-size:11px;color:var(--text2)}
   flex:1;padding:3px 6px;background:var(--sunken);color:var(--text);
   border:1px solid var(--border);border-radius:3px;font-size:11px;
 }
-.nxc-custom button{flex-shrink:0}
+/* `width:auto` because `.nxc-menu button` above says `width:100%`, which
+   is right for the menu's entries -- they are full-width rows -- and
+   wrong for this one, where the button is a flex item beside a field and
+   100% becomes its flex base size. With `flex-shrink:0` alone it then
+   refused to give any of that back: measured in Chrome at a 268px row,
+   the field came out 14px wide and the button 244px, which is what
+   docs/screenshots/16_nxc.png has shown as a small dark square beside
+   the word Run. 196px and 44px with this. */
+.nxc-custom button{flex:none;width:auto}
 .nxc-note{padding:6px 12px;font-size:10px;color:var(--text2);font-style:italic;border-top:1px solid var(--border);margin-top:4px}
 
 /* Process view with EDR detection */
