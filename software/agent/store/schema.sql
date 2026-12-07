@@ -144,11 +144,44 @@ CREATE TABLE IF NOT EXISTS llm_interactions (
     created_at     TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS goals (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- NULL: the engagement's goal, which outlives any one campaign.
+    -- A value pins it to one run.
+    run_id      INTEGER REFERENCES runs(id),
+    text        TEXT NOT NULL,
+    state       TEXT NOT NULL DEFAULT 'open'
+                CHECK(state IN ('open','met','missed','abandoned')),
+    note        TEXT,
+    -- Who decided. Only the operator writes a goal today; the column is
+    -- here so that a goal a later automatic check decides is told apart
+    -- from one a person decided, which is why approvals.decided_by
+    -- exists.
+    set_by      TEXT NOT NULL DEFAULT 'operator',
+    created_at  TEXT NOT NULL,
+    decided_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS goal_citations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    goal_id     INTEGER NOT NULL REFERENCES goals(id),
+    -- Which table ref_id points into. Four, because those are the four
+    -- kinds of row a goal can rest on; a fifth would need a reader here
+    -- and a node kind on the canvas.
+    kind        TEXT NOT NULL
+                CHECK(kind IN ('finding','task','approval','score_event')),
+    ref_id      INTEGER NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_memories_scope_key ON memories(scope_key);
 CREATE INDEX IF NOT EXISTS idx_memories_salience ON memories(salience);
 CREATE INDEX IF NOT EXISTS idx_scripts_name ON scripts(name);
 CREATE INDEX IF NOT EXISTS idx_llm_interactions_run_id ON llm_interactions(run_id);
 CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_status_next_run ON scheduled_tasks(status, next_run);
+CREATE INDEX IF NOT EXISTS idx_goals_run_id ON goals(run_id);
+CREATE INDEX IF NOT EXISTS idx_goal_citations_goal_id
+    ON goal_citations(goal_id);
 
 -- @fts5
 

@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -207,6 +208,234 @@ def set_finding_triage(conn, finding_id, status, note) -> bool:
         "UPDATE findings SET triage_status = ?, triage_note = ? WHERE id = ?",
         (status, note, finding_id))
     conn.commit()
+    return cur.rowcount > 0
+
+
+# ── Goals, and the rows they cite ──
+#
+# The second thing in this store the operator writes and the agent never
+# reads, after the triage. A goal is their sentence and its state is their
+# verdict; what makes the verdict more than an opinion is that it cites
+# rows which already exist, and `set_by` records that a person decided, so
+# a later automatic check can be told apart from an operator -- the same
+# reason `approvals.decided_by` exists.
+#
+# Nothing here derives a state from the rows. A goal marked met with
+# nothing cited is stored as exactly that.
+
+# Closed for the reason PROOF_BASES and TRIAGE_STATUSES are: the column
+# exists to be comparable across engagements, and free text is not
+# comparable. `open` is first because it is what a new goal is.
+GOAL_STATES = ("open", "met", "missed", "abandoned")
+
+# Which table `goal_citations.ref_id` points into. Four, because those are
+# the four kinds of row a goal can rest on; a fifth needs a reader below
+# and a node kind on the canvas.
+CITATION_KINDS = ("finding", "task", "approval", "score_event")
+
+# A citation's label is a chip beside a goal and a cell in the report's
+# table, not a place to read a finding's data. Clipped here so neither has
+# to clip it again.
+CITATION_LABEL_LIMIT = 120
+
+_GOAL_FIELDS = ("id", "run_id", "text", "state", "note", "set_by",
+                "created_at", "decided_at")
+
+# One SELECT per kind, each joined against `runs`. The join is the point:
+# a cited row whose run has gone cannot be placed on any canvas and must
+# not be counted as present, and `goal_citations` carries no foreign key
+# that would have prevented it -- `ref_id` points into one of four tables
+# depending on `kind`, which SQLite cannot express.
+_CITATION_SOURCES = {
+    "finding": (
+        "SELECT f.run_id AS run_id, f.finding_type AS first, f.host AS second "
+        "FROM findings f JOIN runs r ON r.id = f.run_id WHERE f.id = ?",
+        lambda row, ref: "%s \u00b7 %s" % (row["first"], row["second"])),
+    "task": (
+        "SELECT t.run_id AS run_id, t.name AS first, t.description AS second "
+        "FROM tasks t JOIN runs r ON r.id = t.run_id WHERE t.id = ?",
+        lambda row, ref: ("#%d %s" % (ref, row["first"] or row["second"]
+                                      or "")).strip()),
+    "approval": (
+        "SELECT a.run_id AS run_id, a.action AS first, '' AS second "
+        "FROM approvals a JOIN runs r ON r.id = a.run_id WHERE a.id = ?",
+        lambda row, ref: row["first"]),
+    "score_event": (
+        "SELECT s.run_id AS run_id, s.action AS first, s.points AS second "
+        "FROM score_events s JOIN runs r ON r.id = s.run_id WHERE s.id = ?",
+        lambda row, ref: "%s (%+d)" % (row["first"], row["second"])),
+}
+
+
+def _write(conn, sql, params):
+    """One statement, with a refused one rolled back rather than left open.
+
+    A CHECK or a foreign key that refuses is information the caller wants
+    as an exception. What it must not leave behind is a transaction nobody
+    ended, holding a snapshot open for the rest of the process.
+    """
+    try:
+        cur = conn.execute(sql, params)
+    except sqlite3.Error:
+        conn.rollback()
+        raise
+    conn.commit()
+    return cur
+
+
+def citation_row(conn, kind, ref_id) -> Optional[Dict[str, Any]]:
+    """The cited row's run and a short label for it, or None if it is gone.
+
+    None covers both absences on purpose: the row was deleted, or the run
+    it belonged to was. Neither is an error -- a citation whose row is no
+    longer there is information, and the reader says so rather than
+    dropping it.
+    """
+    if kind not in _CITATION_SOURCES:
+        raise ValueError("kind must be one of %s, got %r"
+                         % (", ".join(CITATION_KINDS), kind))
+    sql, label_of = _CITATION_SOURCES[kind]
+    row = conn.execute(sql, (ref_id,)).fetchone()
+    if row is None:
+        return None
+    return {"run_id": row["run_id"],
+            "label": str(label_of(row, ref_id))[:CITATION_LABEL_LIMIT]}
+
+
+def _citation(conn, row, cache) -> Dict[str, Any]:
+    key = (row["kind"], row["ref_id"])
+    if key in cache:
+        found = cache[key]
+    else:
+        found = cache[key] = citation_row(conn, row["kind"], row["ref_id"])
+    return {
+        "id": row["id"], "kind": row["kind"], "ref_id": row["ref_id"],
+        "run_id": found["run_id"] if found else None,
+        "label": found["label"] if found else None,
+        # False means the row this citation names is not in the store. The
+        # kind and the ref_id stay on it, because what was cited is part
+        # of the record even once the row has gone.
+        "present": found is not None,
+    }
+
+
+def _goal_row(conn, row, cache=None) -> Dict[str, Any]:
+    cache = {} if cache is None else cache
+    out = {key: row[key] for key in _GOAL_FIELDS}
+    out["citations"] = [
+        _citation(conn, c, cache) for c in conn.execute(
+            "SELECT id, kind, ref_id, created_at FROM goal_citations "
+            "WHERE goal_id = ? ORDER BY id", (row["id"],))]
+    return out
+
+
+def create_goal(conn, text, run_id=None, note=None) -> int:
+    """A new goal, open, set by the operator.
+
+    `run_id` None is the engagement's goal, which outlives any one
+    campaign; a value pins it to that run.
+    """
+    cur = _write(
+        conn,
+        "INSERT INTO goals (run_id, text, note, created_at) "
+        "VALUES (?, ?, ?, ?)", (run_id, text, note, _now()))
+    return cur.lastrowid
+
+
+def get_goal(conn, goal_id) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT %s FROM goals WHERE id = ?" % ", ".join(_GOAL_FIELDS),
+        (goal_id,)).fetchone()
+    return None if row is None else _goal_row(conn, row)
+
+
+def list_goals(conn, run_id=None, include_engagement=False) -> List[Dict[str, Any]]:
+    """Goals, with their citations resolved.
+
+    `run_id=None, include_engagement=False` is every goal in the store;
+    `run_id=4, include_engagement=True` is run 4's goals and the
+    engagement's. Run-pinned goals first, the engagement's last, so one
+    run's report and one run's canvas read the same way twice.
+    """
+    sql = "SELECT %s FROM goals" % ", ".join(_GOAL_FIELDS)
+    params = []  # type: List[Any]
+    if run_id is not None:
+        sql += (" WHERE run_id = ? OR run_id IS NULL" if include_engagement
+                else " WHERE run_id = ?")
+        params.append(run_id)
+    sql += " ORDER BY run_id IS NULL, id"
+    cache = {}  # type: Dict[Any, Any]
+    return [_goal_row(conn, row, cache)
+            for row in conn.execute(sql, params).fetchall()]
+
+
+def update_goal(conn, goal_id, *, text=None, state=None, note=None) -> bool:
+    """Change what the operator wrote. False when there is no such goal.
+
+    `decided_at` is the moment the verdict was given, so it is stamped
+    when `state` moves off `open` and cleared when the goal is reopened:
+    a reopened goal that kept the stamp would be carrying a decision it no
+    longer holds. `state` is not checked here -- the column's CHECK
+    refuses an unknown value, and the service names the closed list in its
+    own 400 before it gets this far.
+    """
+    if conn.execute("SELECT id FROM goals WHERE id = ?",
+                    (goal_id,)).fetchone() is None:
+        return False
+    sets = []  # type: List[str]
+    params = []  # type: List[Any]
+    if text is not None:
+        sets.append("text = ?")
+        params.append(text)
+    if note is not None:
+        sets.append("note = ?")
+        params.append(note)
+    if state is not None:
+        sets.append("state = ?")
+        params.append(state)
+        sets.append("decided_at = ?")
+        params.append(None if state == GOAL_STATES[0] else _now())
+    if not sets:
+        return True
+    _write(conn, "UPDATE goals SET %s WHERE id = ?" % ", ".join(sets),
+           params + [goal_id])
+    return True
+
+
+def delete_goal(conn, goal_id) -> bool:
+    """Remove the goal and its citations. False when there is no such goal.
+
+    The citations first: `goal_citations.goal_id` carries a foreign key,
+    and the goal cannot leave while they still name it.
+    """
+    try:
+        conn.execute("DELETE FROM goal_citations WHERE goal_id = ?",
+                     (goal_id,))
+        cur = conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+    except sqlite3.Error:
+        conn.rollback()
+        raise
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def add_citation(conn, goal_id, kind, ref_id) -> int:
+    cur = _write(
+        conn,
+        "INSERT INTO goal_citations (goal_id, kind, ref_id, created_at) "
+        "VALUES (?, ?, ?, ?)", (goal_id, kind, ref_id, _now()))
+    return cur.lastrowid
+
+
+def remove_citation(conn, goal_id, citation_id) -> bool:
+    """Drop one citation of one goal.
+
+    `goal_id` is checked rather than trusted: the citation id alone would
+    let a request against one goal remove another goal's citation, which
+    is the same read-across-engagements shape `get_llm_text` guards.
+    """
+    cur = _write(conn, "DELETE FROM goal_citations WHERE id = ? AND goal_id = ?",
+                 (citation_id, goal_id))
     return cur.rowcount > 0
 
 
