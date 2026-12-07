@@ -1329,6 +1329,31 @@ class TestTheGraphDrawList(unittest.TestCase):
         self.assertGreaterEqual(got[0]["s"], 0.35)
         self.assertLessEqual(got[0]["s"], 2.2)
 
+    def test_zooming_out_after_fit_all_does_not_zoom_in(self):
+        # Found by the final review. Fit-all is deliberately allowed past
+        # the wheel's own minimum, because a campaign larger than the pane
+        # has to be able to shrink to fit. `graphZoomAt` clamped both
+        # ends, so from a fitted large campaign both zoom controls and
+        # both wheel directions landed on GRAPH_ZOOM.min -- and "zoom out"
+        # made the drawing 3.8 times bigger.
+        got = self.run_js(
+            "(function(){ const world = {width: 1250, height: 4700};"
+            " const fit = graphFitAll(world, 820, 430);"
+            " const out = graphZoomAt(fit, 410, 215, 1 / 1.25);"
+            " const back = graphZoomAt(out, 410, 215, 1.25);"
+            " const far = Array.from({length: 30}).reduce(function(c){"
+            "   return graphZoomAt(c, 410, 215, 1.25); }, fit);"
+            " return [fit.s, out.s, back.s, far.s]; })()")
+        fit, out, back, far = got
+        self.assertLess(fit, 0.35, "the fixture no longer fits below the "
+                                   "wheel's minimum, so this proves nothing")
+        self.assertLessEqual(out, fit,
+                             "zooming out from a fitted large campaign "
+                             "made it bigger")
+        self.assertGreater(back, out, "zooming in from a fitted large "
+                                      "campaign does nothing")
+        self.assertEqual(far, 2.2, "zooming in no longer reaches the ceiling")
+
     def test_the_zoom_bounds_are_the_ones_the_module_names(self):
         from software.tests.test_agent_views import _const
         self.assertIn("min: 0.35", _const("GRAPH_ZOOM"))
@@ -1528,10 +1553,9 @@ class TestTheGraphTab(unittest.TestCase):
 
     def test_the_heavy_text_is_fetched_and_not_polled(self):
         from software.tests.test_agent_views import _function
-        opener = _function("graphOpenDetail")
         self.assertIn("aiCall(", _function("graphFetch"))
         for route in ("/findings", "/llm", "/path"):
-            self.assertTrue(route in opener,
+            self.assertTrue(route in _function("graphDetailRoute"),
                             "the detail panel does not reach %s, so some "
                             "card's own text has nowhere to come from"
                             % route)
@@ -1541,6 +1565,56 @@ class TestTheGraphTab(unittest.TestCase):
         for node in self.layout["nodes"]:
             if node["kind"] in graph._FETCHED_KINDS:
                 self.assertNotIn("facts", node["detail"])
+
+    def test_a_card_stripped_of_its_facts_has_a_route_to_fill_it(self):
+        # Found by the final review: `detection`, `elsewhere` and `phase`
+        # were marked as fetched -- so `_Canvas.node` dropped their facts
+        # from the poll -- while no branch of the fetch matched them. Two
+        # had an empty detail panel for good and the phase card printed
+        # "the path answer carries no row for this card" after spending a
+        # request. The pairing is what this holds, over every card of a
+        # real layout, in both directions.
+        routes = self.run_js(
+            ["graphDetailRoute"], [],
+            "%s.nodes.map(function(n){"
+            " return [n.kind, n.detail.fetched === true,"
+            "         graphDetailRoute(4, n.detail)]; })"
+            % json.dumps(self.layout))
+        self.assertTrue(routes)
+        for kind, fetched, route in routes:
+            with self.subTest(kind=kind):
+                self.assertEqual(
+                    fetched, route is not None,
+                    "%s is %s and its route is %r" % (
+                        kind, "stripped of its facts" if fetched
+                        else "carrying its facts", route))
+        self.assertTrue([r for r in routes if r[1]],
+                        "no card in this layout is fetched at all, so this "
+                        "fence guards nothing")
+
+    def test_a_fetched_card_finds_its_own_row_in_the_answer(self):
+        # The other half: a route that answers, and a reader that finds
+        # the row in it. Run against the real `views.findings` answer.
+        from software.agent import views
+        from software.tests.test_agent_graph import _conn, _full_campaign
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rows = _full_campaign(conn)
+        answer = views.findings(conn, run_id=rows["run_id"])
+        card = [n for n in self.layout["nodes"]
+                if n["kind"] == "finding"][0]
+        found = _run_with_dom(
+            ["graphFindingText", "evidenceBox", "h", "addKids"], [],
+            "(function(){ const slot = new El('div');"
+            " graphFindingText(slot, %s, %d);"
+            " return texts(tree(slot)); })()"
+            % (json.dumps(answer),
+               answer["findings"][0]["id"]))
+        self.assertTrue(found)
+        self.assertFalse(any("no longer in the store" in t for t in found),
+                         "the reader did not find the row the route "
+                         "serves: %r" % found)
+        self.assertTrue(card["detail"]["finding_id"])
 
     def test_the_canvas_reaches_the_service_only_through_the_choke_point(self):
         block = _graph_block()
@@ -1669,13 +1743,13 @@ function tags(node, out){
 """
 
 
-def _run_with_dom(names, consts, call):
+def _run_with_dom(names, consts, call, extra=""):
     """Run agent.js builders under node against the stub above."""
     import subprocess
 
     from software.tests.test_agent_views import _const, _function
 
-    script = (_DOM_STUB
+    script = (_DOM_STUB + extra
               + "".join(_const(c) for c in consts)
               + "".join(_function(n) for n in names)
               + "process.stdout.write(JSON.stringify(%s));\n" % call)
@@ -1739,8 +1813,8 @@ class TestTheGoalsBand(unittest.TestCase):
         self.assertIn("goalsBand(", draw)
         at = draw.index("goalsBand(")
         self.assertLess(at, draw.index("groupFindings("),
-                        "the band is drawn below the findings list; a goal "
-                        "is set while reading them")
+                        "the band is drawn below the findings list, and "
+                        "a goal is answered while reading them")
 
     def test_the_band_draws_a_goal_with_its_state_and_its_citations(self):
         answer = _goals_answer(_goal(
@@ -1844,6 +1918,52 @@ class TestTheGoalsBand(unittest.TestCase):
         self.assertIn("SELECT", many["tags"])
         self.assertTrue(any("domain controller" in t
                             for t in many["texts"]))
+
+    def test_the_cite_control_offers_only_goals_that_may_cite_this_row(self):
+        # Found by the final review: in the store-wide findings panel the
+        # control listed every goal in the store, including goals pinned
+        # to other campaigns, whose only possible answer is the service's
+        # 400 for a read across engagements.
+        answer = _goals_answer(
+            _goal(id=7, run_id=4, scope="run", text="this run's"),
+            _goal(id=8, run_id=9, scope="run", text="another run's"),
+            _goal(id=9, run_id=None, scope="engagement",
+                  text="the engagement's"))
+        shown = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalCiteControl({rid: null,"
+            " goals: %s, citing: {}}, new El(\"div\"), {id: 3, run_id: 4}));"
+            " return texts(t); })()" % json.dumps(answer))
+        joined = " ".join(shown)
+        self.assertIn("this run's", joined)
+        self.assertIn("the engagement's", joined)
+        self.assertNotIn("another run's", joined,
+                         "the control offers a goal pinned to run 9 for a "
+                         "finding of run 4")
+
+    def test_a_refresh_rereads_the_goals(self):
+        # Found by the final review: the band was read once per view and
+        # never again, so a goal answered on the canvas left it stale and
+        # the Refresh button in the panel's own bar did not help.
+        got = _run_with_dom(
+            ["viewBar", "viewTitle", "tabStrip", "h", "addKids"],
+            ["TAB_LABELS", "TAB_HELP", "TABS"],
+            "(function(){ const v = {rid: 4, kind: 'findings', panel: true,"
+            " goals: {goals: []}, loading: false};"
+            " const bar = viewBar(v, new El('div'));"
+            " let hit = null;"
+            " (function walk(e){ if(!e || !e.children) return;"
+            "   if(e.tagName === 'BUTTON' && e._text === 'Refresh') hit = e;"
+            "   e.children.forEach(walk); })(bar);"
+            " if(!hit) return {found: false};"
+            " hit.onclick();"
+            " return {found: true, goals: v.goals}; })()",
+            extra="const markTabs = function(){};\n"
+                  "const loadView = async function(){ return {ok: true}; };\n")
+        self.assertTrue(got["found"], "the panel's bar has no Refresh button")
+        self.assertIsNone(got["goals"],
+                          "Refresh does not drop the goals, so the band "
+                          "stays as it was")
 
     def test_the_control_is_absent_until_a_goal_exists(self):
         # A cite button with nothing to cite to would be a control that

@@ -1443,7 +1443,13 @@ function viewBar(v, host){
     }, ["path", "findings", "llm", "graph"]));
     bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
       text: "Refresh", title: "Read the campaign store again",
-      onclick: function(){ loadView(v, host).catch(report); }}));
+      onclick: function(){
+        // The goals too: they have their own route and are read once per
+        // view, so without this a goal answered on the canvas left the
+        // band showing what it was.
+        v.goals = null;
+        loadView(v, host).catch(report);
+      }}));
   }
   if(v.loading) bar.appendChild(h("span", {class: "ai-note", text: "reading\u2026"}));
   return bar;
@@ -1636,8 +1642,19 @@ function graphWorldToScreen(cam, wx, wy){
 // Zoom about the cursor: the world point under it is the same before and
 // after, which is the pivot map's arithmetic and the only kind of zoom
 // that does not move what someone is reading.
+//
+// The floor is the lower of the wheel's own minimum and where the camera
+// already is. Fit-all is allowed past that minimum -- a campaign larger
+// than the pane has to be able to shrink to fit -- and a flat clamp here
+// meant that from a fitted large campaign *both* zoom controls jumped to
+// GRAPH_ZOOM.min, so "zoom out" made the drawing 3.8 times bigger.
+//
+// At exactly the fitted scale "out" is then a no-op, and that is the
+// right answer: the whole campaign is already on screen, and further out
+// is margin.
 function graphZoomAt(cam, mx, my, k){
-  const s = Math.min(GRAPH_ZOOM.max, Math.max(GRAPH_ZOOM.min, cam.s * k));
+  const floor = Math.min(GRAPH_ZOOM.min, cam.s);
+  const s = Math.min(GRAPH_ZOOM.max, Math.max(floor, cam.s * k));
   const point = graphScreenToWorld(cam, mx, my);
   return {s: s, x: mx - point.x * s, y: my - point.y * s};
 }
@@ -2140,6 +2157,20 @@ async function graphFetch(v, route){
   return v.graph.fetched[route];
 }
 
+// Which route fills a card's detail panel, or null when the card carries
+// its own facts. Pure, and separate from the fetch, because the pairing
+// is the thing that can be wrong: three kinds were marked as fetched and
+// had their facts stripped from the poll while no branch here matched
+// them, so their detail panel was empty for good and a phase card
+// printed "the path answer carries no row for this card".
+function graphDetailRoute(rid, detail){
+  if(rid == null || !detail || !detail.fetched) return null;
+  if(detail.finding_id != null) return "campaign/" + rid + "/findings";
+  if(detail.caller_context != null) return "campaign/" + rid + "/llm";
+  if(detail.task_id != null) return "campaign/" + rid + "/path";
+  return null;
+}
+
 // The heavy text, fetched when a card is opened and never polled. No new
 // route: a finding's evidence is in "findings", a model call's text in
 // "llm", and a task's own closing answer in "path".
@@ -2147,13 +2178,8 @@ async function graphOpenDetail(v){
   const node = graphNode(v, v.graph.sel);
   if(!node) return;
   const d = node.detail || {};
-  if(!d.fetched) return;
   const rid = v.rid != null ? v.rid : d.run_id;
-  if(rid == null) return;
-  let route = null;
-  if(d.finding_id != null) route = "campaign/" + rid + "/findings";
-  else if(d.caller_context != null) route = "campaign/" + rid + "/llm";
-  else if(d.task_id != null || d.phase != null) route = "campaign/" + rid + "/path";
+  const route = graphDetailRoute(rid, d);
   if(!route) return;
   v.graph.busy[node.id] = true;
   graphDetailFill(v);
@@ -2652,8 +2678,14 @@ function goalAddRow(v, host){
 // goal to cite for, a picker when there are several, and nothing at all
 // until a goal exists -- a control whose only answer is "there is nothing
 // to do" is worse than no control.
+//
+// Only goals that may cite this row: a goal pinned to one campaign may
+// not cite another's, which is a read across engagements the service
+// refuses. Offering it would be a control whose only answer is a 400.
 function goalCiteControl(v, host, row){
-  const goals = (v.goals && v.goals.goals) || [];
+  const goals = ((v.goals && v.goals.goals) || []).filter(function(goal){
+    return goal.run_id == null || goal.run_id === row.run_id;
+  });
   if(!goals.length) return null;
   if(goals.length === 1){
     const only = goals[0];

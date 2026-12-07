@@ -143,9 +143,37 @@ class TestGoalsAreRowsTheOperatorWrites(unittest.TestCase):
 
     def test_the_state_list_is_closed(self):
         gid = queries.create_goal(self.conn, "x")
-        with self.assertRaises(sqlite3.IntegrityError):
+        # The writer refuses it with a reason, the way `set_finding_triage`
+        # does -- a bad request that reached the store would surface as a
+        # 503 "the store could not be read", which is the wrong answer to
+        # the wrong value.
+        with self.assertRaises(ValueError) as caught:
             queries.update_goal(self.conn, gid, state="partially")
+        for state in queries.GOAL_STATES:
+            self.assertIn(state, str(caught.exception))
         self.assertEqual(queries.get_goal(self.conn, gid)["state"], "open")
+
+    def test_the_column_itself_refuses_a_state_outside_the_list(self):
+        # And the schema, so another writer cannot put one in either.
+        gid = queries.create_goal(self.conn, "x")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute("UPDATE goals SET state = ? WHERE id = ?",
+                              ("partially", gid))
+        self.conn.rollback()
+        self.assertEqual(queries.get_goal(self.conn, gid)["state"], "open")
+
+    def test_a_goal_longer_than_a_sentence_is_clipped_where_it_is_written(self):
+        # A goal is a sentence; the store is not where an essay belongs,
+        # and the report puts this text in a table cell.
+        gid = queries.create_goal(self.conn, "g" * 9000, note="n" * 9000)
+        row = queries.get_goal(self.conn, gid)
+        self.assertEqual(len(row["text"]), queries.GOAL_TEXT_LIMIT)
+        self.assertEqual(len(row["note"]), queries.GOAL_NOTE_LIMIT)
+        queries.update_goal(self.conn, gid, text="t" * 9000,
+                            note="m" * 9000)
+        row = queries.get_goal(self.conn, gid)
+        self.assertEqual(len(row["text"]), queries.GOAL_TEXT_LIMIT)
+        self.assertEqual(len(row["note"]), queries.GOAL_NOTE_LIMIT)
 
     def test_the_state_list_is_the_one_the_schema_takes(self):
         gid = queries.create_goal(self.conn, "x")
@@ -425,6 +453,29 @@ class TestTheGoalRoutes(_GoalCase):
     async def test_a_goal_pinned_to_an_unknown_run_is_a_404(self):
         resp = await self.post("/goals", {"text": "x", "run_id": 9999})
         self.assertEqual(resp.status, 404)
+
+    async def test_a_run_id_that_is_not_a_whole_number_is_refused(self):
+        # `isinstance(True, int)` is True in Python, so a boolean used to
+        # pass this guard, bind as 1 and silently pin an engagement goal
+        # -- the kind that outlives a campaign -- to run 1, reported as
+        # scope "run". `cite_goal` and `uncite_goal` already carried the
+        # bool guard; this one was the odd one out.
+        for value in (True, False, 1.5, "1", [1]):
+            with self.subTest(run_id=value):
+                resp = await self.post("/goals", {"text": "t",
+                                                  "run_id": value})
+                self.assertEqual(resp.status, 400, await resp.text())
+                self.assertIn("run_id", (await resp.json())["error"])
+        self.assertEqual(queries.list_goals(self.conn), [])
+
+    async def test_a_citation_reference_that_is_a_boolean_is_refused(self):
+        gid = await self.new_goal()
+        for field, path in (("ref_id", "/goals/%d/cite" % gid),
+                            ("citation_id", "/goals/%d/uncite" % gid)):
+            body = {"kind": "finding", field: True}
+            with self.subTest(field=field):
+                resp = await self.post(path, body)
+                self.assertEqual(resp.status, 400, await resp.text())
 
     async def test_the_list_answers_for_one_run_and_for_the_store(self):
         mine = await self.new_goal(text="this run's", run_id=self.run_id)

@@ -1140,7 +1140,7 @@ Fifteen kinds, each from rows and nothing else.
 | `orphan-calls` | a `caller_context` no task of the run carries |
 | `odd-finding` | a `findings.source` neither tool writes |
 | `goal` | `goals` — the state as a chip, the citation count beside it |
-| `elsewhere` | a cited row this canvas does not draw: another campaign's, one beyond the cap, or one that is no longer there |
+| `elsewhere` | a cited row this canvas does not draw: another campaign's, one beyond the cap for its kind, one this canvas draws no card for at all, or one that is no longer there — and the stub says which |
 | `omitted` | the cap, when it bites — a card saying how many cards of which kind are not drawn |
 
 The last three are the ones a canvas is tempted to leave out, and each is
@@ -1196,10 +1196,17 @@ is capped per kind, and the cap is itself a card:
 
 | kind | cards drawn, at most |
 |---|---|
-| `task`, `finding`, `goal` | 20 |
+| `task`, `finding`, `goal`, `run` | 20 |
 | `calls`, `detection` | 12 |
 | `phase`, `knock` | 10 |
 | `orphan-calls`, `odd-finding` | 6 |
+
+`run` is the store-wide canvas's own kind — `GET /store/graph` draws one
+card per campaign, and an engagement accumulates them. Each card the cap
+leaves out is counted by the `omitted` card for that kind, whose "in the
+store" is asked of the store rather than of whatever the drawing had
+collected: a cap card that under-reports is the silent truncation the cap
+card exists against.
 
 Citations are deliberately not capped: the operator writes them one at a
 time, and a capped citation list would put a goal's stated count out of

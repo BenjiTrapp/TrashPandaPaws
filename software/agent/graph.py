@@ -48,6 +48,7 @@ noted for the same value.
 
 import hashlib
 import json
+import math
 from typing import Any, Dict, List, Optional
 
 from software.agent import views
@@ -122,19 +123,82 @@ CAPS = {
     "orphan-calls": 6,
     "odd-finding": 6,
     "goal": 20,
+    # The store-wide layout's own kind. An engagement accumulates runs,
+    # and `store()` shipped without a cap: sixty campaigns and two
+    # hundred goals answered 331,562 characters -- 2.5 times the ceiling
+    # this round states for one campaign -- with nothing saying anything
+    # had been left out.
+    "run": 20,
 }
 
-# What the omitted card counts, as a column expression a reader can run.
+# What each kind's card counts, as SQL a reader can run. Used by the
+# omitted card's own total, so the number it prints and the expression it
+# names beside it are the same question asked once.
+_COUNT_SQL = {
+    "phase": ("SELECT COUNT(*) FROM "
+              "(SELECT DISTINCT phase FROM tasks WHERE run_id = ?)", 1),
+    "task": ("SELECT COUNT(*) FROM tasks WHERE run_id = ?", 1),
+    "knock": ("SELECT COUNT(*) FROM approvals WHERE run_id = ?", 1),
+    "finding": ("SELECT COUNT(*) FROM findings WHERE run_id = ? "
+                "AND source IN ('orchestrator', 'executor')", 1),
+    "odd-finding": ("SELECT COUNT(*) FROM findings WHERE run_id = ? "
+                    "AND source NOT IN ('orchestrator', 'executor')", 1),
+    "detection": ("SELECT COUNT(*) FROM score_events WHERE run_id = ? "
+                  "AND detected = 1", 1),
+    "calls": ("SELECT COUNT(*) FROM (SELECT DISTINCT caller_context "
+              "FROM llm_interactions WHERE run_id = ? "
+              "AND (caller_context = 'orchestrator' OR caller_context IN "
+              "(SELECT 'executor:' || name FROM tasks WHERE run_id = ?)))",
+              2),
+    "orphan-calls": ("SELECT COUNT(*) FROM (SELECT DISTINCT caller_context "
+                     "FROM llm_interactions WHERE run_id = ? "
+                     "AND caller_context <> 'orchestrator' "
+                     "AND caller_context NOT IN "
+                     "(SELECT 'executor:' || name FROM tasks WHERE run_id = ?)"
+                     ")", 2),
+    "goal": ("SELECT COUNT(*) FROM goals WHERE run_id = ? OR run_id IS NULL",
+             1),
+}
+
+_STORE_COUNT_SQL = {
+    "run": "SELECT COUNT(*) FROM runs",
+    "goal": "SELECT COUNT(*) FROM goals",
+}
+
+
+def count_of_kind(conn, run_id, kind) -> int:
+    """How many rows of one kind the store holds, asked of the store.
+
+    The omitted card's "in the store" comes from here and from nowhere
+    else. It used to be counted from whatever the layout had collected,
+    and that is how the card for `task` came to report the tasks of the
+    *drawn* phases: 25 against a real 39, with `count(tasks.id)` named
+    beside the number so a reader could check it. A cap card that
+    under-reports is the silent truncation the cap card exists against.
+    """
+    if run_id is None:
+        return conn.execute(_STORE_COUNT_SQL[kind]).fetchone()[0]
+    sql, marks = _COUNT_SQL[kind]
+    return conn.execute(sql, [run_id] * marks).fetchone()[0]
+
+# What the omitted card counts, as the expression that produces exactly
+# the number it prints -- not the family it belongs to. The two `calls`
+# kinds share a column and differ by which half of it they take, and
+# `finding` and `odd-finding` share a table and differ by `source`, so a
+# basis naming only the table would name a bigger number than the card.
 _COUNT_BASIS = {
     "phase": "count(DISTINCT tasks.phase)",
     "task": "count(tasks.id)",
-    "calls": "count(DISTINCT llm_interactions.caller_context)",
+    "calls": "count(DISTINCT llm_interactions.caller_context) the loop or a "
+             "task carries",
     "knock": "count(approvals.id)",
-    "finding": "count(findings.id)",
-    "detection": "count(score_events.id) WHERE detected = 1",
-    "orphan-calls": "count(DISTINCT llm_interactions.caller_context)",
-    "odd-finding": "count(findings.id)",
+    "finding": "count(findings.id) whose source is one of the two tools",
+    "detection": "count(score_events.id) where detected = 1",
+    "orphan-calls": "count(DISTINCT llm_interactions.caller_context) no task "
+                    "carries",
+    "odd-finding": "count(findings.id) whose source is neither tool's",
     "goal": "count(goals.id)",
+    "run": "count(runs.id)",
 }
 
 _PLURALS = {
@@ -142,28 +206,64 @@ _PLURALS = {
     "knock": "knocks", "finding": "findings", "detection": "detections",
     "orphan-calls": "unmatched callers",
     "odd-finding": "odd-source findings", "goal": "goals",
+    "run": "campaigns",
 }
 
+# Which card a citation of each kind would point at, so a stub can say
+# whether that card is missing because a cap bit or because this canvas
+# draws no card for that row at all.
+_CITED_KIND = {"finding": "finding", "task": "task", "approval": "knock",
+               "score_event": "detection"}
+
 # The kinds whose detail panel is filled from a route that already serves
-# the row: `/campaign/<id>/findings`, `/campaign/<id>/llm` and the path
-# answer. The poll carries their identity -- the table, the id, the gap --
-# and not a copy of the row, because these are exactly the kinds a cap
-# multiplies. Measured on a run at every cap: a facts table on all of
-# them is 131 KB of layout, and the answer is re-sent every four seconds
-# whether or not its hash moved.
+# the row: `/campaign/<id>/findings` for a finding and
+# `/campaign/<id>/llm` for a caller's calls. The poll carries their
+# identity -- the table, the id, the gap -- and not a copy of the row,
+# because these are exactly the kinds a cap multiplies. Measured on a run
+# at every cap: a facts table on all of them is 131 KB of layout, and the
+# answer is re-sent every four seconds whether or not its hash moved.
 #
-# The kinds not listed here are bounded by small caps and have no route of
-# their own, so their facts ride along: the run, the authorisation, a
-# knock and its answer, a goal, the branch not taken, and the cap's own
-# card.
-_FETCHED_KINDS = ("phase", "task", "calls", "orphan-calls", "finding",
-                  "odd-finding", "detection", "elsewhere")
+# Three kinds were in this tuple and had no route to be filled from: a
+# `detection` carries a `score_event_id` nothing reads, an `elsewhere`
+# stub carries a citation id, and a `phase` matched the path reader and
+# then printed "the path answer carries no row for this card". Their
+# facts ride along instead, which they can afford: a phase card has two
+# numbers on it and the other two are bounded by small caps.
+_FETCHED_KINDS = ("task", "calls", "orphan-calls", "finding",
+                  "odd-finding")
 
 # No string in a node exceeds this. The ceiling is what makes "a node's
-# payload is short" checkable rather than an intention.
+# payload is short" checkable rather than an intention. It bounds the
+# *payload*; what bounds the drawing is the card's own width, below.
 NODE_TEXT_LIMIT = 160
-TITLE_LIMIT = 72
-LINE_LIMIT = 96
+
+# A card's text is drawn in SVG, which neither wraps nor clips, so the
+# clip has to come from the card's own width. A monospace advance is
+# about 0.6 of the font size; the sheet draws a title at 9.5px, a line at
+# 8.5px and the badge at 7px, and a test reads those three numbers out of
+# the stylesheet and holds every emitted string against them.
+#
+# This replaces a pair of character ceilings that were two to three times
+# a card's pixel budget. Seven of 42 strings in this module's own fixture
+# ran out of their card, and figure 42 showed a finding's line crossing
+# the gutter into the goals' own column -- found by reading the figure,
+# which is not the same act as reading a diff.
+# The title and the lines are monospace, where the declared stack's
+# advance is exactly 0.6 em. The badge is not: it is uppercase sans with
+# 0.06 em of letter-spacing, which runs about 0.75 em a character -- read
+# off figure 42, where 0.6 put "AUTHORISATION" on top of the title it
+# sits beside.
+ADVANCE = 0.6
+BADGE_ADVANCE = 0.75
+TITLE_PX = 9.5
+LINE_PX = 8.5
+BADGE_PX = 7.0
+CARD_PAD = 12          # 7 on the left, 5 on the right
+BADGE_GAP = 9          # between the title and the badge
+
+# How wide a card may grow to fit what it says. Past this the text is
+# clipped instead, because a 900-pixel card is not a card.
+CARD_MAX_W = 260
 
 # Geometry. The exact numbers are the builder's; what is fixed is that
 # ranks run left to right in `RANKS` order, that nodes stack in row order
@@ -200,6 +300,25 @@ def _clip(value, limit) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "\u2026"
 
 
+def _title_room(badge) -> int:
+    """How many characters of title the widest card can draw beside a badge."""
+    room = (CARD_MAX_W - CARD_PAD - BADGE_GAP
+            - len(str(badge)) * BADGE_PX * BADGE_ADVANCE)
+    return max(6, int(room / (TITLE_PX * ADVANCE)))
+
+
+def _line_room() -> int:
+    return max(6, int((CARD_MAX_W - CARD_PAD) / (LINE_PX * ADVANCE)))
+
+
+def _needed_width(title, lines, badge) -> float:
+    title_px = (len(title) * TITLE_PX * ADVANCE
+                + len(str(badge)) * BADGE_PX * BADGE_ADVANCE
+                + CARD_PAD + BADGE_GAP)
+    longest = max([len(line) for line in lines] or [0])
+    return max(title_px, longest * LINE_PX * ADVANCE + CARD_PAD)
+
+
 def _tokens(count) -> str:
     value = int(count or 0)
     if value >= 10000:
@@ -228,6 +347,9 @@ class _Canvas(object):
         self.nodes = []  # type: List[Dict[str, Any]]
         self.edges = []  # type: List[Dict[str, Any]]
         self.drawn = set()
+        # Which kinds' caps actually bit, so a stub can tell "beyond the
+        # cap" from "this canvas draws no card for that row".
+        self.capped = set()
         self._gaps = set()
 
     def node(self, node_id, kind, title, lines, badge, detail,
@@ -240,16 +362,24 @@ class _Canvas(object):
         detail["kind"] = kind
         detail["gap"] = gap
         if kind in _FETCHED_KINDS:
-            # One rule rather than eight call sites remembering it: a node
+            # One rule rather than five call sites remembering it: a node
             # whose row an existing route serves carries its identity, not
             # a copy of the row.
             detail.pop("facts", None)
         detail["fetched"] = kind in _FETCHED_KINDS
+        shown = _clip(title, _title_room(badge))
+        drawn_lines = [_clip(line, _line_room()) for line in lines if line]
         self.nodes.append({
             "id": node_id, "kind": kind, "rank": RANKS[kind],
-            "title": _clip(title, TITLE_LIMIT),
-            "lines": [_clip(line, LINE_LIMIT) for line in lines if line],
+            "title": shown,
+            "lines": drawn_lines,
             "badge": badge, "accent": accent, "gap": gap,
+            # The card is as wide as what it says, within the kind's own
+            # minimum and `CARD_MAX_W`: SVG text neither wraps nor clips,
+            # so a card narrower than its title draws that title over its
+            # neighbour.
+            "w": int(math.ceil(max(_CARD_W[kind],
+                                   _needed_width(shown, drawn_lines, badge)))),
             "detail": detail,
         })
         return node_id
@@ -271,7 +401,6 @@ class _Canvas(object):
         """Place every node, then answer the shape the endpoint serves."""
         by_rank = {}  # type: Dict[int, List[Dict[str, Any]]]
         for node in self.nodes:
-            node["w"] = _CARD_W[node["kind"]]
             node["h"] = _HEAD + _LINE_H * len(node["lines"]) + _PAD
             by_rank.setdefault(node["rank"], []).append(node)
         x = _MARGIN
@@ -310,6 +439,7 @@ def _capped(rows, kind):
 def _omitted(canvas, kind, run_node, drawn, total):
     if total <= drawn:
         return
+    canvas.capped.add(kind)
     plural = _PLURALS.get(kind, kind + "s")
     canvas.node(
         "omitted-%s" % kind, "omitted",
@@ -439,22 +569,21 @@ def campaign(conn, run_id) -> Optional[Dict[str, Any]]:
     run_node = _run_node(canvas, facts)
     _authorisation_node(canvas, facts, _scope_allow(conn, run_id))
 
-    task_nodes = _draw_phases_and_tasks(canvas, path, run_node)
-    _draw_calls(canvas, spend, run_node, task_nodes)
-    _draw_knocks(canvas, path, run_node)
-    _draw_findings(canvas, path, run_node)
-    _draw_run_leaves(canvas, path, run_node)
-    _draw_goals(canvas, wanted, run_node, run_id)
+    task_nodes = _draw_phases_and_tasks(canvas, path, run_node, conn,
+                                        run_id)
+    _draw_calls(canvas, spend, run_node, task_nodes, conn, run_id)
+    _draw_knocks(canvas, path, run_node, conn, run_id)
+    _draw_findings(canvas, path, run_node, conn, run_id)
+    _draw_run_leaves(canvas, path, run_node, conn, run_id)
+    _draw_goals(canvas, wanted, run_node, run_id, conn)
     return canvas.finish("run", run_id)
 
 
-def _draw_phases_and_tasks(canvas, path, run_node) -> Dict[int, str]:
+def _draw_phases_and_tasks(canvas, path, run_node, conn, run_id) -> Dict[int, str]:
     """run → phase → task, which `tasks.phase` carries end to end."""
-    phases, phase_total = _capped(path["phases"], "phase")
-    tasks = []  # type: List[Dict[str, Any]]
-    for bucket in phases:
-        tasks.extend(bucket["tasks"])
-    drawn_tasks, task_total = _capped(tasks, "task")
+    phases, _ = _capped(path["phases"], "phase")
+    drawn_tasks, _ = _capped(
+        [task for bucket in phases for task in bucket["tasks"]], "task")
     keep = {task["id"] for task in drawn_tasks}
 
     nodes = {}  # type: Dict[int, str]
@@ -464,7 +593,7 @@ def _draw_phases_and_tasks(canvas, path, run_node) -> Dict[int, str]:
         mine = [t for t in bucket["tasks"] if t["id"] in keep]
         canvas.node(
             phase_id, "phase",
-            "phase %s" % ("none recorded" if phase is None else phase),
+            "phase %s" % ("not recorded" if phase is None else phase),
             ["%d task(s)" % len(bucket["tasks"]),
              "%d knock(s)" % len(bucket["knocks"])
              if bucket["knocks"] else None],
@@ -477,8 +606,14 @@ def _draw_phases_and_tasks(canvas, path, run_node) -> Dict[int, str]:
             nodes[task["id"]] = _task_node(canvas, task)
             canvas.edge(phase_id, nodes[task["id"]], "dispatch",
                         "tasks.phase")
-    _omitted(canvas, "phase", run_node, len(phases), phase_total)
-    _omitted(canvas, "task", run_node, len(drawn_tasks), task_total)
+    # Both totals asked of the store, not of what was collected above: the
+    # tasks were collected from the *capped* phases, so a run with more
+    # phases than the phase cap reported every task of every undrawn
+    # phase as drawn.
+    _omitted(canvas, "phase", run_node, len(phases),
+             count_of_kind(conn, run_id, "phase"))
+    _omitted(canvas, "task", run_node, len(drawn_tasks),
+             count_of_kind(conn, run_id, "task"))
     return nodes
 
 
@@ -505,7 +640,8 @@ def _task_node(canvas, task) -> str:
     return node_id
 
 
-def _draw_calls(canvas, spend, run_node, task_nodes) -> None:
+def _draw_calls(canvas, spend, run_node, task_nodes, conn,
+                run_id) -> None:
     """A caller_context is a card; whose it is, is what the kind says.
 
     The planning loop's calls hang off the run. A task's hang off that
@@ -520,7 +656,7 @@ def _draw_calls(canvas, spend, run_node, task_nodes) -> None:
     orphans = [c for c in callers
                if c["kind"] != views.ORCHESTRATOR_CALLER
                and not c["task_ids"]]
-    drawn, total = _capped(owned, "calls")
+    drawn, _ = _capped(owned, "calls")
     for index, caller in enumerate(drawn):
         node_id = "calls-%d" % index
         shared = len(caller["task_ids"]) > 1
@@ -534,9 +670,10 @@ def _draw_calls(canvas, spend, run_node, task_nodes) -> None:
                 canvas.edge(task_nodes[task_id], node_id, "calls",
                             "llm_interactions.caller_context",
                             gap="caller-name" if shared else None)
-    _omitted(canvas, "calls", run_node, len(drawn), total)
+    _omitted(canvas, "calls", run_node, len(drawn),
+             count_of_kind(conn, run_id, "calls"))
 
-    drawn_orphans, orphan_total = _capped(orphans, "orphan-calls")
+    drawn_orphans, _ = _capped(orphans, "orphan-calls")
     for index, caller in enumerate(drawn_orphans):
         node_id = "orphan-calls-%d" % index
         _calls_card(canvas, node_id, "orphan-calls", caller,
@@ -544,7 +681,7 @@ def _draw_calls(canvas, spend, run_node, task_nodes) -> None:
         canvas.edge(run_node, node_id, "unplaced",
                     "llm_interactions.caller_context")
     _omitted(canvas, "orphan-calls", run_node, len(drawn_orphans),
-             orphan_total)
+             count_of_kind(conn, run_id, "orphan-calls"))
 
 
 def _calls_card(canvas, node_id, kind, caller, extra, gap=None):
@@ -552,7 +689,11 @@ def _calls_card(canvas, node_id, kind, caller, extra, gap=None):
     links = ", ".join("%s/%s" % (link["provider"], link["model"])
                       for link in rollup["links"])
     canvas.node(
-        node_id, kind, caller["caller_context"],
+        node_id, kind,
+        # A row written before the column was always set carries "". A
+        # card with a badge, a line and no name at all is not a reading
+        # of that row.
+        caller["caller_context"] or "no caller recorded",
         ["%d call(s) \u00b7 %s tokens"
          % (rollup["calls"], _tokens(rollup["total_tokens"])),
          links or None,
@@ -574,7 +715,7 @@ def _calls_card(canvas, node_id, kind, caller, extra, gap=None):
         accent="bad" if rollup["errors"] else "none", gap=gap)
 
 
-def _draw_knocks(canvas, path, run_node) -> None:
+def _draw_knocks(canvas, path, run_node, conn, run_id) -> None:
     """A knock, the branch taken and the branch that was not."""
     placed = []  # type: List[Dict[str, Any]]
     for bucket in path["phases"]:
@@ -582,7 +723,7 @@ def _draw_knocks(canvas, path, run_node) -> None:
             placed.append((bucket["phase"], knock))
     for knock in path["unplaced"]["knocks"]:
         placed.append((None, knock))
-    drawn, total = _capped(placed, "knock")
+    drawn, _ = _capped(placed, "knock")
     for phase, knock in drawn:
         node_id = "knock-%d" % knock["id"]
         ev = knock["ev"]
@@ -612,7 +753,8 @@ def _draw_knocks(canvas, path, run_node) -> None:
                         gap="knock-phase")
         if knock["decision"]:
             _decision_nodes(canvas, node_id, knock)
-    _omitted(canvas, "knock", run_node, len(drawn), total)
+    _omitted(canvas, "knock", run_node, len(drawn),
+             count_of_kind(conn, run_id, "knock"))
 
 
 _OTHER_BRANCH = {"approved": "refused", "refused": "approved"}
@@ -647,12 +789,12 @@ def _decision_nodes(canvas, knock_node, knock) -> None:
                 label="not a row")
 
 
-def _draw_findings(canvas, path, run_node) -> None:
+def _draw_findings(canvas, path, run_node, conn, run_id) -> None:
     """run → finding, on `findings.source`, and never under a task."""
     unplaced = path["unplaced"]
     rows = sorted(unplaced["planning_findings"] + unplaced["task_findings"],
                   key=lambda row: row["id"])
-    drawn, total = _capped(rows, "finding")
+    drawn, _ = _capped(rows, "finding")
     for row in drawn:
         node_id = "finding-%d" % row["id"]
         canvas.node(
@@ -676,13 +818,15 @@ def _draw_findings(canvas, path, run_node) -> None:
             gap="finding-phase")
         canvas.edge(run_node, node_id, "wrote", "findings.source",
                     gap=row["task_gap"])
-    _omitted(canvas, "finding", run_node, len(drawn), total)
+    _omitted(canvas, "finding", run_node, len(drawn),
+             count_of_kind(conn, run_id, "finding"))
 
 
-def _draw_run_leaves(canvas, path, run_node) -> None:
+def _draw_run_leaves(canvas, path, run_node, conn,
+                     run_id) -> None:
     """Detections and odd-source findings: on the run, with their sentence."""
     unplaced = path["unplaced"]
-    detections, detection_total = _capped(unplaced["detections"], "detection")
+    detections, _ = _capped(unplaced["detections"], "detection")
     for row in detections:
         node_id = "detection-%d" % row["id"]
         canvas.node(
@@ -695,10 +839,11 @@ def _draw_run_leaves(canvas, path, run_node) -> None:
             accent="bad", gap="detection-task")
         canvas.edge(run_node, node_id, "unplaced", "score_events.run_id",
                     gap="detection-task")
-    _omitted(canvas, "detection", run_node, len(detections), detection_total)
+    _omitted(canvas, "detection", run_node, len(detections),
+             count_of_kind(conn, run_id, "detection"))
 
-    odd, odd_total = _capped(unplaced["unknown_source_findings"],
-                             "odd-finding")
+    odd, _ = _capped(unplaced["unknown_source_findings"],
+                     "odd-finding")
     for row in odd:
         node_id = "odd-finding-%d" % row["id"]
         canvas.node(
@@ -716,7 +861,8 @@ def _draw_run_leaves(canvas, path, run_node) -> None:
                      "bucket takes it. Drawn rather than dropped."},
             accent="warn", gap="finding-phase")
         canvas.edge(run_node, node_id, "unplaced", "findings.source")
-    _omitted(canvas, "odd-finding", run_node, len(odd), odd_total)
+    _omitted(canvas, "odd-finding", run_node, len(odd),
+             count_of_kind(conn, run_id, "odd-finding"))
 
 
 # ── Goals, and what their citations reach ──
@@ -747,8 +893,9 @@ def _goal_node(canvas, goal) -> str:
 
 _STUB_REASONS = {
     "other-run": "a row in run %s",
-    "gone": "a row that is no longer there",
+    "gone": "a row no longer there",
     "undrawn": "a %s not drawn here",
+    "no-card": "a %s with no card here",
 }
 
 
@@ -761,11 +908,21 @@ def _stub_node(canvas, citation, reason) -> str:
     elif reason == "gone":
         title = _STUB_REASONS[reason]
         note = views.GAPS["citation-row"].replace("`", "")
-    else:
+    elif reason == "undrawn":
         title = _STUB_REASONS[reason] % citation["kind"]
         note = ("The row this citation names is in this campaign and "
                 "beyond the cap for its kind, so it is named here rather "
                 "than left out of the count.")
+    else:
+        # Not a cap: this canvas draws no card for that row at all. The
+        # note used to claim a cap had bitten in both cases, which is an
+        # invented attribution on the one card family whose whole job is
+        # to keep a count honest.
+        title = _STUB_REASONS["no-card"] % citation["kind"]
+        note = ("This canvas draws no card for that row, so it is named "
+                "here rather than left out of the count. A score event "
+                "nobody detected, and a task of a phase this drawing "
+                "leaves out, are the two ways that happens.")
     canvas.node(
         node_id, "elsewhere", title,
         [citation["label"] or "%s #%d" % (citation["kind"],
@@ -799,7 +956,7 @@ def _cited_node_id(citation) -> str:
     return "decision-%d" % citation["ref_id"]
 
 
-def _draw_goals(canvas, wanted, run_node, run_id) -> None:
+def _draw_goals(canvas, wanted, run_node, run_id, conn) -> None:
     """Every goal in scope, and exactly one `cites` edge per citation.
 
     The edge's source is the cited row's own card when this canvas draws
@@ -807,7 +964,7 @@ def _draw_goals(canvas, wanted, run_node, run_id) -> None:
     goal's stated citation count equal to the edges beneath it -- the one
     disagreement this layout may not produce.
     """
-    drawn, total = _capped(wanted["goals"], "goal")
+    drawn, _ = _capped(wanted["goals"], "goal")
     for goal in drawn:
         goal_node = _goal_node(canvas, goal)
         for citation in goal["citations"]:
@@ -815,7 +972,8 @@ def _draw_goals(canvas, wanted, run_node, run_id) -> None:
             canvas.edge(source, goal_node, "cites", "goal_citations",
                         label=citation["kind"],
                         gap=None if citation["present"] else "citation-row")
-    _omitted(canvas, "goal", run_node, len(drawn), total)
+    _omitted(canvas, "goal", run_node, len(drawn),
+             count_of_kind(conn, run_id, "goal"))
 
 
 def _cite_source(canvas, citation, run_id) -> str:
@@ -831,7 +989,11 @@ def _cite_source(canvas, citation, run_id) -> str:
         knock = "knock-%d" % citation["ref_id"]
         if knock in canvas.drawn:
             return knock
-    return _stub_node(canvas, citation, "undrawn")
+    # Which of the two absences it is, rather than one note for both: a
+    # cap that bit, or a kind this canvas draws no card for.
+    drawn_as = _CITED_KIND[citation["kind"]]
+    return _stub_node(canvas, citation,
+                      "undrawn" if drawn_as in canvas.capped else "no-card")
 
 
 # ── The whole store ──
@@ -847,8 +1009,9 @@ def store(conn) -> Dict[str, Any]:
     goal matches the edges here too.
     """
     canvas = _Canvas()
-    runs = views.store_runs(conn)["runs"]
+    runs, run_total = _capped(views.store_runs(conn)["runs"], "run")
     run_nodes = {}
+    first = None
     for facts in runs:
         counts = facts["counts"]
         node_id = "run-%d" % facts["run_id"]
@@ -867,9 +1030,19 @@ def store(conn) -> Dict[str, Any]:
                        ["findings", counts["findings"]],
                        ["detections", counts["detections"]]]},
             accent=_run_accent(facts["status"]))
+        if first is None:
+            first = node_id
+    # The cap, reported here too. `store()` shipped without one, and an
+    # engagement accumulates runs: sixty campaigns and two hundred goals
+    # answered 331,562 characters with nothing saying anything had been
+    # left out.
+    if first is not None:
+        _omitted(canvas, "run", first, len(runs),
+                 count_of_kind(conn, None, "run"))
 
     wanted = views.goals(conn)
-    for goal in wanted["goals"]:
+    goals, _ = _capped(wanted["goals"], "goal")
+    for goal in goals:
         goal_node = _goal_node(canvas, goal)
         for citation in goal["citations"]:
             stub = _stub_node(
@@ -881,4 +1054,7 @@ def store(conn) -> Dict[str, Any]:
             if citation["run_id"] in run_nodes:
                 canvas.edge(run_nodes[citation["run_id"]], stub, "unplaced",
                             "goal_citations.ref_id", label="holds the row")
+    if first is not None:
+        _omitted(canvas, "goal", first, len(goals),
+                 count_of_kind(conn, None, "goal"))
     return canvas.finish("store", None)

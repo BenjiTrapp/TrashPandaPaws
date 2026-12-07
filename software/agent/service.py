@@ -714,7 +714,12 @@ class _Service:
             return _error(400, "text is required: a goal is a sentence the "
                                "operator writes")
         run_id = body.get("run_id")
-        if run_id is not None and not isinstance(run_id, int):
+        # `isinstance(True, int)` is True, so a boolean would otherwise
+        # bind as 1 and silently pin an engagement goal -- the kind that
+        # outlives a campaign -- to run 1, reported as scope "run". The
+        # same guard `cite_goal` and `uncite_goal` already carry.
+        if run_id is not None and (not isinstance(run_id, int)
+                                   or isinstance(run_id, bool)):
             return _error(400, "run_id must be a whole number or null, "
                                "where null is the engagement's goal")
         note = body.get("note")

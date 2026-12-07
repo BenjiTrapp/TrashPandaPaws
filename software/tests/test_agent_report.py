@@ -416,6 +416,31 @@ class TestTheReportsGoals(unittest.TestCase):
                          "a newline in the operator's text reached the "
                          "table and broke the row")
 
+    def test_a_citation_into_another_campaign_names_it(self):
+        # An engagement goal's citations reach across campaigns; a cell
+        # that did not say which one read as this run's own row.
+        finding = _finding(self.conn, self.other, host="10.9.9.9",
+                           finding_type="service")
+        goal = queries.create_goal(self.conn, "the engagement's")
+        queries.add_citation(self.conn, goal, "finding", finding)
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("run %d" % self.other, section,
+                      "a citation from another campaign does not say "
+                      "which: %s" % section)
+
+    def test_a_citation_of_this_run_does_not_repeat_the_run(self):
+        finding = _finding(self.conn, self.run_id)
+        goal = queries.create_goal(self.conn, "this run's",
+                                   run_id=self.run_id)
+        queries.add_citation(self.conn, goal, "finding", finding)
+        rows = [line for line in
+                self._section(report.render(self.conn, self.run_id)
+                              ).splitlines() if line.startswith("| ")]
+        cite = [line for line in rows if "finding" in line][0]
+        self.assertNotIn("run %d)" % self.run_id, cite,
+                         "every citation is labelled with the report's own "
+                         "run, which says nothing")
+
     def test_the_section_sits_above_findings(self):
         queries.create_goal(self.conn, "x", run_id=self.run_id)
         body = report.render(self.conn, self.run_id)

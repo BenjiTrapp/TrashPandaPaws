@@ -35,6 +35,7 @@ source:
 
 import json
 import pathlib
+import re
 import sys
 import unittest
 
@@ -361,6 +362,66 @@ class TestTheLayoutDrawsOnlyWhatTheStoreHolds(_LayoutCase):
         for family in self.g["families"]:
             self.assertEqual(set(family), {"id", "label", "basis"})
 
+    def test_the_gap_order_is_the_services_own_list(self):
+        # Found by the final review: the footer is filtered through
+        # `_GAP_ORDER`, so a gap a card or an edge collects but that list
+        # does not name is dropped without a word -- in the module whose
+        # whole discipline is that an unnamed absence is the failure. The
+        # interface side of the same fence is what made Task 2 add the
+        # `citation-row` chip.
+        self.assertEqual(set(graph._GAP_ORDER), set(views.GAPS),
+                         "the canvas filters its gap footer through a list "
+                         "that has drifted from views.GAPS")
+
+    def test_a_caller_with_no_name_is_still_named(self):
+        # An empty `caller_context` is what a row written before the
+        # column was always set looks like. A card with a badge, a line
+        # and no name at all is not a reading of that row.
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _run(conn)
+        _llm(conn, rid, "")
+        layout = graph.campaign(conn, rid)
+        card = [n for n in layout["nodes"]
+                if n["kind"] == "orphan-calls"][0]
+        self.assertTrue(card["title"].strip(),
+                        "a caller with no name is drawn with no name")
+
+    def test_every_string_fits_the_card_it_is_drawn_on(self):
+        # Found by the final review, by reading figure 42: SVG text
+        # neither wraps nor clips, and the character ceilings were two to
+        # three times a card's pixel budget -- so a finding's line ran out
+        # of its card, across the gutter and into the goals' own column.
+        # The font sizes are read out of the stylesheet, so the module and
+        # the sheet are held together rather than each against a copy.
+        sheet = (pathlib.Path(__file__).resolve().parents[1] / "c2"
+                 / "static" / "agent.css").read_text()
+        sizes = {}
+        for cls in ("ai-g-title", "ai-g-line", "ai-g-badge"):
+            found = re.search(r"\.%s\{[^}]*font-size:([\d.]+)px" % cls, sheet)
+            self.assertIsNotNone(found, "the sheet does not size .%s" % cls)
+            sizes[cls] = float(found.group(1))
+        conn = _conn()
+        self.addCleanup(conn.close)
+        layouts = [self.g, graph.campaign(conn, _campaign_at_every_cap(conn)),
+                   graph.store(conn)]
+        over = []
+        for layout in layouts:
+            for node in layout["nodes"]:
+                room = node["w"] - graph.CARD_PAD
+                title = (len(node["title"]) * sizes["ai-g-title"]
+                         * graph.ADVANCE
+                         + len(node["badge"]) * sizes["ai-g-badge"]
+                         * graph.BADGE_ADVANCE + graph.BADGE_GAP)
+                if title > room + 0.5:
+                    over.append((node["kind"], "title", node["title"]))
+                for line in node["lines"]:
+                    if len(line) * sizes["ai-g-line"] * graph.ADVANCE \
+                            > room + 0.5:
+                        over.append((node["kind"], "line", line))
+        self.assertEqual(over, [], "%d string(s) do not fit their card"
+                                   % len(over))
+
 
 def _strings(value):
     if isinstance(value, str):
@@ -376,6 +437,57 @@ def _strings(value):
 
 
 class TestTheCapReportsItself(_LayoutCase):
+    def test_the_omitted_card_counts_the_rows_its_basis_names(self):
+        # Found by the final review: the card for `task` reported the
+        # tasks of the *drawn phases* as "in the store", so a run with
+        # more phases than the phase cap under-reported by every task of
+        # every undrawn phase -- a cap card that under-counts is the
+        # silent truncation the cap card exists to prevent, wearing the
+        # cap card's own badge.
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _run(conn, phases=list(range(1, graph.CAPS["phase"] + 15)))
+        for index in range(graph.CAPS["task"] + 19):
+            queries.create_task(conn, rid, "task %d" % index, "do it",
+                                "agent", 1 + index)
+        layout = graph.campaign(conn, rid)
+        cards = {n["detail"]["omitted_kind"]: n
+                 for n in layout["nodes"] if n["kind"] == "omitted"}
+        self.assertIn("task", cards)
+        stored = conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE run_id = ?", (rid,)
+        ).fetchone()[0]
+        self.assertEqual(cards["task"]["detail"]["stored"], stored)
+        self.assertIn(str(stored), cards["task"]["lines"][0])
+        drawn = len([n for n in layout["nodes"] if n["kind"] == "task"])
+        self.assertEqual(cards["task"]["detail"]["drawn"], drawn)
+        self.assertIn(str(stored - drawn), cards["task"]["title"])
+
+    def test_every_omitted_card_counts_what_its_edge_names(self):
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _campaign_at_every_cap(conn)
+        layout = graph.campaign(conn, rid)
+        edges = {e["to"]: e for e in layout["edges"]}
+        drawn = {}
+        for node in layout["nodes"]:
+            drawn[node["kind"]] = drawn.get(node["kind"], 0) + 1
+        cards = [n for n in layout["nodes"] if n["kind"] == "omitted"]
+        self.assertGreaterEqual(len(cards), 8, "the fixture reaches "
+                                "only %d caps" % len(cards))
+        for card in cards:
+            kind = card["detail"]["omitted_kind"]
+            with self.subTest(kind=kind):
+                counted = graph.count_of_kind(conn, rid, kind)
+                self.assertEqual(card["detail"]["stored"], counted,
+                                 "the card for %s prints %s and the "
+                                 "expression its edge names counts %s"
+                                 % (kind, card["detail"]["stored"],
+                                    counted))
+                self.assertEqual(card["detail"]["drawn"], drawn[kind])
+                self.assertEqual(edges[card["id"]]["basis"],
+                                 graph._COUNT_BASIS[kind])
+
     def test_a_run_over_the_cap_gets_an_omitted_node_with_both_counts(self):
         drawn = self.nodes("finding")
         self.assertEqual(len(drawn), graph.CAPS["finding"])
@@ -487,12 +599,69 @@ class TestGoalsOnACampaignCanvas(_LayoutCase):
         stub = self.by_id(layout)[reaching[0]["from"]]
         self.assertEqual(stub["kind"], "elsewhere")
         self.assertIn("not drawn", stub["title"].lower())
+        self.assertIn("cap", stub["detail"]["note"].lower())
+
+    def test_a_cited_row_of_a_kind_this_canvas_never_draws_says_which(self):
+        # Found by the final review: the stub's note claimed a cap had
+        # bitten for every cited row the canvas does not draw. A
+        # `score_event` with `detected = 0` is never drawn at all -- the
+        # detection kind is the detected ones -- so the operator was told
+        # a cap bit when no cap bit, on the one card family whose whole
+        # job is to keep a count honest.
+        quiet = queries.log_score(self.conn, self.rid, "recon", 5, "low",
+                                  False)
+        gid = queries.create_goal(self.conn, "cite the undetected",
+                                  run_id=self.rid)
+        queries.add_citation(self.conn, gid, "score_event", quiet)
+        layout = graph.campaign(self.conn, self.rid)
+        goal = [n for n in self.nodes("goal", layout)
+                if n["detail"]["goal_id"] == gid][0]
+        reaching = [e for e in self.edges("cites", layout)
+                    if e["to"] == goal["id"]]
+        self.assertEqual(len(reaching), 1)
+        stub = self.by_id(layout)[reaching[0]["from"]]
+        self.assertEqual(stub["kind"], "elsewhere")
+        note = stub["detail"]["note"].lower()
+        self.assertNotIn("cap", note,
+                         "the stub claims a cap bit, and none did")
+        self.assertIn("no card", note)
+        self.assertLess(graph.CAPS["detection"],
+                        graph.CAPS["detection"] + 1)
 
 
 class TestTheStoreWideLayout(unittest.TestCase):
     def setUp(self):
         self.conn = _conn()
         self.addCleanup(self.conn.close)
+
+    def test_the_store_layout_is_capped_and_says_so(self):
+        # Found by the final review: `store()` applied neither the cap nor
+        # the card that reports it, so sixty campaigns and two hundred
+        # goals answered 331,562 characters -- 2.5 times the ceiling this
+        # round states for one campaign -- with nothing saying anything
+        # had been left out.
+        for index in range(graph.CAPS["run"] + 6):
+            rid = _run(self.conn)
+            goal = queries.create_goal(self.conn, "goal %d" % index,
+                                       run_id=rid)
+            queries.update_goal(self.conn, goal, state="met")
+        for index in range(graph.CAPS["goal"] + 9):
+            queries.create_goal(self.conn, "the engagement's %d" % index)
+        layout = graph.store(self.conn)
+        drawn = {}
+        for node in layout["nodes"]:
+            drawn[node["kind"]] = drawn.get(node["kind"], 0) + 1
+        self.assertEqual(drawn["run"], graph.CAPS["run"])
+        self.assertEqual(drawn["goal"], graph.CAPS["goal"])
+        omitted = {n["detail"]["omitted_kind"]: n["detail"]
+                   for n in layout["nodes"] if n["kind"] == "omitted"}
+        self.assertEqual(set(omitted), {"run", "goal"})
+        self.assertEqual(omitted["run"]["stored"], graph.CAPS["run"] + 6)
+        self.assertEqual(omitted["goal"]["stored"],
+                         graph.CAPS["run"] + 6 + graph.CAPS["goal"] + 9)
+        self.assertLess(len(json.dumps(layout)), 131072,
+                        "the store-wide layout is %d characters"
+                        % len(json.dumps(layout)))
 
     def test_an_empty_store_is_a_world_with_room_in_it(self):
         layout = graph.store(self.conn)
@@ -683,6 +852,11 @@ class TestTheGraphRoutes(_GraphCase):
         for node in body["nodes"]:
             drawn[node["kind"]] = drawn.get(node["kind"], 0) + 1
         for kind, cap in graph.CAPS.items():
+            if kind == "run":
+                # The store-wide layout's own kind; one campaign draws
+                # exactly one run card. Its cap is held by
+                # TestTheStoreWideLayout.
+                continue
             with self.subTest(kind=kind):
                 self.assertEqual(drawn.get(kind), cap,
                                  "the fixture does not reach the cap for %s, "

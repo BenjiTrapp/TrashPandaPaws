@@ -238,6 +238,13 @@ CITATION_KINDS = ("finding", "task", "approval", "score_event")
 # to clip it again.
 CITATION_LABEL_LIMIT = 120
 
+# A goal is a sentence and a note is a reason, and both end up in a
+# Markdown table cell and on a card. Clipped where they are written, the
+# way `TRIAGE_NOTE_LIMIT` clips the operator's other free text: the store
+# is not where an essay belongs.
+GOAL_TEXT_LIMIT = 500
+GOAL_NOTE_LIMIT = 500
+
 _GOAL_FIELDS = ("id", "run_id", "text", "state", "note", "set_by",
                 "created_at", "decided_at")
 
@@ -338,7 +345,9 @@ def create_goal(conn, text, run_id=None, note=None) -> int:
     cur = _write(
         conn,
         "INSERT INTO goals (run_id, text, note, created_at) "
-        "VALUES (?, ?, ?, ?)", (run_id, text, note, _now()))
+        "VALUES (?, ?, ?, ?)",
+        (run_id, text[:GOAL_TEXT_LIMIT],
+         None if note is None else note[:GOAL_NOTE_LIMIT], _now()))
     return cur.lastrowid
 
 
@@ -375,10 +384,14 @@ def update_goal(conn, goal_id, *, text=None, state=None, note=None) -> bool:
     `decided_at` is the moment the verdict was given, so it is stamped
     when `state` moves off `open` and cleared when the goal is reopened:
     a reopened goal that kept the stamp would be carrying a decision it no
-    longer holds. `state` is not checked here -- the column's CHECK
-    refuses an unknown value, and the service names the closed list in its
-    own 400 before it gets this far.
+    longer holds. An unknown `state` raises, the way `set_finding_triage`
+    does: the column's CHECK would refuse it too, but as an
+    `IntegrityError` the service maps it to "the store could not be read",
+    which is the wrong answer to a wrong value.
     """
+    if state is not None and state not in GOAL_STATES:
+        raise ValueError("state must be one of %s, got %r"
+                         % (", ".join(GOAL_STATES), state))
     if conn.execute("SELECT id FROM goals WHERE id = ?",
                     (goal_id,)).fetchone() is None:
         return False
@@ -386,10 +399,10 @@ def update_goal(conn, goal_id, *, text=None, state=None, note=None) -> bool:
     params = []  # type: List[Any]
     if text is not None:
         sets.append("text = ?")
-        params.append(text)
+        params.append(text[:GOAL_TEXT_LIMIT])
     if note is not None:
         sets.append("note = ?")
-        params.append(note)
+        params.append(note[:GOAL_NOTE_LIMIT])
     if state is not None:
         sets.append("state = ?")
         params.append(state)

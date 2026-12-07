@@ -5139,11 +5139,21 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
     def test_the_page_states_the_caps_the_module_holds(self):
         from software.agent import graph
 
+        # Parsed out of the cap table's own rows, not looked for anywhere
+        # in the section: "20", "12" and "10" each occur in the prose as
+        # well, so three of the four numbers could have been documented
+        # wrongly and still passed.
         section = self._section()
-        for kind, cap in graph.CAPS.items():
-            with self.subTest(kind=kind):
-                self.assertIn(str(cap), section,
-                              "the cap for %s is not on the page" % kind)
+        table = re.search(r"\| kind \| cards drawn, at most \|\n\|-+\|-+\|\n"
+                          r"((?:\|.*\|\n)+)", section)
+        self.assertIsNotNone(table, "the page has no cap table")
+        documented = {}
+        for row in table.group(1).strip().splitlines():
+            kinds, cap = row.strip("| ").split("|")[:2]
+            for kind in re.findall(r"`([a-z-]+)`", kinds):
+                documented[kind] = int(cap.strip())
+        self.assertEqual(documented, dict(graph.CAPS),
+                         "the cap table and graph.CAPS disagree")
 
     def test_the_page_says_that_met_is_the_operators_word(self):
         section = self._section().lower()
@@ -5216,8 +5226,19 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
                 self.assertIn(claim, body)
 
     def test_the_readme_names_the_canvas_and_the_goals(self):
-        self.assertRegex(self.readme, r"canvas|Graph tab")
-        self.assertIn("goal", self.readme.lower())
+        # A row each, not the words somewhere on a 1,700-line page: the
+        # README's feature table is what a reader scans, and `"goal" in
+        # readme` was already true six times over before this round.
+        rows = [line for line in self.readme.splitlines()
+                if line.startswith("| **")]
+        canvas = [r for r in rows if r.startswith("| **The canvas**")]
+        goals = [r for r in rows if r.startswith("| **Goals you set**")]
+        self.assertEqual(len(canvas), 1, "the README has no canvas row")
+        self.assertEqual(len(goals), 1, "the README has no goals row")
+        for claim in ("legend", "cap", "SVG"):
+            self.assertIn(claim, canvas[0], claim)
+        for claim in ("met", "never told", "cited"):
+            self.assertIn(claim, goals[0], claim)
 
 
 if __name__ == "__main__":

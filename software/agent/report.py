@@ -131,18 +131,25 @@ def _cell(value) -> str:
     return flat.replace("\\", "\\\\").replace("|", "\\|") or "—"
 
 
-def _citation_cell(citations) -> str:
+def _citation_cell(citations, run_id) -> str:
     if not citations:
         return "cited by nothing"
     parts = []
     for item in citations:
-        if item["present"]:
-            parts.append("%s: %s" % (item["kind"], _cell(item["label"])))
-        else:
+        if not item["present"]:
             # Named rather than dropped: what was cited is part of the
             # record even once the row has left the store.
             parts.append("%s %s — the row is no longer there"
                          % (item["kind"], item["ref_id"]))
+        elif item["run_id"] == run_id:
+            parts.append("%s: %s" % (item["kind"], _cell(item["label"])))
+        else:
+            # Which campaign, because an engagement goal's citations reach
+            # across them and a cell that did not say would read as this
+            # run's own row.
+            parts.append("%s: %s (run %s)"
+                         % (item["kind"], _cell(item["label"]),
+                            item["run_id"]))
     return "; ".join(parts)
 
 
@@ -223,7 +230,7 @@ def render(conn, run_id) -> str:
               % (_cell(goal["text"]), goal["state"],
                  "the engagement's" if goal["scope"] == "engagement"
                  else "run %s" % goal["run_id"],
-                 _citation_cell(goal["citations"])))
+                 _citation_cell(goal["citations"], run_id)))
         w("")
         for goal in goals:
             if goal["note"]:
