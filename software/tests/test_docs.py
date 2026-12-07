@@ -1310,15 +1310,74 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
         self.assertIn("raccoon-beacon-check.service", persist,
                       "the watchdog this test is about is gone; so should "
                       "this test be")
-        self.assertIn("show -p Result --value raccoon-beacon.service",
-                      persist,
-                      "the watchdog restarts on `is-active` alone, which "
-                      "cannot tell a deliberate exit 0 from a dead "
-                      "beacon -- and a deliberate exit 0 is what a "
-                      "shipped install does on every boot")
-        self.assertIn('= success ] && exit 0', persist,
-                      "the watchdog reads the unit's result and restarts "
-                      "anyway")
+
+        # **The installed file, not the script's text.** The first form
+        # of this test grepped `persist.sh` for the command and passed
+        # while the *unit it writes* held something else: the heredoc
+        # delimiter was unquoted, so the shell expanded `$(systemctl
+        # show -p Result ...)` at install time and froze the answer into
+        # `ExecStart`. Measured on real systemd -- `[ "success" =
+        # success ]`, because systemd answers `success` for a unit that
+        # has never run -- so the watchdog was **always true and never
+        # restarted the beacon at all**, which is worse than the
+        # over-restarting it was written to stop. A test that reads the
+        # source cannot see that; one that runs the heredoc can.
+        import re as _re
+        import subprocess
+        import tempfile
+
+        block = persist.split(
+            "cat > /etc/systemd/system/raccoon-beacon-check.service", 1)
+        self.assertEqual(len(block), 2, "the watchdog's heredoc moved")
+        heredoc = ("cat > \"$OUT\""
+                   + block[1].split("\nEOF\n", 1)[0] + "\nEOF\n")
+        with tempfile.TemporaryDirectory() as root:
+            out = os.path.join(root, "unit")
+            done = subprocess.run(
+                ["bash", "-c", "set -u\nOUT=%s\n%s" % (out, heredoc)],
+                capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            with open(out) as handle:
+                unit = handle.read()
+
+        exec_start = [line for line in unit.splitlines()
+                      if line.startswith("ExecStart=")]
+        self.assertEqual(len(exec_start), 1, unit)
+        self.assertIn(
+            "$(systemctl show -p Result --value raccoon-beacon.service)",
+            exec_start[0],
+            "the installed unit does not ask systemd at run time -- the "
+            "heredoc expanded the command away, so the comparison is a "
+            "constant baked in when persist.sh ran: %r" % exec_start[0])
+        self.assertIn("= success ] && exit 0", exec_start[0])
+        self.assertNotIn('[ "success" =', exec_start[0],
+                         "the result is frozen, so the watchdog never "
+                         "restarts a dead beacon")
+        self.assertNotIn('[ "" =', exec_start[0],
+                         "the result is frozen empty, so the watchdog "
+                         "restarts a beacon that exited on purpose")
+        self.assertFalse(
+            _re.search(r"\$\{?[A-Za-z_]", unit.replace(
+                "$(systemctl", "").replace("$EXIT_STATUS", "")),
+            "the unit holds a shell expansion that install time will "
+            "eat: %r" % unit)
+
+        # **The rule and not this one case.** A unit file is written
+        # literally; the udev rule two layers up is not, because it
+        # needs ${UPSTREAM} and ${INSTALL_DIR} now. So every
+        # `/etc/systemd/system/...` heredoc in this script must carry a
+        # quoted delimiter, which also pins the sibling timer -- whose
+        # body happens to contain no `$`, so unquoting it survived its
+        # own mutation.
+        units = _re.findall(
+            r"cat > (/etc/systemd/system/\S+) <<('?)EOF\2", persist)
+        self.assertTrue(units, "no unit heredoc found in persist.sh")
+        for path, quote in units:
+            with self.subTest(unit=path):
+                self.assertEqual(
+                    quote, "'",
+                    "%s is written with an unquoted heredoc, so install "
+                    "time expands anything in it" % path)
 
     def test_both_provisioning_paths_install_the_scout(self):
         # **The same argument, for the unit the way out needs.**
@@ -3770,6 +3829,42 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                               "longer measures it: %r"
                               % (on_the_page, in_the_design))
 
+    def test_the_capture_paths_three_figures_add_up(self):
+        """The whole and its two halves, which nothing compared.
+
+        The page quotes a capture path and the two costs inside it, and
+        each is pinned against the design's own figure -- so the two
+        documents move together. Neither pin notices if the three stop
+        describing one measurement: the bench reports a sum and its
+        parts, and an edit to one number alone leaves prose that
+        contradicts itself in the same sentence.
+
+        Machine-independent on purpose: it asserts the relationship,
+        not the values, so it says nothing about how fast the host
+        running the suite is.
+        """
+        import re as _re
+
+        sentence = self.guide.split("the scout's capture path costs", 1)
+        self.assertEqual(len(sentence), 2,
+                         "the capture-path sentence moved")
+        numbers = [float(found) for found in
+                   _re.findall(r"(\d+(?:\.\d+)?) µs", sentence[1][:400])]
+        self.assertGreaterEqual(
+            len(numbers), 3,
+            "the sentence no longer quotes a whole and two halves: %r"
+            % (numbers,))
+        whole, dissect, parse = numbers[0], numbers[1], numbers[2]
+        self.assertAlmostEqual(
+            dissect + parse, whole, delta=max(1.0, whole * 0.02),
+            msg="the page says the capture path is %g µs and its two "
+                "halves are %g and %g, which do not add up to it"
+                % (whole, dissect, parse))
+        self.assertGreater(
+            dissect, parse,
+            "the page has the parser costing more than the dissection in "
+            "front of it, which is the reading the split was made to end")
+
     def test_the_sender_anchor_on_the_page_is_the_one_the_scout_uses(self):
         # The page said the host's MAC was "learned from the first request
         # it sees" for a release after a review replaced that with the
@@ -4107,6 +4202,18 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("| The host's MAC and IP |",
                    "your eyes, and the model prompt",
                    "what reads the published host identity")
+        self.claim("And the forger does not need all three",
+                   "planting only\nthe answer is enough",
+                   "the cheapest shape of a forged portal answer")
+        self.claim("planting a *refusal* on that same flow",
+                   "the real\nanswer afterwards then matches nothing",
+                   "that a forged refusal denies the evidence")
+        self.claim("bounded **in count and in bytes**",
+                   "2048 characters\nper published string",
+                   "that the scout's containers are bounded in bytes too")
+        self.claim("The byte bound\nis not decoration",
+                   "131.8 MB into two of those containers",
+                   "what a count-only bound left reachable")
 
     def test_nothing_in_the_ladder_reads_the_published_host_identity(self):
         """The table said "the identity rung" and rung 4 never reads it.

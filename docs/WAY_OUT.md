@@ -147,9 +147,25 @@ and plants all three frames on one flow gets one replayed POST — and sets
 flags the tap sets reach the operator's panel, so a forged one is a false
 bit in a record somebody reads. The design's risk table carries that row.
 
-Every container the scout keeps is bounded — 256 published entries and 2048
-waiting for an answer — because it runs for as long as the outage does, and
-the design's own worst case for an outage is a week.
+And the forger does not need all three: the first two are what the
+**host** does when it logs in through a real portal, so planting only
+the answer is enough — and planting a *refusal* on that same flow is the
+other half, because it consumes the host's pending POST and the real
+answer afterwards then matches nothing. Neither direction needs a MAC.
+The reader is deliberately not gated on the sender, because a portal's
+answer comes from the portal; what that buys is stated here rather than
+implied.
+
+Every container the scout keeps is bounded **in count and in bytes** —
+256 published entries, 2048 waiting for an answer, and 2048 characters
+per published string — because it runs for as long as the outage does,
+and the design's own worst case for an outage is a week. The byte bound
+is not decoration: with the count bounded and the length not, **2068
+crafted HTTP responses put 131.8 MB into two of those containers**,
+from anyone on the segment, with no MAC spoofing and no access to the
+implant — measured, and 0.0 MB after. A 4 GB device that is also
+bridging and running the capture answers that with the OOM killer, and
+what it takes is the scout, the sniffer or the beacon.
 
 `dot1x_seen` and `portal_answered` used to be dead — in the rescue record's
 format, rendered by the team server, and set by nothing. This is what makes

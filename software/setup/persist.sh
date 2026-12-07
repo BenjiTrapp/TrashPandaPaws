@@ -66,7 +66,18 @@ echo "    udev rule for ${UPSTREAM} installed"
 
 # ── 5. Systemd timer (watchdog for beacon) ──
 echo -e "${GREEN}[+] Layer 5: systemd timer watchdog${NC}"
-cat > /etc/systemd/system/raccoon-beacon-check.service <<EOF
+# **`<<'EOF'` and not `<<EOF`.** A unit file is written literally: with
+# the delimiter unquoted the shell expands `$(...)` **here**, at install
+# time, and bakes the answer into ExecStart. Measured on real systemd:
+# on a device with `systemctl` on PATH the command below froze as
+# `[ "success" = success ]` -- systemd answers `success` for a unit that
+# has never run -- so the watchdog would have been **always true and
+# never restarted the beacon at all**, which is worse than the
+# over-restarting it was written to stop. In a container without
+# `systemctl` it froze as `[ "" = success ]`, always false, which is the
+# original defect unchanged. The udev rule above keeps an unquoted
+# heredoc because it *needs* ${UPSTREAM} and ${INSTALL_DIR} expanded now.
+cat > /etc/systemd/system/raccoon-beacon-check.service <<'EOF'
 [Unit]
 Description=Raccoon Beacon health check — restart if dead
 
@@ -91,7 +102,7 @@ Type=oneshot
 ExecStart=/bin/bash -c 'systemctl is-active --quiet raccoon-beacon.service && exit 0; [ "$(systemctl show -p Result --value raccoon-beacon.service)" = success ] && exit 0; systemctl restart raccoon-beacon.service'
 EOF
 
-cat > /etc/systemd/system/raccoon-beacon-check.timer <<EOF
+cat > /etc/systemd/system/raccoon-beacon-check.timer <<'EOF'
 [Unit]
 Description=Check raccoon-beacon every 5 minutes
 

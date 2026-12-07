@@ -223,6 +223,44 @@ class TestTheTwoDeadFlags(EvidenceCase):
                     "through" % status)
                 self.assertIsNone(self.evidence.portal)
 
+    def test_a_refusal_consumes_the_pending_post_and_is_said_to(self):
+        """The denial half of a reader that is not gated on the sender.
+
+        A response on a flow the host just POSTed a portal form on pops
+        that pending entry whatever its status, so a forged refusal
+        leaves the host's real `200` matching nothing. That is not new
+        -- it held for every non-redirect status before the accept test
+        was moved -- but reordering brought redirects into it too, and
+        nothing in this file drove the consuming direction at all.
+
+        `docs/WAY_OUT.md` states it now rather than implying it. The
+        reader stays ungated because a portal's answer comes *from* the
+        portal, and no reading of a source address can tell a forged one
+        apart once rung 4 has the bridge wearing the host's MAC.
+        """
+        self.evidence.observe(self.http_response(
+            302, ["Location: http://portal.lan/login"]))
+        self.evidence.observe(self.http_request(
+            "POST", "portal.lan", "/login", body=b"ok=1"))
+        self.assertTrue(self.evidence._portal_pending,
+                        "there is nothing pending, so this test is not "
+                        "about consuming it")
+
+        # The forger's frame: a refusal on that flow.
+        self.evidence.observe(self.http_response(403))
+        self.assertFalse(self.evidence.portal_answered)
+        self.assertEqual(self.evidence._portal_pending, {},
+                         "the refusal did not consume the pending POST, so "
+                         "this test says nothing about what follows")
+
+        # And the host's real answer now matches nothing.
+        self.evidence.observe(self.http_response(200))
+        self.assertFalse(
+            self.evidence.portal_answered,
+            "the real answer was matched after a refusal had consumed "
+            "the pending POST, which would make this test vacuous")
+        self.assertIsNone(self.evidence.portal)
+
     def test_a_post_to_somewhere_else_is_not_a_portal_answer(self):
         self.evidence.observe(self.http_response(
             302, ["Location: http://portal.lan/login"]))

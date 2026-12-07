@@ -416,6 +416,18 @@ class Evidence(object):
                 _remember(self._portal_pending, _reverse_flow(packet), {
                     "url": url,
                     "body": text,
+                    # **Truncated where its two siblings are refused**,
+                    # and that is the one place this file departs from
+                    # its own "refused, not truncated" rule. The reason
+                    # is what each is for: a half `url` names a host
+                    # nobody meant and a half `body` is a different
+                    # form, so either makes the replay wrong -- while
+                    # the content type is a header the portal mostly
+                    # ignores, and discarding an otherwise usable
+                    # portal record over a strange one is the worse
+                    # trade. No real host sends 2048 characters here,
+                    # so this only ever bites on a value a third party
+                    # shaped, and then the replay is already theirs.
                     "content_type": headers.get("content-type", "")[
                         :MAX_FIELD],
                 })

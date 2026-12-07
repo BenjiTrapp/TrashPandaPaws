@@ -144,6 +144,50 @@ class TestPhase1EapolForwarding(unittest.TestCase):
         self.assertEqual(nac._phase, "eapol")
 
 
+class TestIsGroupMac(unittest.TestCase):
+    """`_is_group_mac` answers for its own sake, like its sibling above.
+
+    Its one caller reads MACs out of a regex that guarantees hex, so the
+    `ValueError` arm is unreachable from there and survived its own
+    mutation. The function is module-level and documented, so the
+    contract is tested here rather than left to the caller's input
+    class.
+    """
+
+    def test_the_two_multicast_families_and_broadcast_are_group(self):
+        from software.nac_bypass import _is_group_mac
+        # IPv6 multicast, IPv4 multicast, the bridge group address, and
+        # broadcast -- the four a tap really sees.
+        for mac in ("33:33:00:00:00:16", "01:00:5e:00:00:fb",
+                    "01:80:c2:00:00:00", "ff:ff:ff:ff:ff:ff"):
+            self.assertTrue(_is_group_mac(mac), mac)
+
+    def test_an_ordinary_unicast_address_is_not(self):
+        from software.nac_bypass import _is_group_mac
+        for mac in ("02:00:00:00:00:01", "aa:bb:cc:dd:ee:ff",
+                    "00:11:22:33:44:55", "de:ad:be:ef:00:01"):
+            self.assertFalse(_is_group_mac(mac), mac)
+
+    def test_the_bit_is_the_low_bit_of_the_first_octet(self):
+        from software.nac_bypass import _is_group_mac
+        # Not the last octet, and not bit 1 -- which is the *local*
+        # administration bit and set on every `02:...` address a
+        # container or a VM makes.
+        self.assertFalse(_is_group_mac("02:00:00:00:00:01"))
+        self.assertTrue(_is_group_mac("01:00:00:00:00:00"))
+        self.assertFalse(_is_group_mac("00:00:00:00:00:01"))
+
+    def test_anything_that_is_not_hex_is_not_a_group_address(self):
+        from software.nac_bypass import _is_group_mac
+        # False and not True: this answers "is it certainly a group
+        # address", and a string nobody can read is not certainly
+        # anything. Refusing it as a next hop is the caller's job
+        # through its own guards.
+        for value in ("", "zz:11:22:33:44:55", "not-a-mac", ":",
+                      "None"):
+            self.assertFalse(_is_group_mac(value), repr(value))
+
+
 class TestCoveringPrefix(unittest.TestCase):
     """`_covering_prefix` answers for its own sake, not only through its caller.
 
@@ -559,6 +603,69 @@ class TestPhase2Discovery(unittest.TestCase):
                          "capture's business, not this reader's")
 
     @patch("software.nac_bypass._run")
+    def test_a_group_address_is_not_a_next_hop(self, mock_run):
+        """A next hop is never multicast, and the guard refused only three.
+
+        Measured through the real reader before the guard:
+        `02:aa:bb:cc:dd:01 > 33:33:00:00:00:16` and
+        `> 01:00:5e:00:00:fb` both came back as the host's next hop.
+
+        **Reachable without forging anything.** libpcap computes
+        `tcp[13]` from a fixed offset, so on a trunk port an 802.1Q tag
+        shifts every header four bytes and the filter can match frames
+        that are not TCP at all -- a multicast listener report, a
+        neighbour solicitation -- whose destination is exactly this.
+        Observed in a container on a tagged interface.
+
+        Then the ARP arm accepts no other source as the gateway, no ARP
+        frame has a multicast sender, so the static pair is silently
+        dropped and `configure_network` falls to DHCP: a **second**
+        address under the host's MAC on an 802.1X port, rather than
+        sharing the one it already has.
+        """
+        for destination in ("33:33:00:00:00:16", "01:00:5e:00:00:fb",
+                            "01:80:c2:00:00:00"):
+            with self.subTest(destination=destination):
+                syn = ("02:aa:bb:cc:dd:01 > %s, ethertype IPv4 (0x0800), "
+                       "length 74: 10.20.3.57.53190 > 1.1.1.1.443: "
+                       "Flags [S], length 0\n" % destination)
+                nac = _make_nac()
+                nac.implant_mac = "00:11:22:33:44:55"
+                mock_run.return_value = _completed(stdout=syn)
+
+                victim, next_hop = nac._discover_from_a_syn()
+                self.assertEqual(victim, "02:aa:bb:cc:dd:01")
+                self.assertIsNone(next_hop,
+                                  "a group address became the host's next "
+                                  "hop")
+
+    @patch("software.nac_bypass._run")
+    def test_a_tagged_or_ipv6_syn_is_read_the_same_way(self, mock_run):
+        # `tcpdump -e` puts the two MACs first whatever follows them.
+        # Measured against a real tagged interface: `src > dst,
+        # ethertype 802.1Q (0x8100), length 94: vlan 10, p 0, ethertype
+        # IPv6 (0x86dd), ...`. Both shapes occur on the port this rung
+        # taps, and neither had a test.
+        for label, syn in (
+                ("802.1Q",
+                 "07:41:45.461690 02:aa:bb:cc:dd:01 > 02:00:00:00:00:01, "
+                 "ethertype 802.1Q (0x8100), length 94: vlan 10, p 0, "
+                 "ethertype IPv4 (0x0800), 10.20.3.57.53190 > "
+                 "1.1.1.1.443: Flags [S], length 0\n"),
+                ("IPv6",
+                 "02:aa:bb:cc:dd:01 > 02:00:00:00:00:01, ethertype IPv6 "
+                 "(0x86dd), length 94: 2001:db8::9.53190 > "
+                 "2606:4700:4700::1111.443: Flags [S], length 0\n")):
+            with self.subTest(shape=label):
+                nac = _make_nac()
+                nac.implant_mac = "00:11:22:33:44:55"
+                mock_run.return_value = _completed(stdout=syn)
+
+                victim, next_hop = nac._discover_from_a_syn()
+                self.assertEqual(victim, "02:aa:bb:cc:dd:01")
+                self.assertEqual(next_hop, "02:00:00:00:00:01")
+
+    @patch("software.nac_bypass._run")
     def test_this_implants_own_mac_is_not_a_next_hop(self, mock_run):
         # The bridge carries this implant's traffic too, and a frame
         # addressed to it is not the host demonstrating its default
@@ -661,6 +768,55 @@ class TestPhase2Discovery(unittest.TestCase):
                      if "addr replace" in command or "route replace" in command],
                     [], "something was written to the kernel although "
                         "there was no usable pair: %r" % (ran,))
+
+    @patch("software.nac_bypass._run")
+    def test_a_gateway_at_the_hosts_own_address_is_not_a_route(
+            self, mock_run):
+        """A default route to the bridge itself, which the kernel accepts.
+
+        `_covering_prefix` answers None for an equal pair and its
+        docstring says "a gateway at the host's own address is not a
+        segment this can reason about" -- and the caller then used
+        `/24` and installed `ip route replace default via <that same
+        address>`. Measured on a real kernel: exit 0, `default via
+        10.0.0.1 dev br0` with `10.0.0.1/24` on br0, and `ip route get
+        8.8.8.8` answering `dev br0 src 10.0.0.1`.
+
+        So `_route_taken` was set, `configure_network` answered True,
+        the one-shot irreversible rung was recorded as a take, and not
+        one packet could leave. The same shape as the too-wide
+        derivation, at a different input: a second MAC claiming the
+        host's address, which is a forged frame or a duplicate-address
+        conflict.
+        """
+        from software import nac_bypass as nac_mod
+
+        ran = []
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.victim_ip = "10.0.0.1"
+        nac.gateway_ip = "10.0.0.1"
+        with patch.object(nac_mod, "_run_quiet",
+                          lambda c, timeout=None: ran.append(c) or True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()), \
+                patch.object(nac_mod, "_lease_fields",
+                             lambda _p: ("10.0.0.42", 24, "10.0.0.254")):
+            with self.assertLogs("raccoon.nac", level="ERROR") as logs:
+                self.assertTrue(nac.configure_network())
+
+        self.assertEqual(
+            [command for command in ran if "route replace" in command],
+            ["ip route replace default via 10.0.0.254 dev br0"],
+            "a default route to the bridge's own address reached the "
+            "kernel: %r" % (ran,))
+        self.assertIn("the host's own address", " ".join(logs.output))
+        self.assertIn("a default route to this bridge itself",
+                      " ".join(logs.output),
+                      "the refusal names the cause and not what it would "
+                      "have produced, which is the half an operator "
+                      "reading a journal acts on")
+        self.assertTrue([command for command in ran if "dhclient" in command],
+                        "DHCP was not asked: %r" % (ran,))
 
     @patch("software.nac_bypass._run")
     def test_a_gateway_at_the_far_edge_of_one_segment_is_believed(
@@ -2469,6 +2625,45 @@ class TestTeardown(_TheBridgeAgrees):
 
         self.assertEqual(nac._teardown_left, [])
         self.assertIn("could not be set", " ".join(logs.output))
+
+    @patch("software.nac_bypass._run")
+    @patch("software.nac_bypass._run_quiet")
+    def test_a_blind_setting_is_still_named_by_a_second_stop(
+            self, mock_rq, mock_run):
+        # The setting is on the device and its original value stays
+        # unknowable, so a later stop has to go on naming it -- which is
+        # what `_teardown_left`'s own line promises ("the fields naming
+        # them are kept, so a later stop can try again"). And the set
+        # must not grow across climbs, or `status` would report the same
+        # device several times.
+        from software import nac_bypass as nac_mod
+
+        mock_run.return_value = _completed()
+        mock_rq.return_value = True
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        nac.implant_mac = "00:11:22:33:44:55"
+
+        with patch.object(nac_mod, "_keep_addr_read", lambda _d: None), \
+                patch.object(nac_mod, "_keep_addr_write",
+                             lambda _d, _v: True), \
+                patch.object(nac_mod, "_bridge_devices",
+                             lambda _b: ["br0"]), \
+                patch.object(type(nac), "_bridge_mac",
+                             lambda _self: "aa:bb:cc:dd:ee:ff"):
+            nac.apply_rewrite_rules()
+            nac.stop()
+            first = list(nac._teardown_left)
+            nac.apply_rewrite_rules()
+            nac.stop()
+
+        self.assertEqual(nac._keep_addr_blind, {"br0"},
+                         "the blind set grew or was cleared across two "
+                         "climbs: %r" % (nac._keep_addr_blind,))
+        self.assertEqual(nac._teardown_left, first,
+                         "a second stop reports a different set of "
+                         "residues for the same device")
+        self.assertEqual(nac._phase, "failed")
 
     @patch("software.nac_bypass._run")
     @patch("software.nac_bypass._run_quiet")
