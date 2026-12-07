@@ -318,6 +318,50 @@ decorative — a tint on one tick box — and not because it was a colour.
 
 ## Noted, not acted on
 
+### The "load-sensitive" gsocket tests are macOS code-signing policy
+
+This repository has worked around a family of tests for weeks by calling
+them load-sensitive: `test_egress_verbs.TestTheCarrierVerb`,
+`test_gsocket_carrier.TestLifecycle`, `test_gsocket_server.
+TestTheCarrierSupervisor` and their neighbours fail in a busy run and
+pass in a quiet one, and every round so far has recorded that as
+timing and moved on. It is not load. **Measured on 2026-12-07:**
+
+| Execution | Time |
+|---|---|
+| first run of a freshly written script in a fresh temp directory | **18.370 s** |
+| the same file, second run | 0.005 s |
+| a new file in the now-warm directory, first run | 0.104 s |
+
+`/usr/libexec/syspolicyd` was at 38.6 % CPU while that was measured.
+macOS evaluates a newly written executable the first time it is
+executed, and in a cold temp directory on a busy machine that evaluation
+took eighteen seconds. Each of these tests writes a fresh stand-in
+binary and then waits **five** seconds for it to run and exit, which is
+a generous bound against anything except a notarisation check.
+
+That explains every observation the "load" story could not:
+
+* the test fails **alone** and passes **inside the full suite** — the
+  inverse of a load symptom. Alone, its temp directory is cold; by the
+  time the suite reaches it, an earlier test has paid the check.
+* driving the same fixture by hand passed, because the probe happened to
+  execute the script once directly before handing it to the carrier, so
+  the carrier's spawn was the second execution.
+* `main` at `50d5017`, with none of this round's changes, fails the same
+  three tests identically, individually, under the same load.
+
+**Ruling: not fixed here.** The honest fix is in those tests — warm the
+directory in `setUp`, or execute the stand-in once before the assertion
+that times it — and that is somebody else's round: these tests belong to
+the gsocket carrier work, the defect is in their fixtures and not in
+their subject, and a look round that reached into them would be changing
+another round's promises on the strength of one machine's policy daemon.
+**Cost if wrong:** the family keeps failing on busy macOS hosts and
+keeps being written off as load, which is what this paragraph exists to
+stop. It is worth its own small round, and the measurement above is all
+it needs.
+
 `24_automated_attack_button.png` is shot by the storyboard, committed,
 and shown by no document: 65 figure references across the markdown and
 none of them is this one. It predates this round — it was already among
