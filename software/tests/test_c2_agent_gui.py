@@ -10,6 +10,7 @@ in the browser is checked by hand against a running C2.
 """
 
 import os
+import json
 import re
 import shutil
 import sys
@@ -1135,6 +1136,214 @@ class TestTheFallbackChainIsVisible(unittest.TestCase):
 
     def test_a_single_provider_is_not_dressed_up_as_a_chain(self):
         self.assertRegex(self.js, r"fallbacks[\s\S]{0,200}length")
+
+
+# ── The campaign canvas: the half that decides content ──
+#
+# The renderer is split so that the half deciding *content* can be run
+# without a browser, because that is where every label and every edge
+# lives. These run that half under node against a layout the real
+# `software/agent/graph.py` produced, so a shape change on either side
+# fails here rather than in the browser.
+#
+# The agent.js helpers come from `test_agent_views`, which already
+# extracts named functions and consts out of that file; this module's own
+# `_run_in_node` reads the page's inline script instead, and two copies of
+# one harness is one copy too many.
+
+
+def _layout(**over):
+    """A layout from the real producer: every kind and every family in it."""
+    from software.agent import graph
+    from software.agent.store import queries
+    from software.tests.test_agent_graph import _conn, _full_campaign
+
+    conn = _conn()
+    try:
+        rows = _full_campaign(conn)
+        # So that every node is reached by some edge with nothing switched
+        # off: the engagement goal's only citation points into the other
+        # campaign, and a goal nothing on this canvas reaches was never
+        # stranded by the filter.
+        queries.add_citation(conn, rows["engagement"], "finding",
+                             rows["findings"][1])
+        for key, value in over.items():
+            rows[key] = value
+        return graph.campaign(conn, rows["run_id"]), rows
+    finally:
+        conn.close()
+
+
+class TestTheGraphDrawList(unittest.TestCase):
+    """The draw list, the strand walk and the pan-zoom arithmetic."""
+
+    NAMES = ["graphReached", "graphStranded", "graphDrawList",
+             "graphScreenToWorld", "graphWorldToScreen", "graphZoomAt",
+             "graphFitAll"]
+    CONSTS = ["GRAPH_ZOOM", "GRAPH_ROOTS"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.layout, cls.rows = _layout()
+
+    def run_js(self, call):
+        from software.tests.test_agent_views import _run_in_node
+        return _run_in_node(self.NAMES, self.CONSTS, call)
+
+    def draw(self, state="{}", layout=None):
+        return self.run_js("graphDrawList(%s, %s)"
+                           % (json.dumps(layout or self.layout), state))
+
+    def test_every_node_and_edge_of_a_layout_reaches_the_draw_list(self):
+        drawn = self.draw()
+        self.assertEqual(len(drawn["nodes"]), len(self.layout["nodes"]))
+        self.assertEqual(len(drawn["edges"]), len(self.layout["edges"]))
+        self.assertEqual([label["text"] for label in drawn["labels"]],
+                         [edge["label"] for edge in self.layout["edges"]])
+        self.assertEqual([node["title"] for node in drawn["nodes"]],
+                         [node["title"] for node in self.layout["nodes"]])
+        for node in drawn["nodes"]:
+            self.assertIn("k-" + node["kind"], node["cls"])
+            self.assertFalse(node["dim"],
+                             "nothing is dim with no family switched off")
+
+    def test_every_edge_carries_its_family_and_its_style_as_a_class(self):
+        for edge in self.draw()["edges"]:
+            self.assertIn("f-" + edge["family"], edge["cls"])
+            self.assertRegex(edge["cls"], r"s-(solid|dashed|dotted)")
+            self.assertRegex(edge["d"], r"^M[-\d.]+ [-\d.]+ C")
+
+    def test_switching_a_family_off_strands_exactly_the_right_nodes(self):
+        stranded = set(self.run_js('graphStranded(%s, {"cites": true})'
+                                   % json.dumps(self.layout)))
+        expected = {node["id"] for node in self.layout["nodes"]
+                    if node["kind"] in ("goal", "elsewhere")}
+        self.assertEqual(stranded, expected)
+        drawn = self.draw('{off: {"cites": true}}')
+        self.assertEqual({n["id"] for n in drawn["nodes"] if n["dim"]},
+                         expected)
+        self.assertEqual([e for e in drawn["edges"]
+                          if e["family"] == "cites"], [])
+
+    def test_switching_everything_off_leaves_the_run_and_the_authorisation(self):
+        off = {family["id"]: True for family in self.layout["families"]}
+        stranded = set(self.run_js("graphStranded(%s, %s)"
+                                   % (json.dumps(self.layout),
+                                      json.dumps(off))))
+        standing = {node["id"] for node in self.layout["nodes"]
+                    if node["id"] not in stranded}
+        self.assertEqual(
+            {node["kind"] for node in self.layout["nodes"]
+             if node["id"] in standing},
+            {"run", "authorisation"})
+
+    def test_a_node_no_edge_ever_reached_is_not_called_stranded(self):
+        # A goal met with nothing cited has no edge at all. Dimming it on
+        # first paint would mark a verdict nobody has supported as though
+        # the operator had hidden it.
+        layout = {"world": {"width": 400, "height": 200},
+                  "families": [], "edges": [],
+                  "nodes": [{"id": "run-1", "kind": "run", "x": 0, "y": 0,
+                             "w": 10, "h": 10, "title": "r", "lines": [],
+                             "badge": "run", "accent": "none", "gap": None,
+                             "detail": {}},
+                            {"id": "goal-1", "kind": "goal", "x": 50, "y": 0,
+                             "w": 10, "h": 10, "title": "g", "lines": [],
+                             "badge": "goal", "accent": "ok", "gap": None,
+                             "detail": {}}]}
+        self.assertEqual(self.run_js("graphStranded(%s, {})"
+                                     % json.dumps(layout)), [])
+        self.assertEqual([n["dim"] for n in self.draw("{}", layout)["nodes"]],
+                         [False, False])
+
+    def test_screen_to_world_and_back_round_trip(self):
+        got = self.run_js(
+            "[[{s:1,x:0,y:0}, 10, 20], [{s:0.4,x:-120,y:35}, 311, 7],"
+            " [{s:2.2,x:640,y:-480}, 0, 0]].map(function(c){"
+            " const w = graphScreenToWorld(c[0], c[1], c[2]);"
+            " const back = graphWorldToScreen(c[0], w.x, w.y);"
+            " return [Math.abs(back.x - c[1]), Math.abs(back.y - c[2])]; })")
+        for dx, dy in got:
+            self.assertLess(dx, 1e-9)
+            self.assertLess(dy, 1e-9)
+
+    def test_the_zoom_is_clamped_at_both_ends(self):
+        got = self.run_js(
+            "(function(){ let inward = {s:1,x:0,y:0}, outward = {s:1,x:0,y:0};"
+            " for(let i = 0; i < 10; i++){"
+            "   inward = graphZoomAt(inward, 400, 300, 1.5);"
+            "   outward = graphZoomAt(outward, 400, 300, 1/1.5); }"
+            " return [inward.s, outward.s, GRAPH_ZOOM.min, GRAPH_ZOOM.max];"
+            "})()")
+        self.assertEqual(got[0], got[3])
+        self.assertEqual(got[1], got[2])
+
+    def test_zooming_keeps_the_point_under_the_cursor(self):
+        got = self.run_js(
+            "[1.12, 1/1.12, 1.9].map(function(k){"
+            " const cam = {s:0.8, x:-140, y:55};"
+            " const before = graphScreenToWorld(cam, 310, 190);"
+            " const after = graphScreenToWorld("
+            "   graphZoomAt(cam, 310, 190, k), 310, 190);"
+            " return [Math.abs(after.x - before.x),"
+            "         Math.abs(after.y - before.y)]; })")
+        for dx, dy in got:
+            self.assertLess(dx, 1e-9)
+            self.assertLess(dy, 1e-9)
+
+    def test_fit_all_puts_a_world_inside_a_viewport(self):
+        got = self.run_js(
+            "[[{width: 3000, height: 400}, 900, 500],"
+            " [{width: 400, height: 4000}, 900, 500],"
+            " [{width: 1250, height: 4700}, 820, 430]].map(function(c){"
+            " const cam = graphFitAll(c[0], c[1], c[2]);"
+            " const tl = graphWorldToScreen(cam, 0, 0);"
+            " const br = graphWorldToScreen(cam, c[0].width, c[0].height);"
+            " return [cam.s, tl.x, tl.y, br.x, br.y, c[1], c[2]]; })")
+        for scale, left, top, right, bottom, vw, vh in got:
+            self.assertGreater(scale, 0)
+            self.assertLessEqual(scale, 2.2)
+            self.assertGreaterEqual(round(left, 6), 0)
+            self.assertGreaterEqual(round(top, 6), 0)
+            self.assertLessEqual(round(right, 6), vw)
+            self.assertLessEqual(round(bottom, 6), vh)
+
+    def test_fit_all_survives_a_world_with_one_node(self):
+        # Review Focus 1: the empty campaign's two-card world. No division
+        # by zero, and a scale the wheel could also have reached.
+        from software.agent import graph
+        from software.agent.store import queries
+        from software.tests.test_agent_graph import _conn, _run
+
+        conn = _conn()
+        self.addCleanup(conn.close)
+        empty = graph.campaign(conn, _run(conn))
+        got = self.run_js(
+            "[graphFitAll(%s, 900, 500), graphFitAll({width:0,height:0},"
+            " 900, 500), graphFitAll(null, 900, 500)]"
+            % json.dumps(empty["world"]))
+        for cam in got:
+            for value in (cam["s"], cam["x"], cam["y"]):
+                self.assertTrue(isinstance(value, (int, float)))
+                self.assertEqual(value, value)      # not NaN
+        self.assertGreaterEqual(got[0]["s"], 0.35)
+        self.assertLessEqual(got[0]["s"], 2.2)
+
+    def test_the_zoom_bounds_are_the_ones_the_module_names(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn("min: 0.35", _const("GRAPH_ZOOM"))
+        self.assertIn("max: 2.2", _const("GRAPH_ZOOM"))
+
+    def test_the_pure_half_touches_no_browser(self):
+        from software.tests.test_agent_views import _function
+        for name in self.NAMES:
+            body = _function(name)
+            for forbidden in ("document", "window", "innerHTML",
+                              "getElementById"):
+                self.assertNotIn(forbidden, body,
+                                 "%s reaches for the browser, so it cannot "
+                                 "be checked without one" % name)
+
 
 if __name__ == "__main__":
     unittest.main()

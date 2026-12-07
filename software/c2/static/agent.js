@@ -1464,6 +1464,155 @@ function gapNote(data, id){
            h("span", {text: " " + text}));
 }
 
+// ── The campaign canvas: what is drawn, decided where node can check it ──
+//
+// The renderer is split in two, and this is the half that decides
+// *content*. It is pure -- no `document`, no `window` -- for one reason:
+// every label and every edge of the canvas lives here, and a claim about
+// what an operator sees should be checkable without a browser. The thin
+// half below turns the draw list into SVG with `createElementNS`, and is
+// short enough to read.
+//
+// The arithmetic is the pivot map's, which already works in this page: a
+// screen-to-world conversion, a wheel that zooms about the cursor, a drag
+// that pans, and fit-all. What is not taken from it is the canvas: these
+// nodes are cards of several lines of text that have to be clickable,
+// selectable, findable with the browser's own search and reachable by a
+// screen reader, and in SVG all four are free.
+
+const GRAPH_ZOOM = {min: 0.35, max: 2.2};
+
+// Which node kinds stand on their own with no edge reaching them. The run
+// is the root of the drawing and the authorisation sits beside it; the
+// layout draws no edge between them, because no column carries one.
+const GRAPH_ROOTS = ["run", "authorisation"];
+
+// Every node any un-switched edge touches, walked from the roots. The
+// walk is undirected on purpose: a goal is reached by the citations under
+// it, and those edges run *into* the goal.
+function graphReached(layout, off){
+  const reached = {};
+  const nodes = (layout && layout.nodes) || [];
+  const edges = (layout && layout.edges) || [];
+  nodes.forEach(function(n){
+    if(GRAPH_ROOTS.indexOf(n.kind) >= 0) reached[n.id] = true;
+  });
+  let moved = true;
+  while(moved){
+    moved = false;
+    edges.forEach(function(e){
+      if(off && off[e.family]) return;
+      if(reached[e.from] && !reached[e.to]){ reached[e.to] = true; moved = true; }
+      if(reached[e.to] && !reached[e.from]){ reached[e.from] = true; moved = true; }
+    });
+  }
+  return reached;
+}
+
+// The nodes the filter stranded: reachable with every family on, and no
+// longer reachable with these off. Stated as a difference rather than as
+// "unreachable now", and the difference is the point -- a goal met with
+// nothing cited has no edge at all, and dimming it on first paint would
+// mark a verdict nobody has supported as though the operator had hidden
+// it.
+function graphStranded(layout, off){
+  const whole = graphReached(layout, null);
+  const now = graphReached(layout, off);
+  const out = [];
+  ((layout && layout.nodes) || []).forEach(function(n){
+    if(whole[n.id] && !now[n.id]) out.push(n.id);
+  });
+  return out;
+}
+
+// The layout as a flat list of things to draw. Labels are their own list
+// so the builder can put them above the cards and drop them when the
+// zoom makes them unreadable, without touching the geometry.
+function graphDrawList(layout, state){
+  const off = (state && state.off) || {};
+  const sel = (state && state.sel) || null;
+  const dim = {};
+  graphStranded(layout, off).forEach(function(id){ dim[id] = true; });
+  const at = {};
+  const nodes = (layout && layout.nodes) || [];
+  nodes.forEach(function(n){ at[n.id] = n; });
+
+  const edges = [];
+  const labels = [];
+  ((layout && layout.edges) || []).forEach(function(e, index){
+    if(off[e.family]) return;
+    const a = at[e.from];
+    const b = at[e.to];
+    if(!a || !b) return;
+    const x1 = a.x + a.w;
+    const y1 = a.y + a.h / 2;
+    const x2 = b.x;
+    const y2 = b.y + b.h / 2;
+    const mid = (x1 + x2) / 2;
+    const faded = !!(dim[e.from] || dim[e.to]);
+    edges.push({
+      id: "ge" + index, from: e.from, to: e.to, family: e.family,
+      cls: "ai-g-e f-" + e.family + " s-" + (e.style || "solid")
+           + (faded ? " dim" : ""),
+      d: "M" + x1 + " " + y1 + " C" + mid + " " + y1 + " " + mid + " "
+         + y2 + " " + x2 + " " + y2,
+      dim: faded, gap: e.gap || null, basis: e.basis});
+    labels.push({
+      cls: "ai-g-el f-" + e.family + (faded ? " dim" : ""),
+      x: mid, y: (y1 + y2) / 2 - 3, anchor: "middle",
+      text: e.label, family: e.family, dim: faded});
+  });
+
+  return {
+    edges: edges,
+    labels: labels,
+    nodes: nodes.map(function(n){
+      const faded = !!dim[n.id];
+      const chosen = n.id === sel;
+      return {
+        id: n.id, kind: n.kind, x: n.x, y: n.y, w: n.w, h: n.h,
+        title: n.title, lines: (n.lines || []).slice(), badge: n.badge,
+        accent: n.accent, gap: n.gap || null,
+        cls: "ai-g-n k-" + n.kind + " a-" + (n.accent || "none")
+             + (faded ? " dim" : "") + (chosen ? " sel" : ""),
+        dim: faded, sel: chosen};
+    })};
+}
+
+function graphScreenToWorld(cam, mx, my){
+  return {x: (mx - cam.x) / cam.s, y: (my - cam.y) / cam.s};
+}
+
+function graphWorldToScreen(cam, wx, wy){
+  return {x: wx * cam.s + cam.x, y: wy * cam.s + cam.y};
+}
+
+// Zoom about the cursor: the world point under it is the same before and
+// after, which is the pivot map's arithmetic and the only kind of zoom
+// that does not move what someone is reading.
+function graphZoomAt(cam, mx, my, k){
+  const s = Math.min(GRAPH_ZOOM.max, Math.max(GRAPH_ZOOM.min, cam.s * k));
+  const point = graphScreenToWorld(cam, mx, my);
+  return {s: s, x: mx - point.x * s, y: my - point.y * s};
+}
+
+// The whole world inside the viewport, centred.
+//
+// Clamped above but not below, and that asymmetry is deliberate: a world
+// larger than the pane has to be allowed past the wheel's minimum or
+// fit-all cannot fit, which is the one thing it is for. A campaign at
+// every cap is about 1250 by 4700, so in a 820 by 430 pane this returns
+// about 0.09 -- unreadable, and exactly the right answer to "show me the
+// whole shape". The floor is there so a zero-sized world cannot produce
+// a zero or a NaN transform.
+function graphFitAll(world, vw, vh){
+  const w = Math.max(1, (world && world.width) || 0);
+  const h = Math.max(1, (world && world.height) || 0);
+  const k = Math.min(vw / w, vh / h);
+  const s = Math.min(GRAPH_ZOOM.max, isFinite(k) && k > 0 ? k : 0.01);
+  return {s: s, x: (vw - w * s) / 2, y: (vh - h * s) / 2};
+}
+
 // ── The path ──
 
 function fmtRollup(r){
