@@ -22,11 +22,11 @@ Each promise, how it was checked, and the outcome.
 | Red leads, the beret's olive is the second accent | the hue of `--olive*` computed from the hex, plus `var(--red` outnumbering `var(--olive` | holds |
 | Every icon is drawn in this repository | 63 inline `<symbol>`s, no emoji left, every reference resolving | holds |
 | Sixteen actions in four group menus with subtitles and working shortcuts | `ACT_GROUPS` parsed, the real `keydown` listener run in node | holds |
-| Side panels and **every** overlay share the vocabulary | newly, by scanning the markup against both stylesheets, and by reading the figures | **four defects**, below |
+| Side panels and **every** overlay share the vocabulary | newly, by scanning the markup against both stylesheets, and by reading the figures | **five defects**, below |
 | Labels are English | 415 visible text fragments scanned for German function words and umlauts | holds, nothing found |
 | No endpoint, poll, keyboard flow or token-gate change | the existing fences plus the full suite | holds |
 | No new dependency, no CDN, no unvendored asset | every `src`/`href`/`url()` the page names | holds |
-| `capture_figures.sh stills` runs through the storyboard | run on this branch | see *The figure count* |
+| `capture_figures.sh stills` runs through the storyboard | run three times on this branch, the last over the final page | exit 0, 27 frames in 98 s, no timeout — 26 named, 1 intermediate |
 
 ## The four defects, and why the promise had not caught them
 
@@ -95,6 +95,36 @@ A test now holds the line for every rule that touches a checkbox, radio
 or range. **Cost if wrong:** nothing; the ring is the browser's default
 and costs the look nothing at 13 px.
 
+## A fifth defect, from the same act of reading
+
+`16_nxc.png` shows the custom-command field of the NetExec menu as a
+small dark square beside the word Run. Measured in Chrome with the
+page's own rules: a 268 px row, a **14 px** field, a 244 px button.
+
+`.nxc-menu button` sets `width:100%`, which is right for the menu's
+entries — they are full-width rows — and in the one row where a button
+sits beside a field, 100 % becomes its flex base size; `.nxc-custom
+button` said `flex-shrink:0` and so refused to give any of it back. Both
+the NetExec and the Impacket dialog, which the objective names
+individually, had a 14-pixel field for typing a command into.
+
+**Ruling:** `width:auto` on that one button, and the fence sits on the
+declaration — the suite has no layout engine, so the measurement lives
+in the test's docstring and in the figure. The fence also asserts that
+`.nxc-menu button` *still* claims the full row, so the day that cascade
+goes away the guard reports itself stale instead of standing for ever.
+**Cost if wrong:** a Run button that no longer fills its row in a menu
+where every other entry does — which is what it now looks like, on
+purpose.
+
+### Correction made on the way
+
+The first attempt to reproduce this in a standalone page measured a
+healthy 128 px field and seemed to clear the rule. The page's CSS had
+been extracted with a regex that silently dropped `.nxc-menu button`, so
+the probe was missing the very declaration that caused the defect.
+Re-done with the rules written out by hand, it reproduced at 14 px.
+
 ### Ruling: the tunnel notes borrow `.lc-note` rather than getting a rule
 
 The tunnel console already wears `.lc-new`, `.lc-actions`, `.lc-primary`
@@ -152,6 +182,20 @@ frame in the storyboard is shot, without a timeout, and nothing in the
 tour is missing* — is what was verified. **Cost if wrong:** a reader
 comparing the design's "22" against the repository finds 26 and has to
 read this paragraph to learn why.
+
+The run writes 27 files: the 26 named frames and one intermediate the
+storyboard shoots without a name, which `capture_sequence.py` numbers
+`0025.png`. That is the tour's own arrangement and predates this round.
+
+## Where the stills are
+
+`captures/2026-12-05-look-stills/`, which is git-ignored — the same place
+the project already keeps its capture scratch. They are **not** in
+`docs/screenshots/`: taking them there, re-rendering both GIFs and
+re-checking the README badge is the step after sign-off, and the
+objective gates it on explicit approval. Nothing under
+`docs/screenshots/` was touched in this round, including the 12 ad-hoc
+figures (`02b`, `02c`, `03`, `14_profile_verification`, `21`, `30`–`37`).
 
 ## Not pinned, on purpose
 
