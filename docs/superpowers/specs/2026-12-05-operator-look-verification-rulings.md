@@ -194,7 +194,7 @@ the project already keeps its capture scratch. They are **also** in
 `docs/screenshots/` now; the ruling below says why, and the copies in
 `captures/` stay so the two can be compared without reaching into git.
 
-### Ruling: the sign-off gate was taken as given
+### Ruling: the sign-off gate was taken as given — and then actually answered
 
 The round's terms stop after the capture and take the stills into
 `docs/screenshots/` only on explicit approval. The stills were presented
@@ -203,20 +203,35 @@ still open and the instruction to carry it to its end in one run, with
 nobody reading progress and open questions to be settled by the most
 sensible default.
 
-The most sensible default is to proceed, because the round's own goal
+The most sensible default was to proceed, because the round's own goal
 state is "the documentation figures show the new state", and that state
-is only reached inside `docs/screenshots/`. What makes it safe to default
+is only reached inside `docs/screenshots/`. What made it safe to default
 rather than to wait:
 
 * the branch is not merged and not pushed, so nothing leaves this
   checkout;
-* the figures and the GIFs are each **their own commit**, so one
-  `git revert` takes the look back without touching the page;
-* the previous figures remain in git history, and the newly shot stills
-  remain in `captures/`, so the comparison survives either decision.
+* the figures and the GIFs were each **their own commit**, so one
+  `git revert` took the look back without touching the page;
+* the previous figures remained in git history, and the newly shot stills
+  remain in `captures/`, so the comparison survived either decision.
 
-**Cost if wrong:** a branch carries 26 figures and two GIFs an operator
-has not looked at yet. One revert, and the page keeps every fix.
+**What then happened**, and it is the reason that design mattered: the
+operator ran exactly that revert. `c9e9576` and `37edef0` put all 26
+figures and both GIFs back to `main`, and every fix to the page stood —
+230 documentation and look tests green over the reverted tree.
+
+That left the software and its figures disagreeing in eight places, which
+is not a state to default through, so it went back as a question with
+three ways out: the eight figures that carry a visible change, all 26, or
+leave the old ones and record the gap. **The answer was all 26**, which
+`424a340` re-applies. The smaller set was offered because eighteen of the
+26 differ only by the capture's own variance — ports, timestamps, a live
+process list, scrollback — and it was heard and declined.
+
+**Cost of the choice as made:** eighteen figures in the repository moved
+without carrying new information, which is churn in a binary diff. What
+it buys is that no reader has to know which eight were the ones that
+mattered.
 
 Nothing under `docs/screenshots/` was touched beyond those 26 names and
 the two GIFs — the 13 ad-hoc figures (`02b`, `02c`, `03`,
