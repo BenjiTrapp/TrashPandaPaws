@@ -1518,6 +1518,107 @@ class TestEveryDialogSpeaksTheSameLanguage(unittest.TestCase):
                           "%s no longer floats, so its exemption here is "
                           "stale" % named)
 
+    def test_the_tick_boxes_and_sliders_are_drawn_and_not_the_browsers(self):
+        """Read off `02_beacon_generator.png` on 2026-12-05.
+
+        The dialog is darkened glass, and in the middle of it sat four
+        white boxes and a light grey slider track: Chrome's own controls,
+        painted by the browser in the browser's colours, which is the
+        same defect `test_a_bare_button_in_a_row_has_no_rule_and_no_wearer`
+        retired for three buttons a month earlier. It was not three
+        controls but **thirty-two** -- 27 tick boxes and 5 radios across
+        the beacon generator, the Responder, RelayKing and RDP dialogs,
+        the Burp import, the listener and tunnel create forms and the
+        settings panel -- and the whole page said about them only
+        `accent-color`, which tints a box once it is ticked and leaves an
+        unticked one as light as the browser drew it.
+
+        One rule for all of them rather than a rule per dialog: a tick box
+        is a tick box, and the reason this went unseen for a month is that
+        nothing owned them centrally.
+        """
+        style = _no_comments(STYLE)
+        # The union of every rule whose selector is exactly this control.
+        # The count is not the property: `input[type="radio"]` has a
+        # second rule of its own for its round shape, and demanding one
+        # rule would be a test about how the sheet is arranged rather
+        # than about what the control looks like.
+        for control in ('input[type="checkbox"]', 'input[type="radio"]'):
+            with self.subTest(control=control):
+                worn = [body for selector, body in _blocks(style)
+                        if control in [part.strip()
+                                       for part in selector.split(",")]]
+                self.assertTrue(worn, "%s is drawn by nothing" % control)
+                flat = re.sub(r"\s+", "", "".join(worn))
+                self.assertIn("-webkit-appearance:none", flat,
+                              "%s is still the browser's control on the "
+                              "Safari 14.1 floor" % control)
+                self.assertRegex(flat, r"(?<!-)appearance:none")
+                self.assertRegex(
+                    flat, r"background:var\(--(?:surface2?|sunken)\)",
+                    "%s does not take a surface tone, so it is a hole in "
+                    "the glass" % control)
+                self.assertIn("var(--hair)", flat,
+                              "%s has no edge, so it is invisible until "
+                              "ticked" % control)
+        # Ticked, it is the lead colour. Red, because a tick box is not
+        # one of the four action groups -- the olive has that one job.
+        ticked = [body for selector, body in _blocks(style)
+                  if selector.replace(" ", "").startswith(
+                      'input[type="checkbox"]:checked')]
+        self.assertTrue(ticked, "a ticked box is drawn by nothing")
+        self.assertIn("var(--red", re.sub(r"\s+", "", ticked[0]))
+        # The slider, whose track was the lightest thing in the dialog.
+        track = [body for selector, body in _blocks(style)
+                 if "::-webkit-slider-runnable-track" in selector]
+        self.assertTrue(track, "the range track is still the browser's")
+        self.assertRegex(re.sub(r"\s+", "", track[0]),
+                         r"background:(?:var\(--|linear-gradient)")
+        thumb = [body for selector, body in _blocks(style)
+                 if "::-webkit-slider-thumb" in selector]
+        self.assertTrue(thumb, "the range thumb is still the browser's")
+        self.assertIn("var(--red", re.sub(r"\s+", "", thumb[0]))
+
+    def test_no_third_accent_slipped_in_beside_the_red_and_the_olive(self):
+        # `--cyan` reached the page exactly once, as the accent-color of
+        # the beacon generator's HTTPS tick box, with `#00b4d8` as its own
+        # fallback -- a colour `:root` never defined, on the one control
+        # an operator ticks first. Red leads and the olive is the second
+        # accent; a third that appears on one checkbox is not a decision,
+        # it is a leftover.
+        self.assertNotIn("--cyan", PAGE,
+                         "a third accent is back in the page")
+        # Page-wide, not just the stylesheet: the beacon config panel had
+        # `accent-color:var(--red)` in a `style=` attribute on its jitter
+        # slider, where no stylesheet reader would ever meet it. Comments
+        # stripped first -- the block that explains why `accent-color` is
+        # not enough names it four times, and a scan over the raw source
+        # fires on the prose stating the rule.
+        source = _no_comments(PAGE)
+        self.assertNotIn("accent-color", source,
+                         "accent-color only tints a ticked box and leaves "
+                         "an unticked one the browser's; the controls are "
+                         "drawn now")
+
+    def test_drawing_the_controls_took_no_focus_ring_away(self):
+        """`appearance:none` must not come with `outline:none`.
+
+        The page has three rules that delete a focus ring already, and
+        they are a known debt with a plan of their own. Adding a fourth
+        while re-drawing thirty-two controls would make the keyboard
+        route to a tick box invisible, which is a regression hidden
+        inside a re-skin.
+        """
+        style = _no_comments(STYLE)
+        for selector, body in _blocks(style):
+            if not re.search(r'input\[type="(?:checkbox|radio|range)"\]',
+                             selector):
+                continue
+            with self.subTest(rule=selector.strip()[:60]):
+                self.assertNotIn("outline:none",
+                                 re.sub(r"\s+", "", body),
+                                 "this control's focus ring is deleted")
+
 
 if __name__ == "__main__":
     unittest.main()

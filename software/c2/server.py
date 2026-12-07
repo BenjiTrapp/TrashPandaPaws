@@ -6347,6 +6347,75 @@ body::after{
   stroke:currentColor;fill:none;overflow:visible;
 }
 
+/* The tick boxes, radios and sliders.
+   Thirty-two controls -- 27 tick boxes and 5 radios, in the beacon
+   generator, the AV-enumeration, Responder, RelayKing and RDP dialogs
+   and the NetExec host picker -- and until 2026-12-05 the whole page
+   said about them only `accent-color`, in three rules. `accent-color`
+   tints a box that is already ticked and leaves an unticked one exactly
+   as light as the browser drew it, so the middle of the beacon
+   generator's darkened glass held four white squares and a light grey
+   slider track. Read off `02_beacon_generator.png`, not guessed.
+   One rule for all of them, page-wide and unscoped: a tick box is a
+   tick box, and a rule per dialog is precisely how thirty-two controls
+   went a month without one.
+   `-webkit-appearance` beside `appearance`, as everywhere in this sheet:
+   the floor is Safari 14.1, where the unprefixed property does nothing
+   and the control would stay native.
+   No `outline:none` below. The browser's focus ring is the only
+   keyboard route a tick box has, three rules in this sheet delete one
+   already, and taking a fourth away inside a re-skin would be a
+   regression nobody went looking for. */
+input[type="checkbox"],input[type="radio"]{
+  -webkit-appearance:none;appearance:none;
+  width:13px;height:13px;flex:none;margin:0;padding:0;position:relative;
+  background:var(--sunken);border:1px solid var(--hair);border-radius:3px;
+  cursor:pointer;transition:background 0.12s,border-color 0.12s;
+}
+input[type="radio"]{border-radius:50%}
+input[type="checkbox"]:hover,input[type="radio"]:hover{
+  border-color:var(--red-dim);
+}
+input[type="checkbox"]:checked,input[type="radio"]:checked{
+  background:var(--red);border-color:var(--red);
+}
+/* The tick and the dot are drawn with borders, not with an image: the
+   page loads one image and this sheet fetches nothing. */
+input[type="checkbox"]:checked::after{
+  content:'';position:absolute;left:3px;top:0;width:4px;height:7px;
+  border:solid var(--bg);border-width:0 2px 2px 0;
+  transform:rotate(45deg);
+}
+input[type="radio"]:checked::after{
+  content:'';position:absolute;inset:3px;border-radius:50%;
+  background:var(--bg);
+}
+input[type="checkbox"]:disabled,input[type="radio"]:disabled{
+  opacity:0.4;cursor:not-allowed;
+}
+input[type="range"]{
+  -webkit-appearance:none;appearance:none;
+  height:14px;background:transparent;cursor:pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track{
+  height:4px;border-radius:2px;
+  background:var(--sunken);border:1px solid var(--hair);
+}
+input[type="range"]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;
+  width:12px;height:12px;margin-top:-5px;border-radius:50%;
+  background:var(--red);border:1px solid var(--red-dim);
+  box-shadow:0 0 6px var(--red-glow);
+}
+input[type="range"]::-moz-range-track{
+  height:4px;border-radius:2px;
+  background:var(--sunken);border:1px solid var(--hair);
+}
+input[type="range"]::-moz-range-thumb{
+  width:12px;height:12px;border-radius:50%;border:1px solid var(--red-dim);
+  background:var(--red);
+}
+
 /* Header */
 header{
   display:flex;align-items:center;gap:14px;padding:10px 20px;
@@ -7269,10 +7338,12 @@ header .info{font-size:11px;color:var(--text2)}
    generator's `type="number"` interval and jitter and its `<select>` proxy
    mode kept the browser's WHITE boxes, which is visible in
    docs/screenshots/02_beacon_generator.png from before this round: four
-   white fields in a black panel. The checkbox and the radio keep the
-   browser's own control (accent-color is set where it matters) and are
-   excluded, as is the obfuscation-layers range: given a background and a
-   padding it drew its remainder white, which the same figure shows dark. */
+   white fields in a black panel. The tick box, the radio and the range
+   are excluded because a text field's padding and background is the
+   wrong shape for them, not because they are left native: they are drawn
+   page-wide beside `.ico`, since 2026-12-05. Given this rule's background
+   and padding the range drew its remainder white, which the same figure
+   shows dark. */
 .avenum-form input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 .avenum-form select,
 .avenum-form textarea{
@@ -7284,7 +7355,6 @@ header .info{font-size:11px;color:var(--text2)}
   border-color:var(--red-dim);outline:none;
 }
 .ave-check{flex-direction:row !important;align-items:center;gap:6px !important}
-.ave-check input{width:auto}
 .ave-run{
   margin-top:4px;padding:8px 16px;background:rgba(255,26,26,0.14);color:var(--red);
   border:1px solid var(--red-dim);border-radius:5px;cursor:pointer;font-weight:700;font-size:12px;
@@ -7448,7 +7518,7 @@ header .info{font-size:11px;color:var(--text2)}
 }
 .bgen-copy:hover{background:rgba(255,26,26,0.2)}
 .bgen-layers{display:flex;align-items:center;gap:8px}
-.bgen-layers input[type=range]{flex:1;accent-color:var(--red)}
+.bgen-layers input[type=range]{flex:1}
 .bgen-layers .bgen-lval{font-size:12px;color:var(--red);min-width:18px;text-align:center}
 .bgen-protocols{display:flex;gap:14px;padding:4px 0}
 /* The protocol line's own note. It carried these three declarations in a
@@ -7458,7 +7528,6 @@ header .info{font-size:11px;color:var(--text2)}
    the page. */
 .bgen-proto-note{font-size:10px;color:var(--text2);margin:2px 0 6px}
 .bgen-proto-label{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text);cursor:pointer;flex-direction:row !important}
-.bgen-proto-label input{width:auto;accent-color:var(--cyan,#00b4d8)}
 .bgen-proto-opts{margin:4px 0 2px;padding:4px 0 2px;border-left:2px solid var(--border);padding-left:10px}
 .bgen-proto-opts label{margin-bottom:4px}
 .bgen-delivery{display:flex;gap:12px;padding:2px 0}
@@ -7467,7 +7536,6 @@ header .info{font-size:11px;color:var(--text2)}
   cursor:pointer;flex-direction:row !important;
 }
 .bgen-dlabel.disabled{color:var(--text2);cursor:not-allowed;opacity:0.5}
-.bgen-dlabel input{width:auto;accent-color:var(--red)}
 .bgen-deob-chain{display:flex;flex-direction:column;gap:0;overflow-y:auto;padding:4px 0}
 .bgen-deob-step{border:1px solid rgba(255,255,255,0.06);overflow:hidden}
 .bgen-deob-step:first-child{border-radius:4px 4px 0 0}
@@ -14698,7 +14766,7 @@ async function showBeaconConfig(){
       </div>
       <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
         <label style="color:var(--text2);font-size:12px;width:70px">Jitter</label>
-        <input id="cfg-jitter" type="range" min="0" max="90" value="10" style="flex:1;accent-color:var(--red)"
+        <input id="cfg-jitter" type="range" min="0" max="90" value="10" style="flex:1"
           oninput="document.getElementById('cfg-jitter-val').textContent=this.value+'%'">
         <span id="cfg-jitter-val" style="color:var(--text);font-size:12px;width:36px">10%</span>
       </div>
