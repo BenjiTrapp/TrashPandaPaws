@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""The campaign as a layout: typed nodes, typed edges, and nothing invented.
+
+What these hold, and why each is here rather than left to a reading of the
+source:
+
+  * **Every node comes from rows, and every edge names the column it rests
+    on.** The layout is the same attribution discipline `views.py` already
+    follows, in a shape a canvas can draw. A test walks every drawn edge
+    and asserts it carries a basis.
+
+  * **Nothing is placed by timestamp.** The whole edge set is compared
+    against itself with every `created_at` in the store shifted. A view
+    that guessed would be read as one that knew.
+
+  * **`wrote` runs from the run, not from a task.** Which task wrote a
+    finding is not recorded, so the edge starts where the record actually
+    is and carries `views.GAPS["finding-task"]` verbatim.
+
+  * **The cap is a node.** A canvas that silently stopped at the cap would
+    be the quietest possible version of the absence this design is written
+    against, so a kind over its cap gets a card naming the kind, how many
+    are drawn and how many are in the store.
+
+  * **A goal's citation count equals the edges beneath it.** Every
+    citation produces exactly one `cites` edge -- from the cited row's own
+    node when this canvas draws it, and from an `elsewhere` stub when it
+    does not. A count of three with one edge drawn is the quiet
+    disagreement the design exists against.
+
+  * **A campaign that died at launch still draws.** The run and the
+    authorisation, a world with non-zero width and height, and nothing
+    that divides by zero.
+"""
+
+import json
+import pathlib
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent.parent.parent))
+
+from software.agent import graph, views
+from software.agent.store import db, queries
+from software.tests.test_agent_views import (
+    _classification, _config_record, _ev, _llm)
+
+# Long enough that a node carrying it would be obvious, and distinctive
+# enough that a grep for it cannot pass by accident.
+_HEAVY = "ZZ-heavy-text-" + ("x" * 600)
+
+
+def _conn():
+    return db.open_store(":memory:")
+
+
+def _run(conn, **campaign):
+    return queries.create_run(conn, "campaign", None, "supervised",
+                              _config_record(**campaign))
+
+
+def _full_campaign(conn, findings_over_cap=12):
+    """One run that reaches every node kind and every edge family.
+
+    Built from the rows the agent actually writes: tasks in three phases,
+    model calls from the planning loop and from two executors, one call
+    whose `caller_context` no task carries, a finding whose `source` is
+    neither tool's value, a decided knock, a detection, and goals with
+    citations -- one of them into a second campaign.
+    """
+    run_id = _run(conn, phases=[1, 2, 3])
+    queries.set_run_phase(conn, run_id, 3)
+    other = _run(conn)
+
+    tasks = {}
+    for name, phase, status, result in (
+            ("sweep the subnet", 1, "completed", "nine hosts answered."),
+            ("banner grab", 1, "completed", "two services named."),
+            ("version to vulnerability", 2, "completed", "CVE-2011-2523."),
+            ("proposed exploitation", 3, "failed", _HEAVY)):
+        tasks[name] = queries.create_task(conn, run_id, name, "do it",
+                                          "agent", phase)
+        queries.update_task(conn, tasks[name], status, result)
+
+    for _ in range(3):
+        _llm(conn, run_id, "orchestrator", prompt_text=_HEAVY)
+    for _ in range(2):
+        _llm(conn, run_id, "executor:sweep the subnet")
+    _llm(conn, run_id, "executor:version to vulnerability")
+    # A caller_context no task of this run carries: views.path calls these
+    # the unmatched callers, and they get a node rather than a silence.
+    _llm(conn, run_id, "executor:probe the resolver")
+
+    findings = [
+        queries.log_finding(conn, run_id, "10.0.1.5", "service",
+                            "vsftpd 2.3.4 on 2121", "executor",
+                            evidence=_HEAVY, proof_basis="executed-live"),
+        queries.log_finding(conn, run_id, "10.0.1.5", "vuln",
+                            "CVE-2011-2523, CVSS 9.8", "orchestrator",
+                            evidence=None, proof_basis="inferred"),
+        # `source` is neither tool's value, so neither bucket takes it.
+        queries.log_finding(conn, run_id, "10.0.1.9", "note",
+                            "imported from a previous engagement", "import",
+                            evidence=None, proof_basis=None),
+    ]
+    for index in range(findings_over_cap + graph.CAPS["finding"] - 2):
+        findings.append(queries.log_finding(
+            conn, run_id, "10.0.1.%d" % (20 + index % 200), "host",
+            "answered a ping", "executor", evidence=None,
+            proof_basis="executed-live"))
+
+    knock = queries.create_approval(conn, run_id, "exploit_known_poc",
+                                    _classification(phase=3), _ev())
+    queries.decide_approval(conn, knock, "approved", "operator")
+    detection = queries.log_score(conn, run_id, "portscan", -20, "high", True)
+    queries.log_score(conn, run_id, "recon", 5, "low", False)
+
+    other_finding = queries.log_finding(conn, other, "10.9.9.9", "service",
+                                        "a row in another campaign",
+                                        "executor", evidence=None,
+                                        proof_basis="executed-live")
+
+    pinned = queries.create_goal(conn, "Prove the public FTP service",
+                                 run_id=run_id, note="because of 2121")
+    queries.update_goal(conn, pinned, state="met")
+    queries.add_citation(conn, pinned, "finding", findings[0])
+    queries.add_citation(conn, pinned, "approval", knock)
+    queries.add_citation(conn, pinned, "task", tasks["banner grab"])
+    queries.add_citation(conn, pinned, "score_event", detection)
+
+    engagement = queries.create_goal(conn, "Reach the domain controller")
+    # Into the other campaign: the citation that becomes an elsewhere stub.
+    queries.add_citation(conn, engagement, "finding", other_finding)
+
+    return {"run_id": run_id, "other_run": other, "tasks": tasks,
+            "findings": findings, "knock": knock, "detection": detection,
+            "pinned": pinned, "engagement": engagement,
+            "other_finding": other_finding}
+
+
+class _LayoutCase(unittest.TestCase):
+    """One full campaign, laid out once."""
+
+    def setUp(self):
+        self.conn = _conn()
+        self.addCleanup(self.conn.close)
+        self.rows = _full_campaign(self.conn)
+        self.rid = self.rows["run_id"]
+        self.g = graph.campaign(self.conn, self.rid)
+
+    def nodes(self, kind, layout=None):
+        return [n for n in (layout or self.g)["nodes"] if n["kind"] == kind]
+
+    def node(self, kind, layout=None):
+        found = self.nodes(kind, layout)
+        self.assertEqual(len(found), 1,
+                         "expected one %s node, found %d" % (kind, len(found)))
+        return found[0]
+
+    def edges(self, family, layout=None):
+        return [e for e in (layout or self.g)["edges"]
+                if e["family"] == family]
+
+    def by_id(self, layout=None):
+        return {n["id"]: n for n in (layout or self.g)["nodes"]}
+
+
+class TestTheLayoutDrawsOnlyWhatTheStoreHolds(_LayoutCase):
+    def test_every_node_kind_the_module_names_is_reachable_from_rows(self):
+        self.assertEqual({n["kind"] for n in self.g["nodes"]},
+                         set(graph.NODE_KINDS),
+                         "a kind the module names is drawn by nothing, or a "
+                         "kind is drawn that the module does not name")
+
+    def test_every_family_the_module_names_appears_on_an_edge(self):
+        drawn = {e["family"] for e in self.g["edges"]}
+        self.assertEqual(drawn, {f["id"] for f in graph.FAMILIES})
+
+    def test_every_edge_names_the_column_it_rests_on(self):
+        for edge in self.g["edges"]:
+            with self.subTest(edge=edge["family"]):
+                self.assertTrue(edge["basis"],
+                                "an edge with no basis is an edge nobody can "
+                                "check")
+                self.assertTrue(edge["label"])
+
+    def test_every_edge_joins_two_drawn_nodes(self):
+        drawn = set(self.by_id())
+        for edge in self.g["edges"]:
+            self.assertIn(edge["from"], drawn)
+            self.assertIn(edge["to"], drawn)
+
+    def test_ranks_go_left_to_right(self):
+        nodes = self.by_id()
+        for edge in self.g["edges"]:
+            with self.subTest(family=edge["family"]):
+                self.assertLess(nodes[edge["from"]]["x"],
+                                nodes[edge["to"]]["x"],
+                                "%s runs backwards" % edge["family"])
+
+    def test_the_fork_puts_both_branches_at_one_rank(self):
+        # The branch that was taken and the one that was not are the same
+        # kind of thing to a reader, so they sit side by side.
+        self.assertEqual(graph.RANKS["counterfactual"],
+                         graph.RANKS["decision"])
+        self.assertEqual(self.node("counterfactual")["x"],
+                         self.node("decision")["x"])
+
+    def test_the_counterfactual_is_drawn_and_marked_as_not_a_row(self):
+        node = self.node("counterfactual")
+        self.assertIn("not taken", node["title"].lower())
+        self.assertFalse(node["detail"]["is_row"])
+        self.assertEqual([e["basis"] for e in self.edges("not-taken")],
+                         [graph.NOT_A_ROW])
+
+    def test_wrote_runs_from_the_run_and_carries_the_gap(self):
+        wrote = self.edges("wrote")
+        self.assertTrue(wrote)
+        for edge in wrote:
+            self.assertEqual(edge["from"], "run-%d" % self.rid)
+            self.assertEqual(edge["basis"], "findings.source")
+        self.assertIn("finding-task", {e["gap"] for e in wrote})
+        self.assertIn(views.GAPS["finding-task"],
+                      [g["text"] for g in self.g["gaps"]])
+
+    def test_only_a_task_source_finding_carries_the_missing_task(self):
+        # The planning loop's own findings need no caveat: `remember_finding`
+        # is an orchestrator tool, so an edge from the run is exact. A
+        # finding with source "executor" came from some dispatched task and
+        # the store cannot say which.
+        by_id = self.by_id()
+        for edge in self.edges("wrote"):
+            origin = by_id[edge["to"]]["detail"]["origin"]
+            with self.subTest(origin=origin):
+                self.assertEqual(edge["gap"],
+                                 "finding-task" if origin == "task" else None)
+
+    def test_a_finding_is_never_drawn_under_a_task(self):
+        task_ids = {"task-%d" % tid for tid in self.rows["tasks"].values()}
+        for edge in self.g["edges"]:
+            if edge["to"].startswith("finding-"):
+                self.assertNotIn(edge["from"], task_ids)
+
+    def test_nothing_is_placed_by_timestamp(self):
+        before = json.dumps(self.g["edges"], sort_keys=True)
+        for table, column in (("runs", "started_at"), ("tasks", "created_at"),
+                              ("findings", "timestamp"),
+                              ("approvals", "requested_at"),
+                              ("score_events", "timestamp"),
+                              ("llm_interactions", "created_at"),
+                              ("goals", "created_at"),
+                              ("goal_citations", "created_at")):
+            self.conn.execute("UPDATE %s SET %s = '1999-01-01T00:00:00.000000+00:00'"
+                              % (table, column))
+        self.conn.commit()
+        again = graph.campaign(self.conn, self.rid)
+        self.assertEqual(json.dumps(again["edges"], sort_keys=True), before)
+
+    def test_an_orphan_caller_and_an_odd_source_finding_each_get_a_node(self):
+        orphan = self.node("orphan-calls")
+        self.assertIn("probe the resolver", orphan["title"])
+        odd = self.node("odd-finding")
+        self.assertIn("import", json.dumps(odd))
+        for node in (orphan, odd):
+            self.assertEqual(
+                [e["from"] for e in self.g["edges"]
+                 if e["to"] == node["id"]], ["run-%d" % self.rid])
+
+    def test_the_planning_loops_calls_hang_off_the_run(self):
+        calls = [n for n in self.nodes("calls")
+                 if n["title"] == views.ORCHESTRATOR_CALLER]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual([e["from"] for e in self.edges("calls")
+                          if e["to"] == calls[0]["id"]],
+                         ["run-%d" % self.rid])
+
+    def test_a_tasks_calls_hang_off_that_task(self):
+        tid = self.rows["tasks"]["sweep the subnet"]
+        reached = [e["to"] for e in self.edges("calls")
+                   if e["from"] == "task-%d" % tid]
+        self.assertEqual(len(reached), 1)
+        self.assertIn("sweep the subnet",
+                      self.by_id()[reached[0]]["title"])
+
+    def test_the_authorisation_says_it_stands_in_for_an_intent(self):
+        node = self.node("authorisation")
+        self.assertTrue(node["detail"]["is_row"])
+        self.assertIn("runs.config_json", json.dumps(node["detail"]))
+        self.assertIn("allowed", " ".join(node["lines"] + [node["title"]]).lower())
+
+    def test_no_node_carries_heavy_text(self):
+        body = json.dumps(self.g["nodes"])
+        self.assertNotIn(_HEAVY, body,
+                         "a node carries a finding's evidence, a task's "
+                         "whole result or a model call's prompt; those have "
+                         "their own routes")
+        for node in self.g["nodes"]:
+            for value in _strings(node):
+                self.assertLessEqual(
+                    len(value), graph.NODE_TEXT_LIMIT,
+                    "a node carries a string of %d characters" % len(value))
+
+    def test_the_answer_names_its_families_with_their_bases(self):
+        self.assertEqual(self.g["families"], list(graph.FAMILIES))
+        for family in self.g["families"]:
+            self.assertEqual(set(family), {"id", "label", "basis"})
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            for found in _strings(item):
+                yield found
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            for found in _strings(item):
+                yield found
+
+
+class TestTheCapReportsItself(_LayoutCase):
+    def test_a_run_over_the_cap_gets_an_omitted_node_with_both_counts(self):
+        drawn = self.nodes("finding")
+        self.assertEqual(len(drawn), graph.CAPS["finding"])
+        # The findings the `finding` kind stands for: an odd-source row is
+        # drawn as its own kind and counted under that one.
+        stored = self.conn.execute(
+            "SELECT COUNT(*) FROM findings WHERE run_id = ? "
+            "AND source IN ('orchestrator', 'executor')",
+            (self.rid,)).fetchone()[0]
+        self.assertLess(stored, queries.count_findings(self.conn,
+                                                       run_id=self.rid))
+        om = self.node("omitted")
+        self.assertIn(str(stored), om["lines"][0])
+        self.assertIn(str(graph.CAPS["finding"]), om["lines"][0])
+        self.assertIn("finding", om["title"])
+        self.assertIn(str(stored - graph.CAPS["finding"]), om["title"])
+
+    def test_the_omitted_node_hangs_off_the_run_and_names_its_count(self):
+        om = self.node("omitted")
+        edges = [e for e in self.g["edges"] if e["to"] == om["id"]]
+        self.assertEqual([e["from"] for e in edges], ["run-%d" % self.rid])
+        self.assertEqual(edges[0]["family"], "unplaced")
+        self.assertIn("findings", edges[0]["basis"])
+
+    def test_a_run_under_the_cap_gets_no_omitted_node(self):
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rows = _full_campaign(conn, findings_over_cap=-10)
+        layout = graph.campaign(conn, rows["run_id"])
+        self.assertEqual(self.nodes("omitted", layout), [])
+
+
+class TestGoalsOnACampaignCanvas(_LayoutCase):
+    def test_both_a_run_goal_and_an_engagement_goal_are_drawn(self):
+        scopes = {n["detail"]["scope"] for n in self.nodes("goal")}
+        self.assertEqual(scopes, {"run", "engagement"})
+
+    def test_a_citation_into_another_run_becomes_an_elsewhere_stub(self):
+        node = self.node("elsewhere")
+        self.assertIn("run %d" % self.rows["other_run"], node["title"])
+        self.assertEqual(node["detail"]["run_id"], self.rows["other_run"])
+
+    def test_the_citation_count_equals_the_edges_plus_the_stubs(self):
+        # Review Focus 4. Every citation produces exactly one cites edge:
+        # from the cited row's node when this canvas draws it, from an
+        # elsewhere stub when it does not.
+        for goal in self.nodes("goal"):
+            reaching = [e for e in self.edges("cites")
+                        if e["to"] == goal["id"]]
+            self.assertEqual(goal["detail"]["citation_count"], len(reaching),
+                             "goal %s states %d citations and %d edges reach "
+                             "it" % (goal["id"],
+                                     goal["detail"]["citation_count"],
+                                     len(reaching)))
+
+    def test_a_cited_row_this_canvas_draws_is_the_edges_own_source(self):
+        goal = [n for n in self.nodes("goal")
+                if n["detail"]["goal_id"] == self.rows["pinned"]][0]
+        sources = {e["from"] for e in self.edges("cites")
+                   if e["to"] == goal["id"]}
+        self.assertIn("finding-%d" % self.rows["findings"][0], sources)
+        self.assertIn("decision-%d" % self.rows["knock"], sources)
+        self.assertIn("task-%d" % self.rows["tasks"]["banner grab"], sources)
+        self.assertIn("detection-%d" % self.rows["detection"], sources)
+
+    def test_a_goal_met_with_nothing_cited_is_drawn_as_exactly_that(self):
+        # Review Focus 4. The count is stated rather than hidden, and no
+        # edge is invented to make the verdict look supported.
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _run(conn)
+        gid = queries.create_goal(conn, "Prove it", run_id=rid)
+        queries.update_goal(conn, gid, state="met")
+        layout = graph.campaign(conn, rid)
+        goal = self.node("goal", layout)
+        self.assertEqual(goal["detail"]["state"], "met")
+        self.assertEqual(goal["detail"]["citation_count"], 0)
+        self.assertEqual(self.edges("cites", layout), [])
+        self.assertIn("0", " ".join(goal["lines"]))
+
+    def test_a_citation_whose_row_is_gone_still_gets_an_edge(self):
+        self.conn.execute("DELETE FROM findings WHERE id = ?",
+                          (self.rows["findings"][0],))
+        self.conn.commit()
+        layout = graph.campaign(self.conn, self.rid)
+        goal = [n for n in self.nodes("goal", layout)
+                if n["detail"]["goal_id"] == self.rows["pinned"]][0]
+        reaching = [e for e in self.edges("cites", layout)
+                    if e["to"] == goal["id"]]
+        self.assertEqual(goal["detail"]["citation_count"], len(reaching))
+        gone = [n for n in self.nodes("elsewhere", layout)
+                if n["detail"]["run_id"] is None]
+        self.assertEqual(len(gone), 1)
+        self.assertIn("no longer", gone[0]["title"].lower())
+        self.assertIn("citation-row", [g["id"] for g in layout["gaps"]])
+
+    def test_a_cited_row_beyond_the_cap_becomes_a_stub_rather_than_vanishing(self):
+        beyond = self.rows["findings"][-1]
+        self.assertNotIn("finding-%d" % beyond, self.by_id())
+        gid = queries.create_goal(self.conn, "cite the undrawn",
+                                  run_id=self.rid)
+        queries.add_citation(self.conn, gid, "finding", beyond)
+        layout = graph.campaign(self.conn, self.rid)
+        goal = [n for n in self.nodes("goal", layout)
+                if n["detail"]["goal_id"] == gid][0]
+        reaching = [e for e in self.edges("cites", layout)
+                    if e["to"] == goal["id"]]
+        self.assertEqual(len(reaching), 1)
+        stub = self.by_id(layout)[reaching[0]["from"]]
+        self.assertEqual(stub["kind"], "elsewhere")
+        self.assertIn("not drawn", stub["title"].lower())
+
+
+class TestTheStoreWideLayout(unittest.TestCase):
+    def setUp(self):
+        self.conn = _conn()
+        self.addCleanup(self.conn.close)
+
+    def test_an_empty_store_is_a_world_with_room_in_it(self):
+        layout = graph.store(self.conn)
+        self.assertEqual(layout["nodes"], [])
+        self.assertGreater(layout["world"]["width"], 0)
+        self.assertGreater(layout["world"]["height"], 0)
+
+    def test_every_run_gets_a_card_and_every_goal_its_citations(self):
+        rows = _full_campaign(self.conn)
+        layout = graph.store(self.conn)
+        kinds = {}
+        for node in layout["nodes"]:
+            kinds.setdefault(node["kind"], []).append(node)
+        self.assertEqual(len(kinds["run"]), 2)
+        self.assertEqual(len(kinds["goal"]), 2)
+        for goal in kinds["goal"]:
+            reaching = [e for e in layout["edges"]
+                        if e["family"] == "cites" and e["to"] == goal["id"]]
+            self.assertEqual(goal["detail"]["citation_count"], len(reaching))
+        # Each stub hangs off the campaign that holds the row it names.
+        for stub in kinds["elsewhere"]:
+            if stub["detail"]["run_id"] is not None:
+                self.assertIn("run-%d" % stub["detail"]["run_id"],
+                              [e["from"] for e in layout["edges"]
+                               if e["to"] == stub["id"]])
+        self.assertEqual(rows["run_id"] in
+                         [n["detail"]["run_id"] for n in kinds["run"]], True)
+
+
+class TestTheEdgeCases(unittest.TestCase):
+    def setUp(self):
+        self.conn = _conn()
+        self.addCleanup(self.conn.close)
+        self.empty_run = _run(self.conn)
+
+    def test_a_run_with_no_tasks_still_has_a_run_and_an_authorisation(self):
+        # Review Focus 1: a campaign that died at launch.
+        g = graph.campaign(self.conn, self.empty_run)
+        self.assertEqual({n["kind"] for n in g["nodes"]},
+                         {"run", "authorisation"})
+        self.assertEqual(g["edges"], [])
+        self.assertGreater(g["world"]["width"], 0)
+        self.assertGreater(g["world"]["height"], 0)
+        self.assertEqual(g["gaps"], [])
+
+    def test_an_unknown_run_is_none(self):
+        self.assertIsNone(graph.campaign(self.conn, 9999))
+
+    def test_the_hash_changes_when_a_task_arrives_and_not_otherwise(self):
+        first = graph.campaign(self.conn, self.empty_run)["hash"]
+        self.assertEqual(graph.campaign(self.conn, self.empty_run)["hash"],
+                         first)
+        queries.create_task(self.conn, self.empty_run, "a task", "do it",
+                            "agent", 1)
+        self.assertNotEqual(graph.campaign(self.conn, self.empty_run)["hash"],
+                            first)
+
+    def test_the_hash_covers_the_nodes_and_the_edges_and_nothing_else(self):
+        g = graph.campaign(self.conn, self.empty_run)
+        self.assertEqual(graph.content_hash(g["nodes"], g["edges"]),
+                         g["hash"])
+
+    def test_the_gaps_are_only_the_ones_the_drawn_nodes_hit(self):
+        rid = _run(self.conn)
+        task = queries.create_task(self.conn, rid, "a task", "do it",
+                                   "agent", 1)
+        queries.update_task(self.conn, task, "completed", "done.")
+        ids = [g["id"] for g in graph.campaign(self.conn, rid)["gaps"]]
+        self.assertIn("task-beacon", ids)
+        self.assertNotIn("detection-task", ids)
+        self.assertNotIn("finding-task", ids)
+        self.assertNotIn("citation-row", ids)
+
+    def test_a_knock_with_no_phase_hangs_off_the_run_and_says_so(self):
+        rid = _run(self.conn)
+        knock = queries.create_approval(self.conn, rid, "scan_tcp_connect",
+                                        json.dumps({"tier": 1}), _ev())
+        layout = graph.campaign(self.conn, rid)
+        node = [n for n in layout["nodes"] if n["kind"] == "knock"][0]
+        self.assertEqual(node["gap"], "knock-phase")
+        self.assertEqual([e["from"] for e in layout["edges"]
+                          if e["to"] == node["id"]], ["run-%d" % rid])
+        self.assertEqual(node["detail"]["approval_id"], knock)
+
+    def test_an_undecided_knock_forks_into_nothing(self):
+        rid = _run(self.conn)
+        queries.create_approval(self.conn, rid, "exploit_known_poc",
+                                _classification(phase=2), _ev())
+        layout = graph.campaign(self.conn, rid)
+        kinds = {n["kind"] for n in layout["nodes"]}
+        self.assertIn("knock", kinds)
+        self.assertNotIn("decision", kinds)
+        self.assertNotIn("counterfactual", kinds)
+
+    def test_a_shared_caller_name_is_drawn_once_and_carries_the_gap(self):
+        rid = _run(self.conn)
+        for _ in range(2):
+            queries.create_task(self.conn, rid, "same name", "do it",
+                                "agent", 1)
+        _llm(self.conn, rid, "executor:same name")
+        layout = graph.campaign(self.conn, rid)
+        calls = [n for n in layout["nodes"] if n["kind"] == "calls"]
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["gap"], "caller-name")
+        reaching = [e["from"] for e in layout["edges"]
+                    if e["to"] == calls[0]["id"]]
+        self.assertEqual(len(reaching), 2,
+                         "two tasks share the name, so both reach the node")
+
+
+if __name__ == "__main__":
+    unittest.main()
