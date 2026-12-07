@@ -66,40 +66,61 @@ echo "    udev rule for ${UPSTREAM} installed"
 
 # ── 5. Systemd timer (watchdog for beacon) ──
 echo -e "${GREEN}[+] Layer 5: systemd timer watchdog${NC}"
-# **`<<'EOF'` and not `<<EOF`.** A unit file is written literally: with
-# the delimiter unquoted the shell expands `$(...)` **here**, at install
-# time, and bakes the answer into ExecStart. Measured on real systemd:
-# on a device with `systemctl` on PATH the command below froze as
-# `[ "success" = success ]` -- systemd answers `success` for a unit that
-# has never run -- so the watchdog would have been **always true and
-# never restarted the beacon at all**, which is worse than the
-# over-restarting it was written to stop. In a container without
-# `systemctl` it froze as `[ "" = success ]`, always false, which is the
-# original defect unchanged. The udev rule above keeps an unquoted
-# heredoc because it *needs* ${UPSTREAM} and ${INSTALL_DIR} expanded now.
+# **The check is a script, and it asks the guard rather than the
+# unit.** Two earlier shapes of this were wrong for the same reason:
+# they asked `raccoon-beacon.service` about *itself*.
+#
+#   * `is-active --quiet || restart` cannot tell a deliberate exit 0
+#     from a dead process, and on a shipped install this unit exits 0
+#     on purpose on every boot -- the duplicate guard is held by
+#     raccoon-implant.service. 288 restarts a day.
+#   * `show -p Result` answers `success` for a unit that exited 0 on
+#     purpose, for one that has never run, for one that is still in
+#     ExecStartPre, **and for one that does not exist** -- all four
+#     measured on real systemd 252. So it was permanently true in the
+#     deployed configuration and the watchdog never restarted anything.
+#
+# What layer 5 is for is "no beacon is running anywhere". That is
+# exactly what the duplicate guard answers: `beacon_standalone` holds
+# `flock(LOCK_EX|LOCK_NB)` on /run/raccoon-beacon.pid for as long as it
+# lives, whichever unit started it. Measured: `flock -n` on that path
+# exits 1 while a holder is alive and 0 when nobody holds it, and the
+# empty file it creates is the same one the guard would.
+#
+# A file and not a `bash -c` string: the quoting is readable, and a
+# test can run it with a stubbed `systemctl` on PATH and see what it
+# does -- which is what the string form could never be held to.
+cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'
+#!/bin/bash
+# Restart the beacon only when no beacon is running anywhere.
+set -u
+UNIT=raccoon-beacon.service
+GUARD=/run/raccoon-beacon.pid
+
+# A unit already in motion is left alone. `is-active --quiet` is not
+# enough on its own: it exits 3 for `activating`, so a unit inside its
+# 30-second ExecStartPre would be restarted and the delay reset.
+case "$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null)" in
+    active|activating|reloading|deactivating) exit 0 ;;
+esac
+
+# The guard is the question. Held -> a beacon is alive under some other
+# unit, and starting a second one would only lose the race again.
+if ! flock -n "$GUARD" -c true; then
+    exit 0
+fi
+
+exec systemctl restart "$UNIT"
+CHKEOF
+chmod 0755 /usr/local/sbin/raccoon-beacon-check
+
 cat > /etc/systemd/system/raccoon-beacon-check.service <<'EOF'
 [Unit]
 Description=Raccoon Beacon health check — restart if dead
 
 [Service]
 Type=oneshot
-# **A deliberate exit is not a dead beacon.** This was
-# `is-active --quiet || restart`, and on a shipped install the implant
-# unit holds the duplicate guard, so raccoon-beacon.service exits 0 on
-# purpose on every boot -- which is the whole reason that unit carries
-# Restart=on-failure instead of Restart=always, in its own comment. So
-# this timer undid it: measured on real systemd as PID 1, one deliberate
-# exit 0 per cycle produced a 30-second sleep, a Python start, a
-# Starting/Started/Deactivated journal triple and one "another beacon
-# process holds ..." line in beacon.log, 288 times a day for the life of
-# the deployment, on a device whose cover is an IP phone. NRestarts
-# stayed 0, which is the unit's fix working while this defeated it.
-#
-# So the check asks the same question the unit does. Measured:
-# `systemctl show -p Result --value` answers `success` after a
-# deliberate exit 0 and `exit-code` after a real failure, so the two are
-# distinguishable without parsing a log.
-ExecStart=/bin/bash -c 'systemctl is-active --quiet raccoon-beacon.service && exit 0; [ "$(systemctl show -p Result --value raccoon-beacon.service)" = success ] && exit 0; systemctl restart raccoon-beacon.service'
+ExecStart=/usr/local/sbin/raccoon-beacon-check
 EOF
 
 cat > /etc/systemd/system/raccoon-beacon-check.timer <<'EOF'
@@ -109,7 +130,6 @@ Description=Check raccoon-beacon every 5 minutes
 [Timer]
 OnBootSec=120
 OnUnitActiveSec=300
-Persistent=true
 
 [Install]
 WantedBy=timers.target

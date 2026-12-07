@@ -488,7 +488,7 @@ class Evidence(object):
             # request to somebody else's canary URL from the one host that
             # cannot afford to make one. Keyed by the flow the host would
             # answer it on, which is this response's reverse.
-            if host and _is_local(host):
+            if host and _is_local(host) and self._to_the_host(packet):
                 _remember(self._portal_host, _reverse_flow(packet), host)
                 # **And by the host it named, not only by this flow.**
                 # Keyed on the flow alone, the portal arm could only
@@ -514,9 +514,32 @@ class Evidence(object):
                 # The narrowing that matters is kept: the POST must go
                 # to a host **the host itself was redirected to**, that
                 # host must be on this network (`_is_local` above), and
-                # the body is still capped. Every frame here is already
+                # the body is still capped.
+                #
+                # **And the redirect must be addressed to the host.**
+                # This comment used to end "Every frame here is already
                 # `_from_the_host`, so this set cannot be filled by
-                # anyone the anchor does not cover.
+                # anyone the anchor does not cover", and that is not
+                # true of `_http_response` at all -- it is deliberately
+                # **not** gated on the sender, because a portal's answer
+                # comes from the portal. Measured with the strongest
+                # anchor the design has, the bridge naming exactly one
+                # MAC: a stranger's single `302 Location:
+                # http://sso.corp.local/login` put that name in this
+                # set, the host's own form POST to it was then captured
+                # verbatim -- `user=alice&pass=Hunter2!` -- and a
+                # stranger's `200` set `portal_answered`.
+                #
+                # `_to_the_host` is what can be required here, and it is
+                # worth requiring: a response *to* the host carries the
+                # host's MAC as its destination, so a neighbouring
+                # machine's own portal redirect no longer nominates
+                # anything. What it does **not** stop is a deliberate
+                # forger, who reads the host's address off the wire and
+                # writes it in -- the residual this design states on its
+                # page rather than implying, because no reading of an
+                # address can tell a forged frame from a real one once
+                # rung 4 has the bridge wearing that same MAC.
                 _remember(self._portal_seen, host, True, limit=MAX_ENTRIES)
             return
         if status == 407:
@@ -603,6 +626,33 @@ class Evidence(object):
                 _append(self.tls_destinations, name)
 
     # ── identity ──
+
+    def _to_the_host(self, packet) -> bool:
+        """Whether this frame is addressed to a MAC the host's port has.
+
+        The mirror of `_from_the_host`, for the one reader that cannot
+        use it: `_http_response` is deliberately ungated on the sender,
+        because a portal's answer comes from the portal. What it can ask
+        is who the answer is *for*.
+
+        Same anchor, same limit, and the same honesty about it: a
+        forger reads the host's address off the wire and writes it into
+        the destination, so this excludes a neighbour's own traffic and
+        not an attacker's. With no anchor at all it falls back to the
+        first-sender latch, and with neither it admits everything --
+        which is what the reader did before.
+        """
+        try:
+            mac = str(packet[Ether].dst or "").lower()
+        except Exception:
+            return False
+        if not mac:
+            return False
+        if self.host_macs is not None:
+            return mac in self.host_macs
+        if self.host_mac is None:
+            return True
+        return mac == self.host_mac
 
     def _from_the_host(self, packet) -> bool:
         """Whether this frame's sender is one the host's port has.

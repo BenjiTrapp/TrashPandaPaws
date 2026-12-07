@@ -176,8 +176,24 @@ def _replay(count):
     # because the rung would point the implant's whole channel at it.
     host, gateway = "10.0.0.50", "10.0.0.1"
 
+    HOST_MAC, OTHER_MAC = "aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"
+
     def tcp(src, dst, sport, dport, payload):
-        return (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
+        """One frame, with its MACs following its IP direction.
+
+        **Both MACs, not just the source.** This put the host's address
+        on every frame it built, responses included -- so a portal's
+        `302` arrived with the host as its *sender* and with a
+        destination that was nobody. The scout's redirect arm asks who
+        the answer is **for** (`_to_the_host`), because it cannot ask
+        who it is from, and a fixture where no response is addressed to
+        the host measures a reader that never fires. The same species
+        as the `Ether()` mistake this file's sibling comment records,
+        on the other end of the frame.
+        """
+        from_host = src == host
+        return (Ether(src=HOST_MAC if from_host else OTHER_MAC,
+                      dst=OTHER_MAC if from_host else HOST_MAC)
                 / IP(src=src, dst=dst) / TCP(sport=sport, dport=dport)
                 / Raw(payload))
 
@@ -203,11 +219,11 @@ def _replay(count):
                                     1 + (index % 250))
         port = 20000 + (index % 40000)
         out.extend([
-            (Ether(src="aa:bb:cc:dd:ee:ff", dst="01:80:c2:00:00:03",
+            (Ether(src=HOST_MAC, dst="01:80:c2:00:00:03",
                    type=0x888E) / Raw(b"\x01\x01\x00\x00")),
             (host_frame(resolver, UDP, sport=port, dport=53)
              / DNS(rd=1, id=index % 65535, qd=DNSQR(qname=name))),
-            (Ether(src="11:22:33:44:55:66", dst="aa:bb:cc:dd:ee:ff")
+            (Ether(src=OTHER_MAC, dst=HOST_MAC)
              / IP(src=resolver, dst=host) / UDP(sport=53, dport=port)
              / DNS(qr=1, id=index % 65535, qd=DNSQR(qname=name),
                    an=DNSRR(rrname=name, rdata="93.184.216.34"))),

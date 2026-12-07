@@ -1278,106 +1278,179 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "implant provisioned that way answers on that port "
                     "from the whole segment" % where)
 
-    def test_the_beacon_watchdog_does_not_undo_the_units_restart_policy(self):
-        """`persist.sh`'s timer reinstated the footprint the unit removed.
+    # ── the beacon watchdog, run rather than read ──
 
-        `services/raccoon-beacon.service` argues at length for
-        `Restart=on-failure` over `Restart=always`: this process exits 0
-        on purpose when another beacon holds the duplicate guard, which
-        on a shipped install is **every boot**, and `always` turned that
-        into "a python start plus a journal Started/Stopped pair every
-        ~90 seconds for the life of the deployment, on a device whose
-        design argues about its forensic footprint".
+    WATCHDOG_STATES = (
+        # (ActiveState, guard held, should it restart, why)
+        ("inactive", False, True,
+         "no beacon is running anywhere, which is the only thing layer 5 "
+         "is for"),
+        ("failed", False, True,
+         "the unit failed and nothing holds the guard"),
+        ("inactive", True, False,
+         "the shipped steady state: this unit exited 0 on purpose and "
+         "another holds the guard, so a beacon is alive"),
+        ("active", True, False, "it is running"),
+        ("active", False, False, "it is running and has not taken the "
+                                 "guard yet"),
+        ("activating", False, False,
+         "it is inside its 30-second ExecStartPre, and restarting resets "
+         "the delay"),
+        ("deactivating", False, False, "it is stopping"),
+        ("reloading", True, False, "it is reloading"),
+    )
 
-        `persist.sh`'s layer-5 timer then ran `is-active --quiet ||
-        restart` every 300 s, which cannot tell a deliberate exit from a
-        dead process. Measured on real systemd as PID 1: `NRestarts`
-        stayed 0 -- the unit's fix working -- while the timer produced a
-        Starting/Started/Deactivated triple and one "another beacon
-        process holds ..." line per cycle, 288 times a day.
+    def _watchdog(self, state, guard_held):
+        """Run the installed check with `systemctl` and `flock` stubbed.
 
-        `systemctl show -p Result --value` answers `success` after a
-        deliberate exit 0 and `exit-code` after a real failure, measured
-        on the same systemd, so the watchdog can ask the question the
-        unit asks. With it asking, three consecutive check runs after a
-        deliberate exit 0 left the `Started` count unchanged.
+        Returns the list of `systemctl` verbs it invoked.
         """
-        unit = _read("services", "raccoon-beacon.service")
-        self.assertIn("Restart=on-failure", unit,
-                      "the policy this watchdog has to mirror has changed")
-
-        persist = _read("software", "setup", "persist.sh")
-        self.assertIn("raccoon-beacon-check.service", persist,
-                      "the watchdog this test is about is gone; so should "
-                      "this test be")
-
-        # **The installed file, not the script's text.** The first form
-        # of this test grepped `persist.sh` for the command and passed
-        # while the *unit it writes* held something else: the heredoc
-        # delimiter was unquoted, so the shell expanded `$(systemctl
-        # show -p Result ...)` at install time and froze the answer into
-        # `ExecStart`. Measured on real systemd -- `[ "success" =
-        # success ]`, because systemd answers `success` for a unit that
-        # has never run -- so the watchdog was **always true and never
-        # restarted the beacon at all**, which is worse than the
-        # over-restarting it was written to stop. A test that reads the
-        # source cannot see that; one that runs the heredoc can.
-        import re as _re
         import subprocess
         import tempfile
 
-        block = persist.split(
-            "cat > /etc/systemd/system/raccoon-beacon-check.service", 1)
-        self.assertEqual(len(block), 2, "the watchdog's heredoc moved")
-        heredoc = ("cat > \"$OUT\""
-                   + block[1].split("\nEOF\n", 1)[0] + "\nEOF\n")
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+
         with tempfile.TemporaryDirectory() as root:
-            out = os.path.join(root, "unit")
+            check = os.path.join(root, "raccoon-beacon-check")
+            with open(check, "w") as handle:
+                handle.write(body)
+            os.chmod(check, 0o755)
+            log = os.path.join(root, "calls")
+            bin_dir = os.path.join(root, "bin")
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "systemctl"), "w") as handle:
+                handle.write(
+                    "#!/bin/bash\n"
+                    "echo \"$@\" >> %s\n"
+                    "case \"$1\" in show) echo %s ;; esac\n"
+                    "exit 0\n" % (log, state))
+            with open(os.path.join(bin_dir, "flock"), "w") as handle:
+                # `flock -n <file> -c true` exits 1 while a holder is
+                # alive and 0 when nobody holds it -- measured on real
+                # util-linux.
+                handle.write("#!/bin/bash\nexit %d\n"
+                             % (1 if guard_held else 0))
+            for name in ("systemctl", "flock"):
+                os.chmod(os.path.join(bin_dir, name), 0o755)
+
             done = subprocess.run(
-                ["bash", "-c", "set -u\nOUT=%s\n%s" % (out, heredoc)],
-                capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            with open(out) as handle:
-                unit = handle.read()
+                [check], capture_output=True, text=True,
+                env={"PATH": bin_dir + ":/usr/bin:/bin"})
+            self.assertEqual(done.returncode, 0,
+                             "the check failed: %r" % done.stderr)
+            try:
+                with open(log) as handle:
+                    return [line.strip() for line in handle if line.strip()]
+            except OSError:
+                return []
 
-        exec_start = [line for line in unit.splitlines()
-                      if line.startswith("ExecStart=")]
-        self.assertEqual(len(exec_start), 1, unit)
-        self.assertIn(
-            "$(systemctl show -p Result --value raccoon-beacon.service)",
-            exec_start[0],
-            "the installed unit does not ask systemd at run time -- the "
-            "heredoc expanded the command away, so the comparison is a "
-            "constant baked in when persist.sh ran: %r" % exec_start[0])
-        self.assertIn("= success ] && exit 0", exec_start[0])
-        self.assertNotIn('[ "success" =', exec_start[0],
-                         "the result is frozen, so the watchdog never "
-                         "restarts a dead beacon")
-        self.assertNotIn('[ "" =', exec_start[0],
-                         "the result is frozen empty, so the watchdog "
-                         "restarts a beacon that exited on purpose")
-        self.assertFalse(
-            _re.search(r"\$\{?[A-Za-z_]", unit.replace(
-                "$(systemctl", "").replace("$EXIT_STATUS", "")),
-            "the unit holds a shell expansion that install time will "
-            "eat: %r" % unit)
+    def test_the_beacon_watchdog_restarts_only_when_no_beacon_is_alive(self):
+        """Run, not read. Two earlier shapes of this asked the wrong thing.
 
-        # **The rule and not this one case.** A unit file is written
-        # literally; the udev rule two layers up is not, because it
-        # needs ${UPSTREAM} and ${INSTALL_DIR} now. So every
-        # `/etc/systemd/system/...` heredoc in this script must carry a
-        # quoted delimiter, which also pins the sibling timer -- whose
-        # body happens to contain no `$`, so unquoting it survived its
-        # own mutation.
-        units = _re.findall(
-            r"cat > (/etc/systemd/system/\S+) <<('?)EOF\2", persist)
-        self.assertTrue(units, "no unit heredoc found in persist.sh")
-        for path, quote in units:
-            with self.subTest(unit=path):
+        `services/raccoon-beacon.service` argues for `Restart=on-failure`
+        over `always` because this process exits 0 on purpose when
+        another beacon holds the duplicate guard -- on a shipped install
+        that is **every boot**, since `raccoon-implant.service` takes it
+        first. Two watchdogs in a row were wrong about that:
+
+          * `is-active --quiet || restart` cannot tell a deliberate exit
+            from a dead process, so it restarted the beacon 288 times a
+            day -- measured on real systemd as PID 1, with `NRestarts`
+            staying 0 while the timer produced a
+            Starting/Started/Deactivated triple per cycle.
+          * `show -p Result` answers `success` for a unit that exited 0
+            on purpose, for one that has never run, for one still inside
+            `ExecStartPre`, **and for one that does not exist** -- all
+            measured on systemd 252. So in the deployed configuration it
+            was permanently true and the watchdog never restarted
+            anything at all, which is worse.
+
+        What layer 5 is for is "no beacon is running anywhere", and the
+        duplicate guard answers exactly that: `flock -n
+        /run/raccoon-beacon.pid` exits 1 while a holder lives and 0 when
+        nobody holds it, measured. Confirmed end to end on real systemd
+        in all four states -- guard held: three checks and the `Started`
+        count unchanged; guard free with the unit `inactive`/`success`:
+        one check and `Started` 2 to 3 with `ActiveState=active`;
+        `activating`: exit 0 and nothing done.
+
+        **And this test runs the installed script**, with `systemctl`
+        and `flock` stubbed on `PATH`, because the previous form checked
+        substrings of a generated `ExecStart` -- under which a watchdog
+        that *stopped* the beacon every five minutes was a one-word edit
+        the suite stayed green for.
+        """
+        for state, held, should_restart, why in self.WATCHDOG_STATES:
+            with self.subTest(state=state, guard_held=held):
+                calls = self._watchdog(state, held)
+                restarts = [line for line in calls
+                            if line.startswith("restart ")]
+                if should_restart:
+                    self.assertEqual(
+                        restarts, ["restart raccoon-beacon.service"],
+                        "the watchdog did nothing and %s: %r"
+                        % (why, calls))
+                else:
+                    self.assertEqual(
+                        restarts, [],
+                        "the watchdog restarted the beacon and %s: %r"
+                        % (why, calls))
                 self.assertEqual(
-                    quote, "'",
-                    "%s is written with an unquoted heredoc, so install "
-                    "time expands anything in it" % path)
+                    [line for line in calls
+                     if line.startswith(("stop ", "kill ", "disable ",
+                                         "mask "))], [],
+                    "the watchdog does something other than restart: %r"
+                    % (calls,))
+
+    def test_the_watchdog_timer_fires_on_the_interval_it_claims(self):
+        # The heading and the operator summary both say "every 5
+        # minutes", and nothing held the numbers: every mutation of
+        # them survived the suite.
+        persist = _read("software", "setup", "persist.sh")
+        timer = persist.split(
+            "cat > /etc/systemd/system/raccoon-beacon-check.timer", 1)[1]
+        timer = timer.split("\nEOF\n", 1)[0]
+        # **Whole lines.** `assertIn("OnBootSec=120", ...)` is satisfied
+        # by `OnBootSec=1200`, so a twenty-minute delay after boot
+        # survived its own mutation -- the substring trap this file has
+        # been caught by before.
+        settings = [line.strip() for line in timer.splitlines()
+                    if line.strip()]
+        self.assertIn("OnUnitActiveSec=300", settings,
+                      "the timer no longer fires every 5 minutes, which "
+                      "is what this script and its summary promise: %r"
+                      % (settings,))
+        self.assertIn("OnBootSec=120", settings,
+                      "the first check after boot moved: %r" % (settings,))
+        self.assertEqual(
+            [line for line in settings if line.startswith("Persistent")],
+            [], "`Persistent=` has effect only with `OnCalendar=`, and "
+                "this timer is monotonic -- measured, "
+                "`NextElapseUSecRealtime` is empty while "
+                "`NextElapseUSecMonotonic` is set, so the line reads as a "
+                "guarantee it does not give")
+        self.assertIn("every 5 min", persist,
+                      "the operator summary and the timer have drifted")
+
+    def test_the_watchdog_asks_the_guard_and_not_the_units_result(self):
+        # The one thing the behaviour test above cannot see, because a
+        # stub answers whatever it is asked: that the question put to
+        # systemd is the unit's *state* and not its last result.
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+        self.assertIn("flock -n", body,
+                      "the check no longer asks the duplicate guard, "
+                      "which is the only thing that knows whether a "
+                      "beacon is running under some other unit")
+        self.assertNotIn("-p Result", body,
+                         "`Result` is `success` for a unit that exited 0 "
+                         "on purpose, never ran, is still starting, or "
+                         "does not exist -- measured on systemd 252")
 
     def test_both_provisioning_paths_install_the_scout(self):
         # **The same argument, for the unit the way out needs.**
@@ -4209,8 +4282,44 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "the real\nanswer afterwards then matches nothing",
                    "that a forged refusal denies the evidence")
         self.claim("bounded **in count and in bytes**",
-                   "2048 characters\nper published string",
+                   "4096 for a portal body",
                    "that the scout's containers are bounded in bytes too")
+        self.claim("**The redirect is the lever, and it has one guard.**",
+                   "which of the host's POSTs is captured",
+                   "what a planted redirect decides")
+        self.claim("What the reader can ask is who the answer is **for**",
+                   "nominates nothing",
+                   "which end of a forged portal answer is checked")
+        self.claim("a forger who writes the\nhost's address into the "
+                   "destination still chooses",
+                   "no reading of an address can close this",
+                   "why the forged-redirect residual cannot be closed")
+        self.claim("**If the host logs in to anything through a\nplaintext "
+                   "form while this feature is armed",
+                   "assume the form is on the\nimplant's disk",
+                   "the residual a plaintext login leaves")
+
+    def test_the_pages_byte_bounds_are_the_ones_the_scout_applies(self):
+        """Read from the module, not from the prose.
+
+        The page said "2048 characters per published string" and a
+        `claim()` pinned that wording, while the portal **body** is
+        capped at 4096 -- it is published, it is written to
+        `way_out_borrow.json`, and `egress portal` replays it. Twice the
+        figure the page gave.
+        """
+        from software.scout import evidence as evidence_mod
+
+        self.assertEqual(evidence_mod.MAX_FIELD, 2048)
+        self.assertEqual(evidence_mod.MAX_PORTAL_BODY, 4096)
+        for number in (evidence_mod.MAX_ENTRIES, evidence_mod.MAX_PENDING,
+                       evidence_mod.MAX_FIELD,
+                       evidence_mod.MAX_PORTAL_BODY):
+            with self.subTest(bound=number):
+                self.assertIn(
+                    str(number), self.guide,
+                    "the scout bounds a container at %d and this page "
+                    "never names it" % number)
         self.claim("The byte bound\nis not decoration",
                    "131.8 MB into two of those containers",
                    "what a count-only bound left reachable")

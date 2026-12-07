@@ -166,6 +166,72 @@ class TestTheTwoDeadFlags(EvidenceCase):
                          "application/x-www-form-urlencoded")
         self.assertEqual(self.evidence.flags(), ["portal_answered"])
 
+    def test_a_strangers_redirect_cannot_nominate_a_portal(self):
+        """The set that widens the gate across flows, and who may fill it.
+
+        `_http_response` is deliberately ungated on the **sender** --
+        a portal's answer comes from the portal -- and the redirect arm
+        writes `_portal_seen`, the set that lets a later POST on *any*
+        flow count. The comment at that write used to end "Every frame
+        here is already `_from_the_host`, so this set cannot be filled
+        by anyone the anchor does not cover", which is not true of this
+        reader at all.
+
+        Measured with the strongest anchor the design has, the bridge
+        naming exactly one MAC: a stranger's single `302 Location:
+        http://sso.corp.local/login` put that name in the set, the
+        host's own form POST to it was captured verbatim --
+        `user=alice&pass=Hunter2!`, into `way_out_borrow.json`, which
+        `egress portal` replays -- and a stranger's `200` set
+        `portal_answered`.
+
+        What can be required is who the answer is **for**, and that is
+        required now. It excludes a neighbouring machine's own portal
+        redirect; it does not exclude a forger, who reads the host's
+        address off the wire and writes it into the destination. That
+        residual is on the page rather than implied.
+        """
+        known = evidence_mod.Evidence(host_macs=["aa:bb:cc:dd:ee:ff"])
+        redirect = self.http_response(
+            302, ["Location: http://sso.corp.local/login"])
+        redirect[evidence_mod.Ether].src = "de:ad:be:ef:00:01"
+        redirect[evidence_mod.Ether].dst = "de:ad:be:ef:00:02"
+        self.assertFalse(known._from_the_host(redirect))
+        known.observe(redirect)
+
+        self.assertEqual(sorted(known._portal_seen), [],
+                         "a frame neither from nor to the host nominated "
+                         "a portal")
+        self.assertEqual(dict(known._portal_host), {})
+
+        known.observe(self.http_request(
+            "POST", "sso.corp.local", "/login",
+            body=b"user=alice&pass=Hunter2!"))
+        answer = self.http_response(200)
+        answer[evidence_mod.Ether].src = "de:ad:be:ef:00:01"
+        known.observe(answer)
+        self.assertFalse(known.portal_answered)
+        self.assertIsNone(known.portal,
+                          "the host's own form POST was captured because a "
+                          "stranger named where it went")
+
+    def test_a_redirect_addressed_to_the_host_still_counts(self):
+        # The other half: the portal's real answer comes *from* the
+        # portal and is addressed *to* the host, which is the only end
+        # this reader can ask about.
+        known = evidence_mod.Evidence(host_macs=["aa:bb:cc:dd:ee:ff"])
+        redirect = self.http_response(
+            302, ["Location: http://portal.lan/login"])
+        redirect[evidence_mod.Ether].src = "de:ad:be:ef:00:01"
+        redirect[evidence_mod.Ether].dst = "aa:bb:cc:dd:ee:ff"
+        known.observe(redirect)
+        self.assertIn("portal.lan", known._portal_seen)
+
+        known.observe(self.http_request("POST", "portal.lan", "/login",
+                                        body=b"ok=1"))
+        known.observe(self.http_response(200))
+        self.assertTrue(known.portal_answered)
+
     def test_a_portal_that_accepts_with_a_redirect_is_an_answer(self):
         """The canonical shape, which set nothing at all.
 

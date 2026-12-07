@@ -151,14 +151,32 @@ And the forger does not need all three: the first two are what the
 **host** does when it logs in through a real portal, so planting only
 the answer is enough — and planting a *refusal* on that same flow is the
 other half, because it consumes the host's pending POST and the real
-answer afterwards then matches nothing. Neither direction needs a MAC.
-The reader is deliberately not gated on the sender, because a portal's
-answer comes from the portal; what that buys is stated here rather than
-implied.
+answer afterwards then matches nothing. The reader is deliberately not
+gated on the sender, because a portal's answer comes from the portal;
+what that buys is stated here rather than implied.
+
+**The redirect is the lever, and it has one guard.** A redirect is what
+puts a hostname in the set that lets a later POST on *any* flow count,
+so whoever plants it chooses which of the host's POSTs is captured
+verbatim and replayed — a form at `sso.corp.local` as readily as a
+captive portal's. Measured before this was narrowed, with the bridge's
+own table naming exactly one MAC: a stranger's single `302` nominated a
+name, and the host's real login POST was then recorded with its
+password in it. What the reader can ask is who the answer is **for**,
+and it asks: a response carries the host's MAC as its destination, so a
+neighbouring machine's own portal redirect nominates nothing. What it
+cannot ask is who the answer is *from*, so a forger who writes the
+host's address into the destination still chooses — and once rung 4 is
+active the bridge wears that same MAC, which is why no reading of an
+address can close this. **If the host logs in to anything through a
+plaintext form while this feature is armed, assume the form is on the
+implant's disk.**
 
 Every container the scout keeps is bounded **in count and in bytes** —
-256 published entries, 2048 waiting for an answer, and 2048 characters
-per published string — because it runs for as long as the outage does,
+256 published entries, 2048 waiting for an answer, 2048 characters per
+published string and 4096 for a portal body, which is the one field
+with a cap of its own because it is a form and not a name — because it
+runs for as long as the outage does,
 and the design's own worst case for an outage is a week. The byte bound
 is not decoration: with the count bounded and the length not, **2068
 crafted HTTP responses put 131.8 MB into two of those containers**,
