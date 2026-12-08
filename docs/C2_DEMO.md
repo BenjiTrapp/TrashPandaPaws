@@ -1739,9 +1739,11 @@ Four things in that figure are worth naming:
 
 The figure above is a document: portrait, static, fully expanded, drawn
 offline by `tools/campaign_graph.py`. The **Graph** tab is the same
-campaign as something to move around in — the fifth tab beside Stream,
-Path, Findings and LLM, with Goals the sixth, in the pane and in the
-status panel.
+campaign as something to move around in — one of seven tabs, `Stream ·
+Goals · Graph · Path · Findings · LLM · Service`, in the pane and in the
+status panel. The eye in the toolbar — **View** — chooses among them with
+a sentence and a thumbnail each, and chooses the arrangement of the
+windows and the campaign in the same place.
 
 ![The campaign canvas, with two goals on it](screenshots/42_agent_graph.png)
 

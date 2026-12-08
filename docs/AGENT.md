@@ -1110,7 +1110,7 @@ seconds.
 ## The campaign canvas, and the goals
 
 The three views read a campaign back as text. The **Graph** tab reads it
-back as a drawing: `Stream · Goals · Graph · Path · Findings · LLM`, in
+back as a drawing: `Stream · Goals · Graph · Path · Findings · LLM · Service`, in
 the pane beside a running campaign and in the status panel for any run in
 the store. Goals come first after the stream and the canvas second,
 because an operator says what the engagement is for and then reads the
@@ -1275,6 +1275,65 @@ cited by nothing — rather than hidden or quietly corrected.
 `set_by` exists so that a later automatic check could be told apart from
 a person, which is the same reason `approvals.decided_by` exists. It is
 not writable through the API this round.
+
+### The eye, the toggle and the arrangements
+
+The strip is the quick way between seven views for someone who knows the
+seven names. **View** — the eye in the toolbar, beside *Automated
+Attack* — is the slow way, and it answers four questions in one place:
+
+- **What the surface shows.** The seven views, each with the sentence
+  `TAB_HELP` holds for it, and a thumbnail. The thumbnails are drawn
+  from answers *already in hand*: `renderView` records the bars it could
+  draw as it draws a view, and nothing in the chooser fetches. A view
+  never opened says `not read` rather than showing an invented picture.
+  The bar widths carry the row's place in the list and no quantity; the
+  colours come from the rows — a goal's state, a finding's proof basis, a
+  card's kind.
+- **How the windows sit.** Four arrangements, each a tile with a wire
+  preview: the campaign above the console, the console above the
+  campaign, the console alone, the campaign alone with the console on its
+  prompt. Every one of them is an order or a size in `agent.css`, because
+  the pane is already a row above `.terminal-split` inside the flex
+  column `.terminal-wrap`. The choice is kept in `localStorage` under one
+  key as one string — a preference, not a credential; the operator token
+  stays in `sessionStorage` and stays per-tab.
+- **Set up a campaign.** The configuration form and the service panel,
+  named rather than hidden behind a button.
+- **Of which campaign.** Whatever is running, then the finished runs the
+  service reports. **Show** keeps its name here; the place moved, the
+  word did not.
+
+The eye appears as soon as a beacon is selected, not once a campaign is
+on the surface — the chooser's last section is how a campaign *gets* on
+the surface, so it has to be reachable before one is.
+
+**The button is a switch.** With a campaign on the surface, *Automated
+Attack* puts the surface away and brings it back; its title says which
+way the next click goes. Hiding is not closing: the followed run, the
+pinned row, the open tab, the canvas's viewport and edge filter and the
+selected card all stay, and the view poll pauses rather than asking the
+store every four seconds for a drawing on no screen. The pane's own `✕`
+still means stop — it is the only way to let go of a pinned run.
+
+**Both splits drag.** The handle between the pane and the console, and
+the one between the console and the side panel. A dragged height wins
+over the arrangement's share.
+
+### The Service tab
+
+Six of the seven views read the campaign store. **Service** reads
+`/status`: which link answers, the capability tier and the phase ceiling
+it implies, whether the database is ready, the OpSec warnings, the
+running campaigns and the finished ones with their reports. It is the
+same answer whichever campaign is on the surface, which is why its route
+carries no run — and why its sentence says *not a reading of one
+campaign*.
+
+One builder serves it in both places. `openInPanel` takes a build
+function and hands it a root, so the pane's view host is as good a root
+as the side panel's; the tab and the panel cannot drift apart because
+there is nothing to drift.
 
 ### Where a goal is set
 

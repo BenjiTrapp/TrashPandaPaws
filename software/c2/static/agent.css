@@ -76,8 +76,57 @@
   height:7px;flex-shrink:0;cursor:row-resize;margin-bottom:2px;display:flex;
   align-items:center;justify-content:center;
 }
-.ai-grip::after{content:'';width:48px;height:2px;border-radius:1px;background:rgba(255,102,0,0.3);transition:background 0.15s}
+/* The handle at rest. 48px in the middle of a 1400px edge is a hint
+   nobody finds; the whole edge, dim until hovered, is a handle. */
+.ai-grip::after{content:'';width:100%;height:2px;border-radius:1px;background:rgba(255,102,0,0.18);transition:background 0.15s}
 .ai-grip:hover::after,.ai-grip.active::after{background:var(--ai)}
+/* Put away, not closed. `display:none` rather than removing the element,
+   because the view's own state -- the canvas viewport, the edge filter,
+   the selected card -- lives on the view object the DOM holds, and a
+   rebuilt pane would come back blank. */
+/* The eye, and what it opens. A thumbnail is a shape, not a reading: the
+   bar widths carry the row's place in the list and no quantity, which is
+   why nothing in the chooser is a number. */
+.ai-eye{display:inline-flex;align-items:center;gap:5px;color:var(--op);
+  border:1px solid rgba(51,204,255,0.45);background:rgba(51,204,255,0.08);
+  border-radius:5px;padding:4px 9px;font-size:12px;cursor:pointer;
+  font-family:var(--sans)}
+.ai-eye:hover{border-color:var(--op);background:rgba(51,204,255,0.16)}
+.ai-eye .ico{width:13px;height:13px}
+.ai-pick{margin-top:6px;border:1px solid rgba(51,204,255,0.4);
+  border-radius:7px;background:var(--raised);padding:5px;display:flex;
+  flex-direction:column;gap:2px;flex-shrink:0;
+  backdrop-filter:var(--glass-strong);-webkit-backdrop-filter:var(--glass-strong)}
+.ai-pick-h{font-size:9px;text-transform:uppercase;letter-spacing:0.07em;
+  color:var(--op);padding:3px 4px 2px}
+.ai-pick-row{display:flex;gap:8px;align-items:flex-start;text-align:left;
+  padding:4px;border-radius:5px;border:1px solid transparent;cursor:pointer;
+  background:none;color:inherit;font-family:var(--sans)}
+.ai-pick-row:hover{border-color:rgba(255,102,0,0.4);
+  background:rgba(255,255,255,0.03)}
+.ai-pick-row.on{border-color:var(--ai);background:rgba(255,102,0,0.1)}
+.ai-pick-row:disabled{opacity:0.45;cursor:default}
+.ai-pick-row:disabled:hover{border-color:transparent;background:none}
+.ai-pick-th{width:46px;min-height:26px;flex:none;border:1px solid var(--hair);
+  border-radius:3px;background:var(--sunken);display:flex;flex-direction:column;
+  gap:2px;padding:3px;overflow:hidden;justify-content:center}
+.ai-pick-th i{display:block;height:2px;border-radius:1px;
+  background:rgba(255,102,0,0.45)}
+.ai-pick-th i.s-met,.ai-pick-th i.p-executed{background:var(--green)}
+.ai-pick-th i.s-open{background:var(--yellow)}
+.ai-pick-th i.s-missed{background:#cc3333}
+.ai-pick-th i.s-abandoned,.ai-pick-th i.p-inferred{background:var(--text2)}
+.ai-pick-th i.k-goal{background:var(--olive)}
+.ai-pick-th i.k-finding{background:var(--green)}
+.ai-pick-th i.k-knock{background:var(--yellow)}
+.ai-pick-none{font-size:7.5px;color:var(--text2);text-align:center;
+  line-height:1.2}
+.ai-pick-tx{min-width:0}
+.ai-pick-tx b{display:block;font-size:11px;color:var(--text)}
+.ai-pick-tx span{display:block;font-size:10px;color:var(--text2);
+  line-height:1.4}
+.ai-pane-hidden{display:none!important}
+.toolbar button.ai-btn.open{border-color:var(--ai);background:rgba(255,102,0,0.22)}
 .ai-pane-collapsed{height:auto!important}
 .ai-pane-collapsed .ai-pane-body{display:none}
 .ai-pane-collapsed .ai-pane-head{border-bottom:none}
@@ -245,8 +294,14 @@
 .ai-detail .ai-tab.on,.ai-pane-head .ai-tab.on{color:var(--ai);
   border-color:rgba(255,102,0,0.4);background:rgba(255,102,0,0.12)}
 
+/* A column, not just a scroller. Inside a plain auto-overflow box a
+   child's `flex:1` has no definite free space to divide, so the canvas
+   resolved against its own min-height and the rest of the region sat
+   below it as leftover: a 200px drawing under a 370px empty band.
+   `display:none` is the resting state -- the strip shows one view at a
+   time -- so the column only applies once a tab is open. */
 .ai-view{flex:1;overflow-y:auto;min-height:0;padding:6px 10px;font-size:11px;
-  line-height:1.5;display:none}
+  line-height:1.5;display:none;flex-direction:column}
 .ai-view::-webkit-scrollbar{width:6px}
 .ai-view::-webkit-scrollbar-thumb{background:var(--red-dim);border-radius:3px}
 .ai-v-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;
@@ -611,3 +666,54 @@
 .ai-goal-pick select{background:var(--sunken);color:var(--text);
   border:1px solid rgba(135,175,106,0.45);border-radius:4px;padding:2px 6px;
   font-family:var(--mono);font-size:10px}
+
+
+/* ── How the windows sit ──
+   Four arrangements, and each is an order or a size in this sheet: the
+   pane is a row above `.terminal-split` in the flex column
+   `.terminal-wrap`. Nothing here needs server.py. */
+.terminal-wrap.lay-console-over-ai .ai-pane{order:3}
+.terminal-wrap.lay-console-over-ai .ai-grip{order:2}
+.terminal-wrap.lay-console-over-ai .terminal-split{order:1}
+/* The console put on its prompt: the split keeps no height, the command
+   line below it is untouched, and the pane takes what is left. */
+.terminal-wrap.lay-ai-only .terminal-split{flex:0 0 0;min-height:0;
+  overflow:hidden;border:0}
+.terminal-wrap.lay-ai-only .ai-pane{height:auto;flex:1;max-height:none}
+.terminal-wrap.lay-ai-only .resizer{display:none}
+/* `console-only` is the surface put away, which agentTogglePane already
+   owns; the class is here so every arrangement has a rule and a test can
+   say so. */
+.terminal-wrap.lay-console-only .ai-grip{display:none}
+.terminal-wrap.lay-ai-over-console{}
+
+/* The tiles in the chooser. The wires carry no measurement -- they show
+   which band is where and nothing else. */
+.ai-pick-tiles{display:flex;flex-wrap:wrap;gap:5px;padding:2px 4px 4px}
+.ai-pick-tile{width:86px;border:1px solid var(--hair);border-radius:5px;
+  background:var(--sunken);padding:4px;cursor:pointer;color:inherit;
+  font-family:var(--sans)}
+.ai-pick-tile:hover{border-color:rgba(255,102,0,0.5)}
+.ai-pick-tile.on{border-color:var(--ai);background:rgba(255,102,0,0.1)}
+.ai-pick-tile small{display:block;font-size:8px;color:var(--text2);
+  text-align:center;margin-top:3px;line-height:1.25}
+.ai-pick-tile.on small{color:var(--text)}
+.ai-pick-wire{display:flex;flex-direction:column;gap:2px;height:38px}
+.ai-pick-wire i{display:block;border:1px solid var(--hair);border-radius:2px;
+  min-height:0}
+.ai-pick-wire .w-ai{flex:2;border-color:rgba(255,102,0,0.55);
+  background:rgba(255,102,0,0.12)}
+.ai-pick-wire .w-tm{flex:1;border-color:rgba(255,255,255,0.16)}
+.ai-pick-wire.lay-console-over-ai{flex-direction:column-reverse}
+.ai-pick-wire.lay-console-only .w-ai{display:none}
+.ai-pick-wire.lay-console-only .w-tm{flex:1}
+.ai-pick-wire.lay-ai-only .w-tm{flex:0 0 4px}
+
+
+/* Inside a view's body only the drawing grows. The gap footer, the bar
+   and the legend say a fixed amount and must not take a share of the
+   height the canvas needs -- that is what left the region unused. */
+.ai-v-body>.ai-v-group{flex:none}
+.ai-v-body>.ai-g-bar,.ai-v-body>.ai-leg,.ai-v-body>.ai-note,
+.ai-v-body>.ai-gap{flex:none}
+.ai-g-split{min-height:260px}

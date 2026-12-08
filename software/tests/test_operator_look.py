@@ -1701,5 +1701,49 @@ class TestTheCanvasBringsNothingWithIt(unittest.TestCase):
                           % name)
 
 
+class TestAToastCanBeClickedAway(unittest.TestCase):
+    """Six agents checking in is six toasts, and they stack.
+
+    They time out after five seconds, which is right for one and wrong
+    for six: the stack covers the top right corner, which is where the
+    header's own menus and the notification bell are. So each carries a
+    dismiss of its own.
+    """
+
+    def test_a_toast_carries_a_dismiss(self):
+        self.assertIn("t-x", SCRIPT,
+                      "no dismiss control on a toast, so a stack of them "
+                      "can only be waited out")
+
+    def test_the_dismiss_is_appended_as_an_element(self):
+        # `title` and `msg` reach the toast through innerHTML -- every
+        # caller escapes them -- and a control written into that same
+        # template would be markup a message could reason about. Appended
+        # with a listener, it cannot be forged by anything a message says.
+        at = SCRIPT.index("function toast(")
+        body = SCRIPT[at:SCRIPT.index("\n}", at)]
+        self.assertIn("createElement", body)
+        self.assertIn("addEventListener", body)
+        # The template is the innerHTML assignment itself, up to its
+        # semicolon. The control must not be in there.
+        tpl_at = body.index("el.innerHTML")
+        template = body[tpl_at:body.index(";", tpl_at)]
+        self.assertNotIn("t-x", template,
+                         "the dismiss is part of the innerHTML template")
+
+    def test_dismissing_cancels_the_timer_that_would_fade_it_again(self):
+        at = SCRIPT.index("function toast(")
+        body = SCRIPT[at:SCRIPT.index("\n}", at)]
+        self.assertIn("clearTimeout", body,
+                      "a dismissed toast is still on the auto-fade's "
+                      "timer, which then removes an element that is gone")
+
+    def test_the_dismiss_has_a_rule_and_stays_inside_the_toast(self):
+        rules = _no_comments(STYLE)
+        self.assertIn(".toast .t-x", rules)
+        at = rules.index(".toast .t-x")
+        self.assertRegex(rules[at:at + 400], r"cursor:\s*pointer")
+
+
 if __name__ == "__main__":
     unittest.main()

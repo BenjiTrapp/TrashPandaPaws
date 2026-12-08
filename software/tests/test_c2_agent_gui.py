@@ -888,7 +888,9 @@ class TestACaveatOnAnAvailableServiceIsShown(unittest.TestCase):
         # caveat only the status panel showed would reach nobody starting a run.
         form = self.js[self.js.index("function renderForm"):]
         form = form[:form.index("\nfunction tagEditor")]
-        panel = self.js[self.js.index("function agentOpenPanel"):]
+        # The caveat moved with the builder: one function now serves
+        # the tab and the panel, and this is where it lives.
+        panel = self.js[self.js.index("function drawService"):]
         panel = panel[:panel.index("\n}\n")]
         for where in (form, panel):
             self.assertRegex(where, r"if\(A\.reason\)")
@@ -1392,15 +1394,16 @@ class TestTheGraphTab(unittest.TestCase):
         from software.tests.test_agent_views import _run_in_node
         return _run_in_node(names, consts, call)
 
-    def test_the_strip_has_six_tabs_and_stream_is_still_default(self):
+    def test_the_strip_has_seven_tabs_and_stream_is_still_default(self):
         from software.tests.test_agent_views import _js_list
         # Goals first after Stream, then the canvas: an operator says what
         # the engagement is for, then reads the campaign against it. The
         # three text views follow, because they are what you open when the
-        # drawing has already told you where to look.
+        # drawing has already told you where to look. Service is last: it
+        # is the only one that is not a reading of a campaign.
         self.assertEqual(_js_list("TABS"),
                          ["stream", "goals", "graph", "path", "findings",
-                          "llm"])
+                          "llm", "service"])
 
     def test_the_fifth_tab_has_a_label_and_a_sentence(self):
         from software.tests.test_agent_views import _const
@@ -2219,6 +2222,372 @@ class TestTheGoalsBand(unittest.TestCase):
                                 re.sub(r"/\*.*?\*/", "",
                                        AGENT_CSS.read_text(), flags=re.S)))
         self.assertEqual(sorted(worn - styled), [])
+
+
+class TestTheServiceIsAViewToo(unittest.TestCase):
+    """The service panel was a link in the chooser, not a view in it.
+
+    Its content is as much a view of the agent as the other six -- the
+    state, which link answers, the capability tier, the OpSec warnings,
+    the running and the finished campaigns. It sat in the shared side
+    panel only because it was never a tab.
+    """
+
+    def test_the_strip_carries_a_seventh_tab(self):
+        from software.tests.test_agent_views import _js_list
+        self.assertIn("service", _js_list("TABS"))
+
+    def test_it_has_a_label_and_a_sentence_that_says_what_it_is_not(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn('service: "Service"', _const("TAB_LABELS"))
+        help_text = _const("TAB_HELP")
+        self.assertRegex(help_text, r"service:\s*\"[^\"]{20,}\"")
+        # It reads /status, not the store: it has no run and no cap, and
+        # it says the same thing whichever campaign is on the surface. A
+        # sentence that promised a run's view would be a lie.
+        at = help_text.index("service:")
+        self.assertRegex(help_text[at:at + 160], r"service|chain|now",
+                         "the sentence does not say this is the service "
+                         "rather than a reading of one campaign")
+
+    def test_one_builder_serves_the_tab_and_the_panel(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("drawService", _function("drawService"),
+                      "the panel still has its own inline builder, so the "
+                      "tab and the panel can drift apart")
+        self.assertIn("drawService(", _function("renderView"))
+
+    def test_the_tab_reads_the_status_route(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(["viewRoute"], [],
+                           "[viewRoute({rid: 4, kind: \"service\"}),"
+                           " viewRoute({rid: null, kind: \"service\"})]")
+        self.assertEqual(out, ["status", "status"],
+                         "the service is the same answer whichever "
+                         "campaign is on the surface")
+
+
+class TestTheWindowsCanBeArranged(unittest.TestCase):
+    """The eye's third section, and the handles that follow it.
+
+    Four arrangements, all of them an order and a number in the sheet,
+    because the pane is already a row above `.terminal-split` in the flex
+    column `.terminal-wrap`. Side by side is not here: it needs the AI
+    surface inside that row, which is markup in server.py and raises the
+    question of where the beacon panel then goes.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+        cls.css = AGENT_CSS.read_text()
+
+    def test_the_canvas_grows_into_the_region_instead_of_its_minimum(self):
+        # `.ai-view` scrolls. Inside an auto-overflow box a child's
+        # `flex:1` has no definite free space to divide, so the canvas
+        # resolved against its own min-height and everything below it
+        # sat as leftover -- a 200px drawing under a 370px empty band.
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        at = rules.index(".ai-view{")
+        view = rules[at:rules.index("}", at)]
+        self.assertIn("flex-direction:column", view,
+                      "the view is not a column, so nothing inside it "
+                      "can be given a share of its height")
+        # And the inline style that shows it has to agree: "block" would
+        # override the column and put the canvas back on its minimum.
+        from software.tests.test_agent_views import _function
+        shown = _function("renderPaneHead")
+        at = shown.index("view.style.display")
+        stmt = shown[at:shown.index(";", at)]
+        self.assertIn('"flex"', stmt)
+        self.assertNotIn('"block"', stmt,
+                         "the inline style overrides the column, so the "
+                         "canvas is back on its own minimum")
+
+    def test_what_the_store_does_not_carry_does_not_reserve_the_room(self):
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        self.assertIn(".ai-v-body>.ai-v-group{flex:none}", rules,
+                      "the gap footer can still take a share of the "
+                      "height the drawing needs")
+
+    def test_the_chooser_offers_the_campaign_configuration(self):
+        # The form is the one door the eye was missing: it answered what
+        # is shown, how the windows sit and which campaign, and left the
+        # thing that *makes* a campaign on a button somewhere else.
+        from software.tests.test_agent_views import _function
+        card = _function("viewChooserCard")
+        self.assertIn("agentOpenFullAutoForm(", card,
+                      "no way to reach the configuration from the eye")
+        self.assertIn("agentOpenPanel(", card,
+                      "no way to reach the service panel either, so the "
+                      "OpSec warnings and the finished runs stay hidden "
+                      "behind a button that now toggles instead")
+
+    def test_the_configuration_row_says_what_it_opens(self):
+        from software.tests.test_agent_views import _function
+        card = _function("viewChooserCard")
+        for said in ("Automated Attack", "Service panel"):
+            with self.subTest(said=said):
+                self.assertIn(said, card)
+
+    def test_the_four_arrangements_are_named_once(self):
+        from software.tests.test_agent_views import _js_list
+        self.assertEqual(_js_list("LAYOUTS"),
+                         ["ai-over-console", "console-over-ai",
+                          "console-only", "ai-only"])
+
+    def test_each_arrangement_has_a_class_and_a_rule(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(["layoutClass"], ["LAYOUTS"],
+                           "LAYOUTS.map(layoutClass)")
+        self.assertEqual(out, ["lay-ai-over-console", "lay-console-over-ai",
+                               "lay-console-only", "lay-ai-only"])
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        for cls in out:
+            with self.subTest(cls=cls):
+                self.assertIn("." + cls, rules,
+                              "%s is offered and styles nothing" % cls)
+
+    def test_an_unknown_or_missing_choice_falls_back_to_the_shipped_one(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(["layoutOrDefault"], ["LAYOUTS"],
+                           "[layoutOrDefault(null), layoutOrDefault(\"\"),"
+                           " layoutOrDefault(\"sideways\"),"
+                           " layoutOrDefault(\"ai-only\")]")
+        self.assertEqual(out, ["ai-over-console", "ai-over-console",
+                               "ai-over-console", "ai-only"])
+
+    def test_the_choice_is_remembered_and_carries_nothing_else(self):
+        from software.tests.test_agent_views import _function
+        setter = _function("setLayout")
+        self.assertIn("localStorage", setter,
+                      "the arrangement is forgotten on reload")
+        # One key, one string. The token lives in sessionStorage and is
+        # per-tab on purpose; nothing about it belongs here.
+        self.assertNotIn("JSON.stringify", setter)
+        self.assertNotIn("raccoon_token", setter)
+
+    def test_the_grip_no_longer_clamps_below_its_own_default(self):
+        # dragGrip clamped to window.innerHeight * 0.6 while the default
+        # became 66% of the region, so the handle could only ever make
+        # the pane smaller than it already was.
+        from software.tests.test_agent_views import _function
+        self.assertNotIn("innerHeight * 0.6", _function("dragGrip"),
+                         "the handle still cannot drag the pane past the "
+                         "height it starts at")
+
+    def test_both_handles_are_visible_before_they_are_touched(self):
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        at = rules.index(".ai-grip::after")
+        resting = rules[at:rules.index("}", at)]
+        self.assertRegex(resting, r"width:\s*(100%|\d{3,})",
+                         "the handle is a 48px hint in the middle of a "
+                         "1400px edge, which is why it is never found")
+
+
+class TestTheViewChooser(unittest.TestCase):
+    """The eye: which view, and of which run, with a sentence each.
+
+    The thumbnails are drawn from answers already in hand -- `renderView`
+    records the bars it could draw as it draws the view -- because six
+    fetches on opening a chooser is the mistake the findings cap was
+    measured for. A view never opened says so instead of showing an
+    invented picture.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+        cls.css = AGENT_CSS.read_text()
+
+    def test_the_eye_does_not_wait_for_a_campaign_to_be_followed(self):
+        # The chooser's second half is "of which campaign", so the one
+        # moment it is most needed is when nothing is on the surface yet.
+        # mountAll returns early when A.rid is null, so anything mounted
+        # after that guard is unreachable until the operator has already
+        # done the thing the chooser replaces.
+        from software.tests.test_agent_views import _function
+        body = _function("mountAll")
+        guard = body.index("A.rid == null")
+        self.assertLess(body.index("mountEye()"), guard,
+                        "the eye is mounted after the no-run guard, so it "
+                        "appears only once Show has already been pressed")
+
+    def test_without_a_campaign_the_view_rows_say_so_instead_of_pretending(self):
+        from software.tests.test_agent_views import _function
+        card = _function("viewChooserCard")
+        self.assertIn("A.rid == null", card,
+                      "the chooser offers six views with nothing to show "
+                      "them from, and clicking one does nothing")
+
+    def test_every_view_offers_a_row_with_its_own_sentence(self):
+        from software.tests.test_agent_views import _run_in_node
+        rows = _run_in_node(
+            ["viewChooserRows"], ["TABS", "TAB_LABELS", "TAB_HELP"],
+            "viewChooserRows({}, \"graph\")")
+        self.assertEqual([r["kind"] for r in rows],
+                         ["stream", "goals", "graph", "path", "findings",
+                          "llm",
+                          "service"])
+        for row in rows:
+            with self.subTest(kind=row["kind"]):
+                self.assertTrue(row["label"])
+                self.assertGreater(len(row["help"]), 20,
+                                   "no sentence for %s" % row["kind"])
+        self.assertEqual([r["kind"] for r in rows if r["current"]], ["graph"])
+
+    def test_a_view_never_opened_says_so_rather_than_showing_a_picture(self):
+        from software.tests.test_agent_views import _run_in_node
+        rows = _run_in_node(
+            ["viewChooserRows"], ["TABS", "TAB_LABELS", "TAB_HELP"],
+            "viewChooserRows({}, \"stream\")")
+        for row in rows:
+            with self.subTest(kind=row["kind"]):
+                self.assertIsNone(row["bars"])
+
+    def test_a_view_in_hand_draws_its_own_bars(self):
+        from software.tests.test_agent_views import _run_in_node
+        held = {"goals": [{"w": 60, "cls": "s-met"},
+                          {"w": 30, "cls": "s-open"}]}
+        rows = _run_in_node(
+            ["viewChooserRows"], ["TABS", "TAB_LABELS", "TAB_HELP"],
+            "viewChooserRows(%s, \"graph\")" % json.dumps(held))
+        goals = [r for r in rows if r["kind"] == "goals"][0]
+        self.assertEqual(len(goals["bars"]), 2)
+        self.assertEqual(goals["bars"][0]["cls"], "s-met")
+
+    def test_the_bars_come_from_the_answer_and_are_capped(self):
+        from software.tests.test_agent_views import _run_in_node
+        answer = {"goals": [{"state": "met"}, {"state": "open"},
+                            {"state": "missed"}]}
+        bars = _run_in_node(["thumbBars"], ["THUMB_CAP"],
+                            "thumbBars(\"goals\", %s)" % json.dumps(answer))
+        self.assertEqual([b["cls"] for b in bars],
+                         ["s-met", "s-open", "s-missed"])
+        many = {"goals": [{"state": "open"}] * 40}
+        capped = _run_in_node(["thumbBars"], ["THUMB_CAP"],
+                              "thumbBars(\"goals\", %s)" % json.dumps(many))
+        self.assertLessEqual(len(capped), 12,
+                             "a thumbnail with forty bars is a smear")
+
+    def test_an_answer_with_nothing_in_it_draws_nothing(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(["thumbBars"], ["THUMB_CAP"],
+                           "[thumbBars(\"goals\", {goals: []}),"
+                           " thumbBars(\"goals\", null),"
+                           " thumbBars(\"stream\", {})]")
+        self.assertEqual(out, [None, None, None])
+
+    def test_drawing_a_view_records_what_the_chooser_can_show(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("thumbBars(", _function("renderView"),
+                      "nothing records the bars, so every row in the "
+                      "chooser would be blank forever")
+
+    def test_the_eye_uses_the_icon_the_page_already_has(self):
+        # By reference into the page's own sprite, not by drawing a second
+        # eye and not through ico(), which returns markup and would want
+        # innerHTML -- and nothing in this file goes near innerHTML.
+        self.assertIn('"#i-eye"', self.js)
+        self.assertNotIn("eye.innerHTML", self.js)
+
+    def test_the_chooser_keeps_the_word_show_for_a_run(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("Show", _function("viewChooserRuns"),
+                      "two documentation tests pin the word, and the "
+                      "operator's habit is worth more than a rename")
+
+    def test_every_floating_surface_in_this_sheet_blurs_what_is_behind(self):
+        # The wallpaper shows through anything that does not, which is how
+        # the chooser first shipped: a raccoon behind six lines of text.
+        #
+        # A hand list, and worth saying why: there is no cheap property in
+        # the sheet that separates a floating surface from an inline one --
+        # `.ai-presets select` reads a surface tone too and must not blur.
+        # So a fifth surface added later is absent from this list rather
+        # than red, which is the weakness the 2026-12-05 rulings named as
+        # "23 panes by hand". It is named here so the next reader sees it.
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        for pane in (".ai-pane{", ".ai-drawer{", ".ai-pick{"):
+            with self.subTest(pane=pane):
+                at = rules.index(pane)
+                body = rules[at:rules.index("}", at)]
+                self.assertRegex(body, r"background:var\(--",
+                                 "%s reads no surface tone" % pane)
+                self.assertIn("backdrop-filter", body,
+                              "%s does not blur, so the wallpaper reads "
+                              "through its text" % pane)
+
+    def test_the_chooser_has_its_rules(self):
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        for cls in (".ai-eye", ".ai-pick", ".ai-pick-row", ".ai-pick-th"):
+            with self.subTest(cls=cls):
+                self.assertIn(cls, rules)
+
+
+class TestThePaneToggles(unittest.TestCase):
+    """Hiding the campaign surface is not letting go of the campaign.
+
+    The pane's own `x` calls `stopWatching`: it gives up the run, and with
+    it the viewport, the edge filter, the selected card and -- for a
+    pinned run -- the only thing holding a finished campaign in the pane.
+    A toggle built on that would lose the operator's work on every second
+    click, so hiding is its own state and the `x` keeps meaning stop.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = AGENT_JS.read_text()
+        cls.css = AGENT_CSS.read_text()
+
+    def test_the_pane_carries_a_hidden_class_when_it_is_hidden(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(["paneClass"], [],
+                           "[paneClass(false), paneClass(true)]")
+        self.assertEqual(out, ["ai-pane", "ai-pane ai-pane-hidden"])
+
+    def test_the_hidden_class_has_a_rule(self):
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        self.assertIn(".ai-pane-hidden", rules)
+
+    def test_the_toggle_neither_tears_down_nor_stops_watching(self):
+        from software.tests.test_agent_views import _function
+        toggle = _function("agentTogglePane")
+        for forbidden in ("teardown(", "stopWatching("):
+            self.assertNotIn(forbidden, toggle,
+                             "the toggle calls %s, so hiding the surface "
+                             "would give up the run and everything the "
+                             "operator had set on it" % forbidden)
+
+    def test_the_toggle_flips_the_flag_and_nothing_else_about_the_run(self):
+        from software.tests.test_agent_views import _function
+        toggle = _function("agentTogglePane")
+        self.assertIn("paneHidden", toggle)
+        for untouched in ("A.rid =", "A.pinned =", "A.graph", "A.paneView ="):
+            self.assertNotIn(untouched, toggle,
+                             "the toggle writes %s, which is state the "
+                             "operator built and did not ask to lose"
+                             % untouched)
+
+    def test_the_button_toggles_when_there_is_a_campaign_to_show(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("agentTogglePane(", _function("agentOnButton"),
+                      "the button still only opens things, so the surface "
+                      "cannot be put away again")
+
+    def test_the_view_poll_does_not_run_for_a_surface_nobody_sees(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("paneHidden", _function("pollView"),
+                      "a hidden pane keeps asking the store every four "
+                      "seconds for a drawing on no screen")
+
+    def test_the_button_says_which_way_it_will_go(self):
+        from software.tests.test_agent_views import _function
+        render = _function("renderButton")
+        self.assertIn("paneHidden", render,
+                      "the button looks the same whether the next click "
+                      "shows or hides, which is the one thing a toggle "
+                      "has to say")
 
 
 class TestTheGoalsTab(unittest.TestCase):

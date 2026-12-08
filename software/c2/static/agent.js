@@ -70,6 +70,17 @@ const A = {
   graceTimer: null,
   collapsed: false,
   paneH: null,
+  // The surface is put away, the run is still followed. Not the same as
+  // closing: `onClosePane` calls stopWatching and gives up the run, the
+  // viewport, the edge filter, the selected card and -- for a pinned run
+  // -- the only thing holding a finished campaign in the pane. A toggle
+  // built on that would lose all of it on every second click.
+  paneHidden: false,
+  // Which arrangement; read from localStorage on load.
+  layout: "ai-over-console",
+  // What each view looked like when it was last drawn, as bars. Written
+  // by renderView, read by the chooser, never fetched.
+  thumbs: {},
   pausePending: false,
   rendered: {sig: "", mode: "", count: 0},
   knockSig: "",
@@ -276,7 +287,12 @@ function renderButton(b){
     title = "Checking the agent service...";
   }
   b.className = "ai-btn" + (A.avail === "ok" ? "" : " disabled")
-    + (A.avail === "ok" && A.rid != null && !A.ended ? " live" : "");
+    + (A.avail === "ok" && A.rid != null && !A.ended ? " live" : "")
+    + (A.rid != null && !A.paneHidden ? " open" : "");
+  if(A.rid != null){
+    title = (A.paneHidden ? "Show" : "Hide") + " this campaign's pane - "
+      + title + ". The run keeps being followed either way.";
+  }
   b.setAttribute("title", title);
   b.setAttribute("aria-disabled", A.avail === "ok" ? "false" : "true");
   b.textContent = "";
@@ -288,10 +304,14 @@ function renderButton(b){
 async function agentOnButton(){
   await agentLoadStatus();
   if(A.lost) resumePolling();
-  // A campaign already being followed: show its state. Otherwise the form,
-  // when the service can actually take one. With no service the status
-  // panel is all there is to show, and it names the reason.
-  if(A.rid != null || A.avail !== "ok"){ agentOpenPanel(); return; }
+  // A campaign already being followed: the button is the switch for its
+  // surface, so a second click puts it away and a third brings it back
+  // with the viewport and the filter where they were. The status panel
+  // is still a click away inside the form's nav.
+  if(A.rid != null){ agentTogglePane(); return; }
+  // No service: the status panel is all there is to show, and it names
+  // the reason.
+  if(A.avail !== "ok"){ agentOpenPanel(); return; }
   await agentOpenFullAutoForm();
 }
 
@@ -348,9 +368,13 @@ function downloadBlob(name, text, type){
   setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
 }
 
-function agentOpenPanel(){
-  const shown = openInPanel("Automated Attack", function(root){
-    const s = A.status || {};
+// The service, as a view. One builder for the tab and for the panel:
+// `openInPanel` takes a build function and hands it a root, so the
+// pane's view host is just as good a root as the side panel's. It
+// reads /status rather than the store, which is why it has no run and
+// no cap and says the same thing whichever campaign is on the surface.
+function drawService(root, status){
+    const s = status || A.status || {};
     root.appendChild(h("h4", {text: "Service"}));
     if(A.avail === "ok"){
       root.appendChild(kv([
@@ -453,7 +477,10 @@ function agentOpenPanel(){
         text: "Every run in the agent's store, however long ago it ended."}));
       root.appendChild(viewButtons(null));
     }
-  });
+}
+
+function agentOpenPanel(){
+  const shown = openInPanel("Automated Attack", drawService);
   // No agent open means no side panel; say it where the operator is looking.
   if(!shown){
     if(A.avail === "ok" && A.reason) notify("warning", "Automated Attack is available, with a caveat", A.reason, 9000);
@@ -662,6 +689,9 @@ async function pollApprovals(){
 // nothing.
 async function pollView(){
   const host = paneViewHost();
+  // Nothing is asked for a surface nobody can see. The state stays, so
+  // bringing it back costs one read rather than a rebuild.
+  if(A.paneHidden) return {ok: true, status: 200, data: null};
   if(A.tab === "stream" || !host || A.rid == null || !A.paneView){
     return {ok: true, status: 200, data: null};
   }
@@ -741,6 +771,12 @@ async function loadOpLines(){
 // ── Mounting: the regions have to survive the page re-rendering #content ──
 
 function mountAll(){
+  // Before the guard: the chooser's second half is "of which campaign",
+  // so the moment it matters most is when nothing is on the surface yet.
+  // Mounted after it, the eye appeared only once Show had been pressed --
+  // the very step it exists to replace.
+  mountEye();
+  applyLayout();
   if(A.rid == null) return;
   mountDrawer();
   mountPane();
@@ -760,6 +796,227 @@ function mountDrawer(){
     h("div", {class: "ai-d-lost"})));
 }
 
+// ── How the windows sit ──
+//
+// Four arrangements, and every one of them is an order and a number in
+// the sheet: the pane is already a row above `.terminal-split` inside the
+// flex column `.terminal-wrap`. Side by side is deliberately not here --
+// it needs the AI surface inside that row, which is markup in server.py
+// and raises the question of where the beacon panel then goes. See
+// docs/superpowers/specs/2026-12-08-the-eye-arranges-the-windows-design.md
+const LAYOUTS = ["ai-over-console", "console-over-ai", "console-only",
+                 "ai-only"];
+
+const LAYOUT_HELP = {
+  "ai-over-console": "the campaign above, the console below",
+  "console-over-ai": "the console above, the campaign below",
+  "console-only": "the console alone; the run keeps being followed",
+  "ai-only": "the campaign alone, the console on its prompt",
+};
+
+const LAYOUT_KEY = "raccoon_agent_layout";
+
+function layoutClass(id){
+  return "lay-" + id;
+}
+
+function layoutOrDefault(id){
+  return LAYOUTS.indexOf(id) < 0 ? LAYOUTS[0] : id;
+}
+
+function storedLayout(){
+  let kept = null;
+  try { kept = window.localStorage.getItem(LAYOUT_KEY); } catch(e){ kept = null; }
+  return layoutOrDefault(kept);
+}
+
+// One key, one string. The operator token lives in sessionStorage and is
+// per-tab on purpose; a preference is a different thing and carries
+// nothing about it.
+function setLayout(id){
+  const want = layoutOrDefault(id);
+  A.layout = want;
+  try { window.localStorage.setItem(LAYOUT_KEY, want); } catch(e){ report(e); }
+  applyLayout();
+}
+
+function applyLayout(){
+  const wrap = document.querySelector("#content .terminal-wrap");
+  if(wrap){
+    LAYOUTS.forEach(function(id){ wrap.classList.remove(layoutClass(id)); });
+    wrap.classList.add(layoutClass(A.layout));
+  }
+  // "Console only" is the surface put away, which already has a state and
+  // a button that says which way it will go. Kept in step rather than
+  // duplicated, so the two cannot disagree.
+  const hide = A.layout === "console-only";
+  if(A.paneHidden !== hide) agentTogglePane();
+  else renderButtons();
+}
+
+function paneClass(hidden){
+  return hidden ? "ai-pane ai-pane-hidden" : "ai-pane";
+}
+
+// Put the surface away, or bring it back. Everything the operator built
+// on it stays: the followed run, the pinned row, the open tab, the
+// canvas's viewport and edge filter, the selected card. Only the class
+// and the view poll change.
+function agentTogglePane(){
+  A.paneHidden = !A.paneHidden;
+  const pane = document.querySelector(".ai-pane");
+  const grip = document.querySelector(".ai-grip");
+  if(pane) pane.className = paneClass(A.paneHidden)
+    + (A.collapsed ? " ai-pane-collapsed" : "");
+  if(grip) grip.className = A.paneHidden ? "ai-grip ai-pane-hidden" : "ai-grip";
+  renderButtons();
+  // Coming back, read once: the poll was not running while nobody could
+  // see it, so what is on screen is as old as the moment it was hidden.
+  if(!A.paneHidden) schedule("view", 0);
+}
+
+function viewChooserRuns(){
+  // The runs the chooser can put on the surface: whatever is running,
+  // then the finished ones the service reports. "Show" keeps its name --
+  // two documentation tests pin the word, and the place moving is the
+  // change, not the vocabulary.
+  const s = A.status || {};
+  const live = Array.isArray(s.campaigns) ? s.campaigns : [];
+  const done = Array.isArray(s.recent) ? s.recent : [];
+  const seen = {};
+  const out = [];
+  live.concat(done).forEach(function(c){
+    if(c == null || c.run_id == null || seen[c.run_id]) return;
+    seen[c.run_id] = true;
+    out.push({run_id: c.run_id, status: c.status || "finished",
+              phase: c.phase, action: "Show",
+              current: c.run_id === A.rid, row: c});
+  });
+  return out;
+}
+
+function viewChooserCard(){
+  const box = h("div", {class: "ai-pick"});
+  // With nothing on the surface the six views have nothing to read, so
+  // they are offered as what they are -- inert, with the reason -- and
+  // the campaign list below is the half that can act.
+  const idle = A.rid == null;
+  box.appendChild(h("div", {class: "ai-pick-h",
+    text: idle ? "What the surface would show"
+               : "What the surface shows"}));
+  if(idle){
+    box.appendChild(h("p", {class: "ai-note",
+      text: "No campaign is on the surface. Pick one below and these "
+            + "become the views of it."}));
+  }
+  viewChooserRows(A.thumbs, A.tab).forEach(function(row){
+    const th = h("span", {class: "ai-pick-th"});
+    if(row.bars){
+      row.bars.forEach(function(bar){
+        th.appendChild(h("i", {class: bar.cls, style: "width:" + bar.w + "%"}));
+      });
+    } else {
+      th.appendChild(h("span", {class: "ai-pick-none",
+                                text: idle ? "\u2014" : "not read"}));
+    }
+    box.appendChild(h("button", {type: "button",
+      class: "ai-pick-row" + (row.current && !idle ? " on" : ""),
+      "data-kind": row.kind, title: row.help, disabled: idle,
+      onclick: function(){ setTab(row.kind); closeViewChooser(); }},
+      th,
+      h("span", {class: "ai-pick-tx"},
+        h("b", {text: row.label}),
+        h("span", {text: row.help}))));
+  });
+  box.appendChild(h("div", {class: "ai-pick-h", text: "How the windows sit"}));
+  const tiles = h("div", {class: "ai-pick-tiles"});
+  LAYOUTS.forEach(function(id){
+    tiles.appendChild(h("button", {type: "button",
+      class: "ai-pick-tile" + (A.layout === id ? " on" : ""),
+      "data-layout": id, title: LAYOUT_HELP[id],
+      onclick: function(){ setLayout(id); closeViewChooser(); }},
+      h("span", {class: "ai-pick-wire " + layoutClass(id)},
+        h("i", {class: "w-ai"}), h("i", {class: "w-tm"})),
+      h("small", {text: LAYOUT_HELP[id]})));
+  });
+  box.appendChild(tiles);
+
+  // The last section, and the one that makes the eye a complete door: it
+  // said what is shown, how the windows sit and which campaign, and left
+  // the thing that *makes* a campaign on a button that now toggles. Both
+  // entry points already exist; this only names them in one place.
+  box.appendChild(h("div", {class: "ai-pick-h", text: "Set up a campaign"}));
+  box.appendChild(h("button", {type: "button", class: "ai-pick-row",
+    title: "Mode, target beacons, scope, phases, risk and OpSec",
+    onclick: function(){
+      closeViewChooser();
+      agentOpenFullAutoForm().catch(report);
+    }},
+    h("span", {class: "ai-pick-tx"},
+      h("b", {text: "Automated Attack"}),
+      h("span", {text: "mode, target beacons, scope, phases, risk and "
+                       + "OpSec \u2014 the form that starts one"}))));
+  box.appendChild(h("button", {type: "button", class: "ai-pick-row",
+    title: "The service, its OpSec warnings and the finished campaigns",
+    onclick: function(){ closeViewChooser(); agentOpenPanel(); }},
+    h("span", {class: "ai-pick-tx"},
+      h("b", {text: "Service panel"}),
+      h("span", {text: "the chain that answers, its OpSec warnings, and "
+                       + "every finished campaign with its report"}))));
+
+  const runs = viewChooserRuns();
+  if(runs.length){
+    box.appendChild(h("div", {class: "ai-pick-h", text: "Of which campaign"}));
+    runs.forEach(function(run){
+      box.appendChild(h("button", {type: "button",
+        class: "ai-pick-row" + (run.current ? " on" : ""),
+        title: "Put run " + run.run_id + " on the surface",
+        onclick: function(){
+          if(!run.current) startWatching(run.run_id, true, run.row);
+          if(A.paneHidden) agentTogglePane();
+          closeViewChooser();
+        }},
+        h("span", {class: "ai-pick-tx"},
+          h("b", {text: "run " + run.run_id + " \u00B7 " + run.status}),
+          h("span", {text: run.current ? "on the surface now"
+                       : run.action + " it here"}))));
+    });
+  }
+  return box;
+}
+
+function closeViewChooser(){
+  const open = document.querySelectorAll(".ai-pick");
+  for(let i = 0; i < open.length; i++) open[i].remove();
+}
+
+function onEye(){
+  if(document.querySelector(".ai-pick")){ closeViewChooser(); return; }
+  const host = document.querySelector("#content .terminal-wrap");
+  const eye = document.querySelector(".ai-eye");
+  if(!host || !eye) return;
+  host.insertBefore(viewChooserCard(), host.querySelector(".toolbar")
+    ? host.querySelector(".toolbar").nextSibling : host.firstChild);
+}
+
+function mountEye(){
+  const bar = document.querySelector("#content .toolbar");
+  if(!bar || bar.querySelector(".ai-eye")) return;
+  const eye = h("button", {class: "ai-eye", type: "button",
+    title: "Which view, and of which campaign"});
+  // The page's own sprite, by reference. Not ico(), which returns markup
+  // and would need innerHTML -- and nothing in this file has ever been
+  // allowed near innerHTML.
+  const glyph = svgEl("svg", {class: "ico", "aria-hidden": "true"});
+  glyph.appendChild(svgEl("use", {href: "#i-eye"}));
+  eye.appendChild(glyph);
+  eye.appendChild(document.createTextNode("View"));
+  eye.addEventListener("click", guard(onEye));
+  const ai = bar.querySelector(".ai-btn");
+  if(ai) bar.insertBefore(eye, ai);
+  else bar.appendChild(eye);
+}
+
 function mountPane(){
   const host = document.querySelector("#content .terminal-wrap") || document.getElementById("content");
   if(!host || host.querySelector(".ai-pane")) return;
@@ -769,7 +1026,8 @@ function mountPane(){
   // The stream keeps its own body, untouched: it appends lines and the
   // three views replace theirs wholesale, and sharing one container
   // would mean the stream redrew every time a tab was opened.
-  const pane = h("div", {class: "ai-pane" + (A.collapsed ? " ai-pane-collapsed" : "")},
+  const pane = h("div", {class: paneClass(A.paneHidden)
+    + (A.collapsed ? " ai-pane-collapsed" : "")},
     h("div", {class: "ai-pane-head"},
       h("span", {class: "ai-title"}),
       tabStrip(function(tab){ setTab(tab); }),
@@ -800,7 +1058,13 @@ function dragGrip(e, pane, grip){
   document.body.style.cursor = "row-resize";
   document.body.style.userSelect = "none";
   const onMove = guard(function(ev){
-    A.paneH = Math.max(60, Math.min(startH + ev.clientY - startY, Math.round(window.innerHeight * 0.6)));
+    // Bounded by the column the pane shares, not by the window: the
+    // default is a share of that column, and a window-relative cap
+    // meant the handle could only ever shrink the pane.
+    const room = (pane.parentNode || {}).clientHeight
+      || Math.round(window.innerHeight * 0.9);
+    A.paneH = Math.max(60, Math.min(startH + ev.clientY - startY,
+                                    Math.max(120, room - 180)));
     pane.style.setProperty("--ai-pane-h", A.paneH + "px");
   });
   const onUp = guard(function(){
@@ -872,9 +1136,12 @@ function renderPaneHead(){
   const body = pane.querySelector(".ai-pane-body");
   const view = pane.querySelector(".ai-view");
   if(body) body.style.display = A.tab === "stream" ? "" : "none";
-  // "block", not "": the sheet's own rule for .ai-view is display:none, so
-  // clearing the inline style would hide the tab that was just opened.
-  if(view) view.style.display = A.tab === "stream" ? "none" : "block";
+  // "flex", not "" and not "block": the sheet's own rule for .ai-view is
+  // display:none, so clearing the inline style would hide the tab that
+  // was just opened -- and "block" would override the column the sheet
+  // declares, which is what gives the canvas a share of the height
+  // rather than its own minimum.
+  if(view) view.style.display = A.tab === "stream" ? "none" : "flex";
   const paused = c.status === "paused";
   const pause = pane.querySelector(".ai-pause");
   pause.textContent = paused ? "\u25B6" : "\u23F8";
@@ -1227,10 +1494,12 @@ function onClosePane(){
 // Nothing is placed by timestamp to cover for a missing column, because a
 // view that guessed would be read as one that knew.
 
-const TABS = ["stream", "goals", "graph", "path", "findings", "llm"];
+const TABS = ["stream", "goals", "graph", "path", "findings", "llm",
+              "service"];
 
 const TAB_LABELS = {stream: "Stream", path: "Path", findings: "Findings",
-                    llm: "LLM", graph: "Graph", goals: "Goals"};
+                    llm: "LLM", graph: "Graph", goals: "Goals",
+                    service: "Service"};
 
 const TAB_HELP = {
   stream: "every event the campaign emitted, as it arrives",
@@ -1239,6 +1508,7 @@ const TAB_HELP = {
   llm: "what the model cost, which link answered, and against which budget",
   graph: "the campaign as a canvas: typed cards, labelled edges and the goals you set",
   goals: "the objectives you set, their state and the rows you cited for them",
+  service: "the service as it stands now: which link answers, its capability tier, its OpSec warnings \u2014 not a reading of one campaign",
 };
 
 // Mirrors queries.TRIAGE_STATUSES. Not a convenience copy: a test
@@ -1320,6 +1590,9 @@ function viewRoute(v){
   // rather than owning it as a path segment. No run means the whole
   // engagement's, which is the only place an engagement goal can be read
   // on its own.
+  // The service is one answer, not a campaign's: /status says the same
+  // thing whichever run is on the surface, so the run is not in it.
+  if(v.kind === "service") return "status";
   if(v.kind === "goals") return v.rid == null ? "goals" : "goals?run_id=" + v.rid;
   // The cross-run path is the run index: a path drawn through every run in
   // the store at once would be a shape nobody can read, and what the
@@ -1427,10 +1700,14 @@ function renderView(v, host){
   }
   const body = h("div", {class: "ai-v-body"});
   host.appendChild(body);
+  // Recorded as it is drawn, so the chooser can show a shape for every
+  // view the operator has opened without asking the store again.
+  A.thumbs[v.kind] = thumbBars(v.kind, v.data);
   if(v.kind === "path") drawPath(v, body);
   else if(v.kind === "findings") drawFindings(v, body, host);
   else if(v.kind === "graph") drawGraph(v, body, host);
   else if(v.kind === "goals") drawGoals(v, body, host);
+  else if(v.kind === "service") drawService(body, v.data);
   else drawLlm(v, body, host);
 }
 
@@ -1448,7 +1725,7 @@ function viewBar(v, host){
       v.graph = newGraphState();
       markTabs(host, kind);
       loadView(v, host).catch(report);
-    }, ["goals", "graph", "path", "findings", "llm"]));
+    }, ["goals", "graph", "path", "findings", "llm", "service"]));
     bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
       text: "Refresh", title: "Read the campaign store again",
       onclick: function(){
@@ -1741,6 +2018,54 @@ function svgEl(tag, attrs, text){
   });
   if(text != null) el.textContent = text;
   return el;
+}
+
+// ── The eye: which view, and of which run ──
+//
+// Twelve bars at most. A thumbnail is a shape, not a reading, and forty
+// bars in 34 pixels is a smear that says less than nothing.
+const THUMB_CAP = 12;
+
+// What a kind's answer looks like as a row of bars. Pure, and it reads
+// only what the answer already carries -- the chooser never fetches, so a
+// view nobody has opened has no bars and the row says so. Six requests on
+// one click is the mistake views.FINDINGS_CAP was measured for.
+function thumbBars(kind, data){
+  if(!data || typeof data !== "object") return null;
+  let rows = [];
+  let cls = function(){ return ""; };
+  if(kind === "goals"){
+    rows = data.goals || [];
+    cls = function(r){ return "s-" + (r.state || "open"); };
+  } else if(kind === "findings"){
+    rows = data.findings || [];
+    cls = function(r){
+      return String(r.proof_basis || "").indexOf("executed") === 0
+        ? "p-executed" : "p-inferred";
+    };
+  } else if(kind === "graph"){
+    rows = data.nodes || [];
+    cls = function(r){ return "k-" + (r.kind || "run"); };
+  } else if(kind === "path"){
+    rows = data.rows || data.phases || [];
+  } else if(kind === "llm"){
+    rows = data.callers || data.links || [];
+  }
+  if(!rows.length) return null;
+  return rows.slice(0, THUMB_CAP).map(function(row, i){
+    // The width carries no measurement, and must not look as though it
+    // did: it is the row's place in the list, so the shape differs
+    // between views without claiming a quantity.
+    return {w: 40 + ((i * 17) % 55), cls: cls(row)};
+  });
+}
+
+function viewChooserRows(thumbs, current){
+  const held = thumbs || {};
+  return TABS.map(function(kind){
+    return {kind: kind, label: TAB_LABELS[kind], help: TAB_HELP[kind],
+            bars: held[kind] || null, current: kind === current};
+  });
 }
 
 function graphLayoutClass(v){
@@ -3535,7 +3860,7 @@ function viewButtons(rid){
   // move it. A test reads the same attributes.
   return h("span", {class: "ai-v-buttons",
                     "data-run": rid == null ? "all" : String(rid)},
-    ["goals", "graph", "path", "findings", "llm"].map(function(kind){
+    ["goals", "graph", "path", "findings", "llm", "service"].map(function(kind){
       return h("button", {class: "ai-btn-inline", type: "button",
         "data-view": kind,
         text: TAB_LABELS[kind], title: TAB_HELP[kind],
@@ -4153,6 +4478,10 @@ async function submitForm(){
 
 function agentInit(){
   return (async function(){
+    // The remembered arrangement before anything is mounted, so the
+    // first paint is the one the operator chose rather than the default
+    // followed by a jump.
+    A.layout = storedLayout();
     watchContent();
     ensureButton();
     await agentLoadStatus();

@@ -5130,7 +5130,7 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         from software.tests.test_agent_views import _js_list
         labels = {"stream": "Stream", "path": "Path",
                   "findings": "Findings", "llm": "LLM", "graph": "Graph",
-                  "goals": "Goals"}
+                  "goals": "Goals", "service": "Service"}
         strip = " \u00b7 ".join(labels[kind] for kind in _js_list("TABS"))
         self.assertIn("`%s`" % strip, self.agent_doc,
                       "docs/AGENT.md does not name the strip the page "
