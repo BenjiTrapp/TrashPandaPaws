@@ -6909,6 +6909,17 @@ header .info{font-size:11px;color:var(--text2)}
   transition:opacity 0.3s,transform 0.3s;
 }
 .toast.fade-out{opacity:0;transform:translateX(40px)}
+/* The dismiss. Aligned to the top edge beside the text rather than
+   floating over it, because a toast's own title is the thing a reader is
+   aiming at and a control on top of it would be the wrong hit. */
+.toast .t-x{
+  flex-shrink:0;align-self:flex-start;margin:-2px -6px 0 2px;
+  background:none;border:1px solid transparent;border-radius:4px;
+  color:var(--text2);cursor:pointer;font-size:12px;line-height:1;
+  padding:2px 5px;font-family:var(--sans);
+}
+.toast .t-x:hover{color:var(--red);border-color:var(--red-dim);
+  background:rgba(255,26,26,0.1)}
 .toast .t-icon{font-size:17px;flex-shrink:0;line-height:1;margin-top:1px;color:var(--text2)}
 .toast.t-success .t-icon{color:var(--green)}
 .toast.t-warning .t-icon{color:var(--orange)}
@@ -8143,8 +8154,24 @@ function toast(type, title, msg, duration){
     el.innerHTML = '<span class="t-icon">'+(icons[type]||icons.info)+'</span>'
       +'<div class="t-body"><div class="t-title">'+title+'</div>'
       +'<div class="t-msg">'+msg+'</div></div>';
+    // Appended, not written into the template above: `title` and `msg`
+    // reach that template through innerHTML, and a control a message
+    // could reason about is a control a message could forge. Six agents
+    // checking in is six toasts, and five seconds each is right for one
+    // of them and wrong for the stack, which sits where the header's own
+    // menus and the bell are.
+    const away = document.createElement("button");
+    away.type = "button";
+    away.className = "t-x";
+    away.title = "Dismiss this notice";
+    away.setAttribute("aria-label", "Dismiss this notice");
+    away.textContent = "\u2715";
+    const fade = () => { el.classList.add("fade-out");
+                         setTimeout(() => el.remove(), 300); };
+    const timer = setTimeout(fade, duration||5000);
+    away.addEventListener("click", () => { clearTimeout(timer); fade(); });
+    el.appendChild(away);
     c.appendChild(el);
-    setTimeout(() => { el.classList.add("fade-out"); setTimeout(() => el.remove(), 300); }, duration||5000);
   }
   notifLog.unshift({type, title, msg, time:new Date()});
   if(notifLog.length>50) notifLog.length=50;
