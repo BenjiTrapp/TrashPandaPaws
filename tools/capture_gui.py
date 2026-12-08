@@ -84,8 +84,14 @@ class Cdp:
                                  returnByValue=True, awaitPromise=True)
         details = result.get("exceptionDetails")
         if details:
-            raise RuntimeError("page error: %s"
-                               % details.get("text", details))
+            # `text` is the bare word "Uncaught" for every thrown Error, so
+            # it names no cause at all. The message and the stack live on
+            # the exception object, and a storyboard step that fails in the
+            # page is exactly when a reader has nothing else to go on.
+            thrown = details.get("exception") or {}
+            said = (thrown.get("description") or thrown.get("value")
+                    or details.get("text") or details)
+            raise RuntimeError("page error: %s" % said)
         return result.get("result", {}).get("value")
 
 
