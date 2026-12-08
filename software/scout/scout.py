@@ -786,6 +786,26 @@ class Scout(object):
     def _taken_identity(self) -> Optional[str]:
         """The host's MAC if the bridge is wearing it, else None.
 
+        **This can no longer fire, and that is recorded rather than
+        removed.** It answers by finding an address on the bridge that
+        is neither port's -- which was how rung 4 looked, because it
+        wrote the host's MAC onto the bridge with `ip link set dev
+        <bridge> address`. That command is gone: putting the host's MAC
+        there made the kernel deliver every frame for the host up the
+        local stack, and the authenticated host lost the network
+        entirely (measured, 0% packet loss either side of it and 100%
+        with it). The bridge keeps its own MAC now, which is always one
+        of its ports', so this returns None for ever.
+
+        It is kept because the state it names is still *possible* from
+        the outside -- an operator, or another tool, writing the
+        bridge's address -- and because its two readers degrade to the
+        answer they had before rung 4 existed: `_host_macs` does not add
+        a MAC back, and `_own_mac` reads the upstream NIC. What rung 4
+        does now is invisible to the scout, which is the honest state:
+        the implant's own frames leave under the host's MAC by an
+        `ebtables` rewrite that nothing in `/sys` reflects.
+
         Asked of the two ports rather than of the fdb, because the fdb
         cannot answer: a bridge normally takes the lowest of its ports'
         addresses, so an address that is *neither* port's is one

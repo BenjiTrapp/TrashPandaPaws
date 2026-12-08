@@ -4142,7 +4142,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
         self.claim("**every step's answer is read",
-                   "not all of them from an exit status",
+                   "most of them not from an exit status",
                    "that every teardown step's answer is read")
         # **The number, and the reason the other steps are not in it.**
         # The first form was "every step's answer is read -- all seven
@@ -4151,17 +4151,19 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         # a rule was absent or could not be removed (measured: the same
         # exit 1 and the same sentence for both). So the count and the
         # substitute reading are pinned apart from the headline.
-        self.claim("seven are read from\n  the command's own",
-                   "each default route\n  the sequence displaced",
+        self.claim("three are read from\n  the command's own",
+                   "each `disable_ipv6` the sequence turned off",
                    "which seven teardown steps answer with an exit status")
-        self.claim("six NAT rules and two ARP\n  manglings at most",
+        self.claim("four by name and the inbound\n  pairs by sweep",
                    "whether the\n  rule was absent or could not be removed",
                    "why the rule deletes' exit status is not read")
-        self.claim("the four chains are read\n  instead",
-                   "name the host's MAC or its IPv4 address",
+        self.claim("the three chains are read instead",
+                   "does anything still in them name the host's MAC?",
                    "what is read in place of the rule deletes' status")
-        self.claim("that is how three\n  `iptables` SNATs were once left",
-                   "while the record said the device\n  was clean",
+        self.claim("that chain used to be read for this process's own "
+                   "lease instead",
+                   "so it was never read at all and\n  two rules outlived "
+                   "every record of them",
                    "that the chain reading catches a rule the ledger is "
                    "missing")
         self.claim("a step the kernel refuses leaves its own record set",
@@ -4269,6 +4271,24 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "went from 0% packet\n  loss to **100%** the moment "
                    "this rung fired",
                    "what keying the inbound rules on one address cost")
+        self.claim("**one mac, and that took one more step.**",
+                   "no rule here can reach it",
+                   "why the member ports' IPv6 is turned off")
+        self.claim("so\n  ipv6 is turned off on both ports for the life of "
+                   "the bypass",
+                   "a value the teardown\n  cannot restore is named",
+                   "what the teardown does with that setting")
+        self.claim("**and the dhcp exchange carries two different macs**",
+                   "a named residual rather than something this rung can "
+                   "fix",
+                   "that the DHCP exchange's two MACs are a residual")
+        self.claim("that mismatch drops the\n  exchange",
+                   "tears itself down",
+                   "what DHCP snooping does to this rung")
+        self.claim("it is why the rewrite is not lifted for\n  dhcp",
+                   "a port-security violation takes the\n  authenticated "
+                   "host's network down",
+                   "why the safe direction is to keep the rewrite")
         self.claim("the sweep deletes every `dnat` rule in that chain "
                    "that\n  points at **this bridge's own mac**",
                    "leaves an operator's `dnat` to any other mac\n  alone",
@@ -4287,14 +4307,14 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("a refusal is read everywhere it can still be free",
                    "before the bridge takes the host's address",
                    "where the sequence reads a refusal")
-        self.claim("the snat chain is\n  read by shape rather than by address",
-                   "matching the address\n  was blind in both of the cases "
-                   "that produce residue",
-                   "why the teardown reads that chain by shape")
-        self.claim("the shape is derived from the three specs this rung "
-                   "installs",
-                   "the bridge is compared as a device and\n  not as text",
-                   "what the shape reading does and does not claim")
+        self.claim("one marker for all three, because every one of the\n  "
+                   "six rules names it",
+                   "the two source rewrites rewrite *to* it",
+                   "why one marker finds every rule this rung installs")
+        self.claim("the address and each default\n  route are read back "
+                   "**from the kernel's own tables**",
+                   "an exit\n  status is a statement about a command",
+                   "why the address is not decided by an exit status")
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")
@@ -4344,18 +4364,26 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("and the beacon rolls this rung back when it stops",
                    "does not outlive the process",
                    "why stopping the beacon rolls the radio rung back")
-        self.claim("and it puts back what the bridge going down took",
-                   "every route whose device is the bridge",
-                   "that the teardown restores what the bounce destroyed")
-        self.claim("raises `keep_addr_on_down` for its own length",
-                   "drops its global ipv6 addresses",
-                   "why the bridge's IPv6 addresses survive")
+        self.claim("and it puts back the default route it displaced",
+                   "deletes the one that\n  was there, silently",
+                   "that the teardown restores the route it displaced")
+        # **And that this rung no longer bounces the bridge**, which is
+        # the whole family of collateral the bounce needed guarding
+        # against -- an operator reading what a pulled device may be
+        # missing needs that distinction.
+        self.claim("**this rung no longer bounces the bridge**",
+                   "a device managed over `br0` lost a static address or "
+                   "a\n  static route at the first rung-4 attempt",
+                   "what the bridge bounce used to cost")
+        self.claim("the bounce existed to\n  change the bridge's mac",
+                   "the bridge keeps its own mac now",
+                   "why the bounce is gone")
         self.claim("a route the teardown cannot put back is named in the "
                    "log",
-                   "does not survive the bounce either",
+                   "the printed\n  spec is not a spec `ip` takes",
                    "which route the teardown cannot restore, and why")
         self.claim("every table and both families, unfiltered by device",
-                   "a policy table through the bridge is deleted",
+                   "a policy table through the bridge matters",
                    "how wide the route reading is")
         self.claim("every row the capture feeds is an ipv4 reading",
                    "a true statement about what was read",
