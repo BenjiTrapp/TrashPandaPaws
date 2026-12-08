@@ -4256,12 +4256,27 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "mac up the local\n  stack",
                    "never forwards them",
                    "why putting the host's MAC on the bridge cut it off")
-        self.claim("inbound, two `ebtables -t\n  nat prerouting … dnat` "
-                   "keyed on **this implant's own ipv4 address**",
-                   "the host's traffic carries a different address and is "
-                   "never matched",
+        self.claim("one\n  `ebtables -t nat prerouting … dnat` pair per "
+                   "address the bridge\n  holds",
+                   "asked of the kernel",
                    "how the inbound half is separated without stealing "
                    "the host's frames")
+        self.claim("a host's addresses are never\n  the bridge's",
+                   "asking the kernel is the reading that cannot be\n  "
+                   "wrong in either direction",
+                   "why the inbound rules are asked of the kernel")
+        self.claim("`--ip-dst <own lease>` took exactly one address",
+                   "went from 0% packet\n  loss to **100%** the moment "
+                   "this rung fired",
+                   "what keying the inbound rules on one address cost")
+        self.claim("the sweep deletes every `dnat` rule in that chain "
+                   "that\n  points at **this bridge's own mac**",
+                   "leaves an operator's `dnat` to any other mac\n  alone",
+                   "how a previous boot's inbound rules are removed")
+        self.claim("**and a later process sweeps what it cannot name.**",
+                   "the next\n  process does not know which addresses the "
+                   "bridge held",
+                   "why a sweep is needed at all")
         self.claim("so this rung no longer shares the host's ipv4 address",
                    "the three\n  `iptables -t nat … snat` rules that did "
                    "are gone with it",

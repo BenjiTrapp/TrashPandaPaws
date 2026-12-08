@@ -586,32 +586,170 @@ class TestTheSixRulesAndWhatTheyRewrite(unittest.TestCase):
             answer = nac.configure_network()
         return nac, ran, answer
 
-    def test_inbound_is_keyed_on_this_implants_own_address(self):
-        """Two rules, and the rule they replaced took the host's frames.
+    def test_inbound_is_one_pair_per_address_the_bridge_holds(self):
+        """Three shapes were wrong before this one, each differently.
 
-        It keyed on `-s <gateway_mac> -d <victim_mac>`, which is every
-        frame the router sends the host. These match this implant's own
-        IPv4 address, which the host's traffic never carries.
+          * `-s <gateway_mac> -d <victim_mac>` took **every** frame the
+            router sent the host -- the host lost its network.
+          * `--ip-dst <own lease>` took exactly one address: measured,
+            the operator's documented management address on `br0` went
+            from 0% packet loss to **100%** the moment this rung fired,
+            and the operator's packets for it were delivered to the
+            authenticated workstation's NIC.
+          * `! --ip-dst <victim_ip>` covered every address this device
+            holds and broke the **host** instead: measured, a host that
+            took a second address of its own lost it both ways.
 
-        **Both protocols**, because either alone is half a path:
-        measured on a real bridge, with only the IPv4 rule the router's
-        ARP reply for this address went to the host's MAC and the
-        implant's ping was 100% packet loss.
+        So the question is put to the kernel, one pair per answer. A
+        host's addresses are never the bridge's.
         """
+        from software import nac_bypass as nac_mod
+
+        nac, ran = self._applied()
+        self.assertFalse(
+            [c for c in ran if "PREROUTING" in c],
+            "a bridge with no address of its own got an inbound rule, "
+            "which can then only be for the host's: %r" % (ran,))
+
+        del ran[:]
+        # **Real `ip -4 -o addr show` text**, which puts the prefix on
+        # the address and a `brd` of its own on the line: without the
+        # `/` anchor the reader took `10.20.9.255` from `brd` as a
+        # third address of the bridge's and installed a pair for it.
+        with patch.object(nac_mod, "_run", lambda *a, **k: _completed(
+                stdout="2: br0    inet 10.20.9.10/16 brd 10.20.9.255 "
+                       "scope global br0\\       valid_lft forever\n"
+                       "2: br0    inet 10.20.3.200/16 brd 10.20.3.255 "
+                       "scope global secondary br0\n")):
+            for rule in nac._inbound_rules():
+                nac_mod._run_quiet("%s -A %s" % rule)
+
+        for address in ("10.20.9.10", "10.20.3.200"):
+            for match in ("-p IPv4 --ip-dst", "-p ARP --arp-ip-dst"):
+                self.assertIn(
+                    "ebtables -t nat -A PREROUTING -i eth0 -d "
+                    "aa:bb:cc:dd:ee:ff %s %s -j dnat --to-destination %s"
+                    % (match, address, _BRIDGE_OWN_MAC), ran,
+                    "nothing hands %s %s back to the bridge, so the "
+                    "router's answer goes to the host instead"
+                    % (match, address))
+        self.assertEqual(len([c for c in ran if "PREROUTING" in c]), 4,
+                         "%r" % (ran,))
+        self.assertFalse(
+            [c for c in ran if "10.20.3.57" in c],
+            "an inbound rule names the host's own address, which is how "
+            "two of the three earlier shapes broke one side or the other")
+
+    def test_the_lease_gets_its_own_pair_when_dhcp_names_it(self):
+        # `apply_rewrite_rules` installs for the addresses the bridge
+        # already has; the lease does not exist then.
         nac, ran, answer = self._configured()
         self.assertTrue(answer)
-        for match in ("-p IPv4 --ip-dst 10.20.9.10",
-                      "-p ARP --arp-ip-dst 10.20.9.10"):
-            self.assertIn(
-                "ebtables -t nat -A PREROUTING -i eth0 %s -j dnat "
-                "--to-destination %s" % (match, _BRIDGE_OWN_MAC), ran,
-                "nothing hands %s back to the bridge, so the router's "
-                "answer goes to the host instead" % match)
+        self.assertEqual(
+            len([c for c in ran if "PREROUTING" in c and "10.20.9.10" in c]),
+            2, "the lease has no inbound pair, so nothing the router "
+               "sends back to it reaches this device: %r" % (ran,))
+
+    def test_the_ledger_names_every_rule_it_can_delete_by_spec(self):
+        nac, _ran, _answer = self._configured()
+        ledger = ["%s %s" % pair for pair in nac._own_nat_rules()]
+        self.assertEqual(len(ledger), 4,
+                         "the ledger no longer covers the four rules a "
+                         "spec can delete: %r" % (ledger,))
+        for what, count in (("POSTROUTING", 2), ("arptables", 2)):
+            self.assertEqual(
+                len([spec for spec in ledger if what in spec]), count,
+                "%s is not in the delete-before-add list, so a second "
+                "climb leaves two copies: %r" % (what, ledger))
+        # Every one names the host's MAC, which is the single marker
+        # `_identity_rules_left` reads in all three chains.
+        for spec in ledger:
+            self.assertIn("aa:bb:cc:dd:ee:ff", spec, "%r" % (spec,))
+
+    def test_a_later_process_sweeps_what_it_cannot_name(self):
+        """`/run` is tmpfs, so every boot brings a fresh object.
+
+        The inbound rules are keyed on the addresses the bridge held
+        when they went in, which the next process does not know -- so
+        they were unnameable and outlived every record of them.
+        Measured over two boots with a one-address pool: the
+        delete-before-add removed neither, `stop()` reported nothing,
+        and when the segment's DHCP recycled that address to the
+        authenticated host the host lost the network both ways.
+
+        `--to-destination <this bridge's MAC>` is the key the sweep
+        uses, because that address is a member port's and survives a
+        reboot. An operator's own `dnat` to another MAC is left alone.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        patcher = _bridge_answers()
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        nac._rewrite_from = nac._bridge_mac()
+
+        printed = (
+            "Bridge chain: PREROUTING, entries: 3, policy: ACCEPT\n"
+            "-p IPv4 -d aa:bb:cc:dd:ee:ff -i eth0 --ip-dst 10.77.0.120 "
+            "-j dnat --to-dst %s --dnat-target ACCEPT\n"
+            "-p ARP -d aa:bb:cc:dd:ee:ff -i eth0 --arp-ip-dst 10.77.0.120 "
+            "-j dnat --to-dst %s --dnat-target ACCEPT\n"
+            "-i eth0 -j dnat --to-dst de:ad:be:ef:00:01 "
+            "--dnat-target ACCEPT\n" % (_BRIDGE_OWN_MAC, _BRIDGE_OWN_MAC))
+        ran = []
+        with patch.object(nac_mod, "_run",
+                          lambda *a, **k: _completed(stdout=printed)), \
+                patch.object(nac_mod, "_run_quiet",
+                             lambda c, *a, **k: ran.append(c) or True):
+            nac._sweep_inherited_inbound()
+
+        self.assertEqual(len(ran), 2,
+                         "a previous run's inbound rules were not swept, "
+                         "or somebody else's was: %r" % (ran,))
+        for command in ran:
+            self.assertIn("--to-destination %s" % _BRIDGE_OWN_MAC, command,
+                          "the printed `--to-dst` was not turned back "
+                          "into a spec `ebtables -D` takes: %r" % (command,))
+            self.assertNotIn("--dnat-target", command)
         self.assertFalse(
-            [c for c in ran if "dnat" in c and "aa:bb:cc:dd:ee:ff" in c],
-            "an inbound rule names the host's MAC, which is how the "
-            "rule this replaces stole the host's traffic")
-        self.assertEqual(nac.status["inbound_ip"], "10.20.9.10")
+            [c for c in ran if "de:ad:be:ef:00:01" in c],
+            "an operator's own dnat to another MAC was deleted")
+
+        # **A line with no target at all is not a rule this sweep can
+        # make a spec of.** `ebtables -L` prints a chain header and a
+        # policy line too, and an `ACCEPT` rule has no `--to-dst`.
+        ran2 = []
+        with patch.object(nac_mod, "_run", lambda *a, **k: _completed(
+                stdout="Bridge chain: PREROUTING, entries: 2, policy: "
+                       "ACCEPT\n-i eth0 -j ACCEPT\n"
+                       "-s %s -i eth0 -j ACCEPT\n" % _BRIDGE_OWN_MAC)), \
+                patch.object(nac_mod, "_run_quiet",
+                             lambda c, *a, **k: ran2.append(c) or True):
+            nac._sweep_inherited_inbound()
+        self.assertEqual(ran2, [],
+                         "a line that is not a dnat rule was handed to "
+                         "`ebtables -D`: %r" % (ran2,))
+
+    def test_the_delete_before_add_sweeps_a_previous_runs_inbound(self):
+        # `_drop_own_nat_rules` is what runs before the install, and the
+        # inbound rules cannot be deleted by spec -- so without the
+        # sweep there a repeat leaves the last run's pair in place.
+        from software import nac_bypass as nac_mod
+
+        nac, _ran = self._applied()
+        asked = []
+        with patch.object(nac_mod, "_run",
+                          lambda command, **k: asked.append(command)
+                          or _completed(stdout="")):
+            nac._drop_own_nat_rules()
+        self.assertIn("ebtables -t nat -L PREROUTING", asked,
+                      "the delete-before-add does not sweep the inbound "
+                      "chain, so a previous run's pair survives every "
+                      "climb: %r" % (asked,))
+
+
 
     def test_a_lease_equal_to_the_hosts_address_is_refused(self):
         # A relay that reads the Ethernet source sees the host's MAC,
@@ -625,32 +763,6 @@ class TestTheSixRulesAndWhatTheyRewrite(unittest.TestCase):
         self.assertFalse([c for c in ran if "addr replace" in c],
                          "the duplicate address was configured anyway")
 
-    def test_the_ledger_names_every_rule_the_install_adds(self):
-        """The teardown is as wide as the install and no wider.
-
-        Six rules, and the ledger is what `_drop_own_nat_rules` deletes
-        before it adds, so a repeat cannot leave two copies.
-        """
-        nac, _ran, _answer = self._configured()
-        ledger = ["%s %s" % pair for pair in nac._own_nat_rules()]
-        self.assertEqual(len(ledger), 4,
-                         "the ebtables ledger no longer covers the "
-                         "install: %r" % (ledger,))
-        # **Keyed on the bridge's own MAC, not the upstream NIC's.** The
-        # ledger is what the delete-before-add uses, so a key the
-        # install does not share makes every repeat leave a copy.
-        self.assertFalse(
-            [spec for spec in ledger if "02:00:00:00:00:99" in spec],
-            "the ledger names the upstream NIC's address, which is not "
-            "what the install rewrites from: %r" % (ledger,))
-        self.assertEqual(
-            len([spec for spec in ledger if "PREROUTING" in spec]), 2,
-            "the two inbound rules are not in the delete-before-add "
-            "list, so a second climb leaves two copies: %r" % (ledger,))
-        for spec in ledger:
-            self.assertIn(_BRIDGE_OWN_MAC, spec,
-                          "a rule names an address the bridge does not "
-                          "send from: %r" % (spec,))
 
     def test_an_object_that_installed_nothing_names_nothing(self):
         """The guard is `_rewrite_from`, which only the install sets.
@@ -667,27 +779,80 @@ class TestTheSixRulesAndWhatTheyRewrite(unittest.TestCase):
         nac.victim_mac = "aa:bb:cc:dd:ee:ff"
         nac.implant_mac = "02:00:00:00:00:99"
         self.assertIsNone(nac._rewrite_from)
-        self.assertEqual(nac._own_nat_rules(), [],
-                         "a ledger was built before anything was "
-                         "installed, so the teardown deletes rules under "
-                         "an address nothing ever used")
-
-    def test_the_teardown_forgets_the_inbound_address(self):
-        # Leaving it set makes `_own_nat_rules` go on naming two rules
-        # that are gone -- a teardown claiming to undo what nobody
-        # added, which is what that ledger exists to prevent.
-        from software import nac_bypass as nac_mod
-
-        nac, _ran, _answer = self._configured()
-        self.assertEqual(nac.status["inbound_ip"], "10.20.9.10")
-        with patch.object(nac_mod, "_displaced_routes", lambda _b: []):
-            nac.stop()
-        self.assertIsNone(nac.status["inbound_ip"])
         self.assertEqual(
             [spec for _c, spec in nac._own_nat_rules()
-             if "PREROUTING" in spec], [],
-            "the ledger still names the inbound rules this teardown "
-            "removed")
+             if "ebtables" in _c], [],
+            "an ebtables ledger was built before anything was installed, "
+            "so the teardown deletes rules under an address nothing ever "
+            "used")
+        # **The two `arptables` rules are the exception**, and
+        # deliberately: they rewrite *to* the host's MAC and name
+        # nothing of the bridge's, so a process that installed nothing
+        # can still delete a previous one's -- which is the whole point
+        # of putting them in this list.
+        self.assertEqual(
+            len([spec for c, spec in nac._own_nat_rules()
+                 if c == "arptables"]), 2)
+
+
+    def test_the_teardown_removes_all_six_and_names_what_is_left(self):
+        """Six rules, one ledger, and the residue reader sees all of them.
+
+        Every one names the host's MAC, so a single marker finds any
+        that survive -- in all three chains. The `PREROUTING` chain
+        used to be read for this process's own lease instead, which a
+        later process does not know, so the chain was never read at
+        all and two rules outlived every record of them.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac, ran = self._applied()
+        del ran[:]
+        asked = []
+
+        def chain(command, check=True, timeout=None):
+            asked.append(command)
+            return _completed(stdout="")
+
+        with patch.object(nac_mod, "_run", chain), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []):
+            nac.stop()
+
+        deletes = [c for c in ran if " -D " in c
+                   and ("-t nat" in c or "mangle" in c)]
+        self.assertEqual(len(deletes), 4,
+                         "the teardown does not remove the four rules a "
+                         "spec can delete: %r" % (deletes,))
+        # The inbound pair goes by sweep, not by spec, because a later
+        # process cannot name it -- see `_sweep_inherited_inbound`.
+        self.assertIn("ebtables -t nat -L PREROUTING", asked,
+                      "the inbound chain was not swept, so a pair this "
+                      "process installed can outlive it")
+        self.assertEqual(len(deletes), len(set(deletes)),
+                         "a rule is deleted twice, which takes an "
+                         "operator's identical rule with it: %r"
+                         % (deletes,))
+        self.assertEqual(nac._teardown_left, [])
+        for chain_read in ("ebtables -t nat -L POSTROUTING",
+                           "ebtables -t nat -L PREROUTING",
+                           "arptables -S OUTPUT"):
+            self.assertIn(chain_read, asked,
+                          "%s was not read, so a rule left there is "
+                          "invisible" % chain_read)
+
+        # And a rule that did not come off is named.
+        nac2, _ran2 = self._applied()
+        with patch.object(nac_mod, "_run", lambda command, **k: _completed(
+                stdout=("-p IPv4 -d aa:bb:cc:dd:ee:ff -i eth0 "
+                        "--ip-dst ! 10.20.3.57 -j dnat\n")
+                if "PREROUTING" in command else "")), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []):
+            nac2.stop()
+        self.assertTrue(
+            any("ebtables nat PREROUTING" in left
+                for left in nac2._teardown_left),
+            "an inbound rule that survived the delete was not reported: "
+            "%r" % (nac2._teardown_left,))
 
 
 class TestIsGroupMac(unittest.TestCase):

@@ -596,19 +596,43 @@ the state directory and `software/main.py` polls it.
   on an IP phone with a daisy-chained PC, a help-desk ticket within
   minutes, which is the loudest outcome the one irreversible rung has.
 
-  Six rules do the job without it. Outbound, two `ebtables -t nat
-  POSTROUTING … snat --to-source <host MAC>` rewrite this implant's own
-  frames, and two `arptables … mangle --mangle-mac-s <host MAC>` do the
-  same for ARP — so the switch sees **one** MAC on the port and the
-  router learns this implant's address at it. Inbound, two `ebtables -t
-  nat PREROUTING … dnat` keyed on **this implant's own IPv4 address**,
-  one for IPv4 and one for ARP, hand those frames back to the bridge;
-  the host's traffic carries a different address and is never matched.
-  Measured end to end with a real DHCP server: implant 0% packet loss,
-  host 0% packet loss, and the router's neighbour table holding one MAC
-  for two addresses. Both inbound rules are needed — with only the
-  IPv4 one the implant's own ARP resolution went to the host and the
-  ping was 100% loss.
+  Four rules plus a pair per address do the job without it. Outbound,
+  two `ebtables -t nat POSTROUTING … snat --to-source <host MAC>`
+  rewrite this implant's own frames, and two `arptables … mangle
+  --mangle-mac-s <host MAC>` do the same for ARP — so the router learns
+  **every** address this device holds at the host's MAC. Inbound, one
+  `ebtables -t nat PREROUTING … dnat` pair per address the bridge
+  holds, asked of the kernel (`ip -4 addr show dev <bridge>`) rather
+  than assumed: one rule for IPv4 and one for ARP, both needed, because
+  with only the IPv4 one the router's ARP reply went to the host and
+  the ping was 100% loss.
+
+  **Per address, after three shapes that were each wrong differently.**
+  `-s <gateway_mac> -d <victim_mac>` took every frame the router sent
+  the host. `--ip-dst <own lease>` took exactly one address: measured,
+  the operator's own management address on `br0` went from 0% packet
+  loss to **100%** the moment this rung fired, and the operator's
+  packets for it were delivered to the authenticated workstation's NIC.
+  `! --ip-dst <the host's address>` covered every address this device
+  holds and broke the **host** instead — a host that took a second
+  address of its own lost it both ways. A host's addresses are never
+  the bridge's, so asking the kernel is the reading that cannot be
+  wrong in either direction.
+
+  **And a later process sweeps what it cannot name.** `/run` is tmpfs
+  and the restore re-runs the sequence at every boot, so the next
+  process does not know which addresses the bridge held when those
+  rules went in. Measured over two boots with a one-address pool: the
+  delete-before-add removed neither of the first boot's pair, the
+  teardown reported nothing, and when the segment's DHCP recycled that
+  address to the authenticated host the host lost the network in both
+  directions. The sweep deletes every `dnat` rule in that chain that
+  points at **this bridge's own MAC** — a member port's address, which
+  survives a reboot — and leaves an operator's `dnat` to any other MAC
+  alone. Measured end to end across two boots with a changing lease:
+  the implant 0% packet loss, the operator's management address 0%, the
+  host 0%, and the host's own second address 0% once that lease had
+  moved on.
 
   So this rung no longer shares the host's IPv4 address, and the three
   `iptables -t nat … SNAT` rules that did are gone with it. It takes a
