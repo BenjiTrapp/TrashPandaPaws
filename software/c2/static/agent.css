@@ -24,7 +24,17 @@
 
 /* ① Stream */
 .ai-pane{
-  display:flex;flex-direction:column;flex-shrink:0;height:var(--ai-pane-h,190px);min-height:34px;
+  /* Region 1. The pane is the row above `.terminal-split` inside the flex
+     column `.terminal-wrap`, so this number decides which of the two is
+     the big one -- and 190px made the campaign a strip under the toolbar
+     while the console had the screen. Two thirds here, one for the
+     console, which is the share the operator chose.
+     The grip writes `--ai-pane-h` in pixels and still wins, so a dragged
+     height survives; `max-height` is the floor under the console, because
+     a campaign that squeezed the shell away would have taken the thing
+     this layout exists to keep beside it. */
+  display:flex;flex-direction:column;flex-shrink:0;
+  height:var(--ai-pane-h,66%);max-height:calc(100% - 180px);min-height:34px;
   margin-top:6px;background:var(--sunken);border:1px solid rgba(255,102,0,0.35);
   backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
   border-radius:8px;overflow:hidden;
@@ -243,7 +253,7 @@
   margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid var(--hair)}
 .ai-v-title{color:var(--ai);font-weight:700;text-transform:uppercase;
   letter-spacing:0.06em;font-size:10px}
-.ai-v-body{display:flex;flex-direction:column;gap:8px}
+.ai-v-body{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
 .ai-v-sum{font-family:var(--mono);color:var(--text);font-size:11px}
 .ai-v-body h5{margin:6px 0 0;font-size:10px;text-transform:uppercase;
   letter-spacing:0.06em;color:var(--ai)}
@@ -378,9 +388,32 @@
    The palette is the sheet's own -- the rail colours are the ones the
    path tree already uses for the same kinds, so a reader who learnt them
    there does not learn them twice. */
+/* The canvas and the card it has open, side by side in the pane and
+   stacked in the status panel. Region 1 is wide and the world is wider
+   than it is tall, so a detail panel underneath spends the width that is
+   there and takes the height that is short -- and a click on a card then
+   moved everything the operator was reading. The panel has no width to
+   spend, so there it stays below, the way it shipped. */
+.ai-g-split{display:flex;gap:6px;min-height:0;flex:1}
+.ai-g-split>.ai-g-wrap{flex:3;min-width:0;height:auto;min-height:220px}
+.ai-g-split>.ai-g-detail{flex:1;min-width:0;max-width:34%;overflow-y:auto}
+.ai-g-split.stacked{flex-direction:column;flex:none}
+.ai-g-split.stacked>.ai-g-wrap{flex:none;min-height:0;
+  /* Shorter than the pane's, because here the detail stacks under it and
+     a canvas that took the same height put the opened card past the
+     fold -- which figure 42 showed while its caption said otherwise. */
+  height:clamp(260px, 38vh, 560px)}
+.ai-g-split.stacked>.ai-g-detail{flex:none;max-width:none;overflow:visible}
 .ai-g-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
 .ai-g-wrap{position:relative;border:1px solid var(--hair);border-radius:6px;
-  background:var(--sunken);overflow:hidden;height:340px}
+  background:var(--sunken);overflow:hidden;
+  /* The world is wider than it is tall and the panel it sits in can be
+     over 1400px across, so one fixed number was a letterbox on a wide
+     screen and the right size on nobody's. 340px stays the floor -- it
+     is what shipped, and a short screen must not get less -- and the
+     ceiling keeps the canvas from pushing the detail panel under the
+     fold on a tall one. */
+  height:clamp(340px, 62vh, 900px)}
 .ai-g-svg{display:block;width:100%;height:100%;cursor:grab;touch-action:none;
   user-select:none;outline:none}
 .ai-g-svg:focus-visible{outline:1px solid var(--ai);outline-offset:-1px}
@@ -469,8 +502,8 @@
 
 /* The legend is the filter: one toggle per edge family, each naming the
    column it rests on. */
-.ai-leg{display:flex;flex-wrap:wrap;gap:4px 10px;padding-top:5px;
-  border-top:1px solid var(--hair)}
+.ai-leg{display:flex;flex-wrap:wrap;gap:4px 10px;padding-bottom:5px;
+  border-bottom:1px solid var(--hair);flex:none}
 .ai-leg-row{display:inline-flex;align-items:center;gap:4px;font-size:10px;
   color:var(--text2);cursor:pointer}
 .ai-leg-row.off{opacity:0.45;text-decoration:line-through}
@@ -498,6 +531,11 @@
 .ai-g-row dt{color:var(--text2);margin:0}
 .ai-g-row dd{margin:0;font-family:var(--mono);color:var(--text);
   overflow-wrap:anywhere;text-align:right}
+/* The cite row under a card's detail. Empty for a card the store cannot
+   cite -- the run, a phase, the omitted card, the branch not taken -- and
+   `:empty` keeps the gap it would otherwise leave out of the panel. */
+.ai-g-cite{display:flex;flex-wrap:wrap;gap:5px;align-items:baseline}
+.ai-g-cite:empty{display:none}
 .ai-g-fetched{display:flex;flex-direction:column;gap:5px}
 .ai-g-calltext{display:flex;flex-direction:column;gap:4px;width:100%}
 

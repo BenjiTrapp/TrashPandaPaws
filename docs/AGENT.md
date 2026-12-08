@@ -1110,11 +1110,15 @@ seconds.
 ## The campaign canvas, and the goals
 
 The three views read a campaign back as text. The **Graph** tab reads it
-back as a drawing: `Stream · Path · Findings · LLM · Graph`, in the pane
-beside a running campaign and in the status panel for any run in the
-store. The run is on the left, its phases and tasks fan out, the gated
-action is a fork with the branch that was taken and the one that was not,
-and the goals the operator set close it on the right.
+back as a drawing: `Stream · Goals · Graph · Path · Findings · LLM`, in
+the pane beside a running campaign and in the status panel for any run in
+the store. Goals come first after the stream and the canvas second,
+because an operator says what the engagement is for and then reads the
+campaign against it; the three text views follow, since they are what you
+open once the drawing has told you where to look. The run is on the left,
+its phases and tasks fan out, the gated action is a fork with the branch
+that was taken and the one that was not, and the goals the operator set
+close it on the right.
 
 Nothing new is loaded for it. The page's four assets are unchanged, the
 drawing is inline SVG in the stylesheet's own palette, and the layout is
@@ -1274,15 +1278,34 @@ not writable through the API this round.
 
 ### Where a goal is set
 
-Beside the findings, not inside the canvas's chrome: the **Findings** tab
-grows a *Goals* band above the list. Add a goal, answer one, and cite the
-finding you are reading in a single click — one click exactly when there
-is one goal in scope, a picker when there are several, and no control at
-all until a goal exists. That is where an operator is standing when they
-decide a goal is met.
+On its own tab. **Goals** is the sixth in the strip, and it carries the
+whole editor: the goals in scope with their state, their note and the
+rows each cites, and the row that writes a new one. An operator setting
+an engagement's objectives is deciding what the engagement is *for*, and
+that is not a thing they do while reading findings.
 
-The canvas draws them and can answer one, because an operator looking at
-the drawing is exactly who decides. A goal pinned to one run may not cite
+What stays beside the findings is the single click that was the reason
+goals ever sat there: every finding row offers *cite for* — one button
+exactly when there is one goal in scope, a picker when there are several,
+and no control at all until a goal exists. That is where an operator is
+standing when they decide a goal is met.
+
+The canvas writes citations too, and this is the interactive route. Click
+any card the store can cite — a finding, a task, a knock or a detection —
+and its detail panel offers the goals the canvas is drawing; the `cites`
+edge and the goal's own count both move on the next read. The kinds come
+from `GRAPH_CITE_REFS`, which mirrors `queries.CITATION_KINDS`, and the
+card's own id decides what is cited, so an `odd-finding` cites as a
+finding and a `decision` as its approval without being named twice.
+
+Two things the canvas will not do. The **branch that was not taken**
+cannot be cited: it carries the approval's id so its card can name the
+fork, and `is_row` is `false`, because a goal resting on it would rest on
+something that never happened. And a goal **past the cap** has no card,
+so it cannot be cited here — the `omitted` card is what says so.
+
+The canvas also answers a goal, because an operator looking at the
+drawing is exactly who decides. A goal pinned to one run may not cite
 another run's row: that is a read across engagements in a store that
 holds several, and the refusal names both runs. A goal with no run of its
 own may cite any campaign — its citations reaching several is what makes

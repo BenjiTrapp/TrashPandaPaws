@@ -1392,15 +1392,206 @@ class TestTheGraphTab(unittest.TestCase):
         from software.tests.test_agent_views import _run_in_node
         return _run_in_node(names, consts, call)
 
-    def test_the_strip_has_five_tabs_and_stream_is_still_default(self):
+    def test_the_strip_has_six_tabs_and_stream_is_still_default(self):
         from software.tests.test_agent_views import _js_list
+        # Goals first after Stream, then the canvas: an operator says what
+        # the engagement is for, then reads the campaign against it. The
+        # three text views follow, because they are what you open when the
+        # drawing has already told you where to look.
         self.assertEqual(_js_list("TABS"),
-                         ["stream", "path", "findings", "llm", "graph"])
+                         ["stream", "goals", "graph", "path", "findings",
+                          "llm"])
 
     def test_the_fifth_tab_has_a_label_and_a_sentence(self):
         from software.tests.test_agent_views import _const
         self.assertIn('graph: "Graph"', _const("TAB_LABELS"))
         self.assertRegex(_const("TAB_HELP"), r"graph:\s*\"[^\"]{20,}\"")
+
+    def test_the_canvas_height_follows_the_panel_and_never_shrinks(self):
+        # 340px fixed is a letterbox: the panel the canvas lives in can be
+        # over 1400px wide, and the world it draws is wider than tall.
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        # Anchored: `.ai-g-split>.ai-g-wrap` contains the same text, and
+        # the claim here is about the base rule the panel still uses.
+        m = re.search(r"^\.ai-g-wrap\{([^}]*)\}", rules, re.S | re.M)
+        self.assertTrue(m, "no .ai-g-wrap rule in the sheet")
+        body = m.group(1)
+        self.assertNotRegex(body, r"height:\s*340px\s*[;}]",
+                            "the height is still pinned to one number")
+        self.assertRegex(body, r"\d+vh",
+                         "the height does not grow with the viewport")
+        self.assertIn("340px", body,
+                      "340px should stay the floor, so a short screen is "
+                      "no worse off than before")
+
+    def test_the_stacked_canvas_leaves_room_for_the_detail_below_it(self):
+        # In the panel the detail stacks under the canvas, so the canvas
+        # cannot also take the height it takes in the pane: the opened
+        # card then lands past the fold. Found by reading figure 42,
+        # whose own storyboard note claims it shows what a click answers.
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        base = re.search(r"^\.ai-g-wrap\{([^}]*)\}", rules,
+                         re.S | re.M).group(1)
+        stacked = re.search(r"\.ai-g-split\.stacked>\.ai-g-wrap\{([^}]*)\}",
+                            rules, re.S)
+        self.assertTrue(stacked, "no stacked override for the canvas")
+
+        def share(text):
+            found = re.search(r"(\d+)vh", text)
+            self.assertTrue(found, "no viewport share in %r" % text)
+            return int(found.group(1))
+
+        self.assertLess(share(stacked.group(1)), share(base),
+                        "the panel's canvas is as tall as the pane's, so "
+                        "the card opened beside it falls below the fold")
+
+    def test_the_legend_is_drawn_above_the_canvas(self):
+        # The legend is the filter, and with the canvas taking the height
+        # of the region the legend ended up past the bottom of the pane's
+        # scroller -- a half-cut row of checkboxes an operator cannot
+        # reach. Above the canvas it is always in view. Caught by looking
+        # at a screenshot of the real pane, which is the only instrument
+        # for this.
+        from software.tests.test_agent_views import _function
+        draw = _function("drawGraph")
+        self.assertLess(draw.index("graphLegend("), draw.index("split)"),
+                        "the legend is still drawn after the canvas, so "
+                        "the region's height pushes it out of view")
+
+    def test_the_campaign_pane_is_the_dominant_region(self):
+        # The pane is the row above .terminal-split inside the flex column
+        # .terminal-wrap, so its height is the whole argument about which
+        # region is the big one. 190px made it a strip under the toolbar.
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        m = re.search(r"\.ai-pane\{([^}]*)\}", rules, re.S)
+        self.assertTrue(m, "no .ai-pane rule in the sheet")
+        body = m.group(1)
+        self.assertIn("var(--ai-pane-h", body,
+                      "the grip writes --ai-pane-h in pixels and has to "
+                      "keep winning over the default")
+        self.assertNotIn("190px", body,
+                         "the old strip height is still the default")
+        self.assertRegex(body, r"var\(--ai-pane-h,\s*\d+%\)",
+                         "the default should be a share of the region, so "
+                         "the campaign gets the larger part of it")
+
+    def test_the_detail_docks_beside_the_canvas_in_the_pane_only(self):
+        # Region 1 is wide and the world is wider than tall, so a detail
+        # panel under the canvas spends the width that is there and takes
+        # the height that is short. In the status panel there is no width
+        # to spend, so it stacks the way it always did.
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(
+            ["graphLayoutClass"], [],
+            "[graphLayoutClass({panel: false}), graphLayoutClass({panel: true})]")
+        self.assertEqual(out, ["ai-g-split", "ai-g-split stacked"])
+
+    def test_the_canvas_and_its_detail_share_one_container(self):
+        from software.tests.test_agent_views import _function
+        draw = _function("drawGraph")
+        self.assertIn("graphLayoutClass(", draw,
+                      "drawGraph does not ask which arrangement it is in")
+        self.assertNotIn("body.appendChild(detail)", draw,
+                         "the detail still hangs off the view body, so it "
+                         "cannot sit beside the canvas")
+
+    def test_both_arrangements_have_a_rule(self):
+        rules = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        self.assertIn(".ai-g-split{", rules)
+        self.assertIn(".ai-g-split.stacked", rules)
+
+    def test_the_canvas_cite_kinds_are_the_four_the_store_takes(self):
+        # Mirrors queries.CITATION_KINDS, pinned the way TRIAGE_STATUSES
+        # is: a fifth kind added in Python and not here would offer a
+        # citation the service refuses, and a kind dropped here would
+        # make a whole card quietly uncitable.
+        from software.agent.store import queries
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node([], ["GRAPH_CITE_REFS"],
+                           "Object.keys(GRAPH_CITE_REFS)"
+                           ".map(function(k){ return GRAPH_CITE_REFS[k]; })")
+        self.assertEqual(sorted(out), sorted(queries.CITATION_KINDS))
+
+    def test_a_citable_card_names_the_kind_and_the_row_it_cites(self):
+        from software.tests.test_agent_views import _run_in_node
+        nodes = [{"kind": "finding", "detail": {"finding_id": 7}},
+                 {"kind": "task", "detail": {"task_id": 3}},
+                 {"kind": "knock", "detail": {"approval_id": 2}},
+                 {"kind": "detection", "detail": {"score_event_id": 9}}]
+        out = _run_in_node(
+            ["graphCitableRef"], ["GRAPH_CITE_REFS"],
+            "%s.map(graphCitableRef)" % json.dumps(nodes))
+        self.assertEqual(out, [{"kind": "finding", "ref_id": 7},
+                               {"kind": "task", "ref_id": 3},
+                               {"kind": "approval", "ref_id": 2},
+                               {"kind": "score_event", "ref_id": 9}])
+
+    def test_the_branch_that_was_not_taken_cannot_be_cited(self):
+        # The counterfactual carries the approval's id so the detail can
+        # name the fork, but it is not a row. A goal resting on it would
+        # rest on something that never happened -- the one thing this
+        # whole layout may not let an operator do.
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(
+            ["graphCitableRef"], ["GRAPH_CITE_REFS"],
+            "graphCitableRef({kind: \"counterfactual\","
+            " detail: {approval_id: 2, is_row: false}})")
+        self.assertIsNone(out)
+
+    def test_a_card_that_is_not_a_row_of_those_four_offers_nothing(self):
+        from software.tests.test_agent_views import _run_in_node
+        nodes = [{"kind": "run", "detail": {"run_id": 1}},
+                 {"kind": "phase", "detail": {"phase": 2}},
+                 {"kind": "goal", "detail": {"goal_id": 1}},
+                 {"kind": "omitted", "detail": {}}]
+        out = _run_in_node(
+            ["graphCitableRef"], ["GRAPH_CITE_REFS"],
+            "%s.map(graphCitableRef)" % json.dumps(nodes))
+        self.assertEqual(out, [None, None, None, None])
+
+    def test_the_detail_panel_offers_the_cite_control(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("graphCiteControl(", _function("graphDetailFill"),
+                      "a card the store can cite offers no way to cite "
+                      "it, so the canvas is still read-only")
+
+    def test_the_cite_control_offers_the_goals_the_canvas_draws(self):
+        # The goals are already on the canvas as cards, so citing needs
+        # no second request. The honest limit of that: a goal beyond the
+        # cap has no card and cannot be cited here, and the `omitted`
+        # card is what says so.
+        from software.tests.test_agent_views import _function
+        control = _function("graphCiteControl")
+        self.assertIn('"goal"', control,
+                      "the control does not read the goal cards, so it "
+                      "must be fetching a list it does not need")
+
+    def test_a_card_the_store_cannot_cite_still_returns_something_appendable(self):
+        # `box.appendChild(null)` throws, and the cards that reach this
+        # branch are exactly the ones no other test renders: the run, a
+        # phase, the omitted card. Returning null here would break the
+        # detail panel for them and for nothing else -- the quietest
+        # possible shape for a defect.
+        out = _run_with_dom(
+            ["graphCiteControl", "graphCitableRef", "goalShort", "h",
+             "addKids"],
+            ["GRAPH_CITE_REFS", "GOAL_SHORT"],
+            "tree(graphCiteControl({data: {nodes: []}, graph: {busy: {}}},"
+            " {id: \"run-1\", kind: \"run\", detail: {run_id: 1}}))")
+        self.assertIsNotNone(out,
+                             "a non-citable card yields null, which the "
+                             "detail panel then appends")
+
+    def test_the_canvas_citation_carries_the_kind_of_the_card(self):
+        # A task cited as a finding would point goal_citations.ref_id into
+        # the wrong table, where the reader resolves it to somebody
+        # else's row or to nothing at all. The findings band can hardcode
+        # the kind because every row there is a finding; the canvas
+        # cannot, because four kinds of card are citable.
+        from software.tests.test_agent_views import _function
+        writer = _function("graphCite")
+        self.assertIn("graphCitableRef(", writer)
+        self.assertNotIn('kind: "finding"', writer)
 
     def test_both_the_pane_and_the_panel_carry_the_fifth_tab(self):
         from software.tests.test_agent_views import _function
@@ -1807,14 +1998,40 @@ class TestTheGoalsBand(unittest.TestCase):
             " goalBusy: false, goalScope: \"run\", citing: {}}, new El(\"div\")))"
             % (json.dumps(answer), json.dumps(extra)))
 
-    def test_the_findings_tab_carries_a_goals_band(self):
+    def test_the_findings_tab_no_longer_carries_the_whole_band(self):
         from software.tests.test_agent_views import _function
         draw = _function("drawFindings")
-        self.assertIn("goalsBand(", draw)
-        at = draw.index("goalsBand(")
-        self.assertLess(at, draw.index("groupFindings("),
-                        "the band is drawn below the findings list, and "
-                        "a goal is answered while reading them")
+        self.assertNotIn("goalsBand(", draw,
+                         "the list and the writing of a goal moved to the "
+                         "Goals tab; what stays here is the per-row cite "
+                         "control, because a goal is answered while its "
+                         "evidence is being read")
+
+    def test_the_findings_tab_still_reads_the_goals_for_its_cite_control(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("loadGoals(", _function("drawFindings"),
+                      "without the goals the per-row cite control has "
+                      "nothing to offer, and citing silently disappears")
+
+    def test_the_finding_row_still_offers_the_one_click_cite(self):
+        from software.tests.test_agent_views import _function
+        self.assertIn("goalCiteControl(", _function("findingRow"))
+
+    def test_the_goals_tab_prefers_a_freshly_read_answer_over_the_poll(self):
+        # Answering a goal re-reads it through loadGoals, which writes
+        # v.goals. The tab's own poll carries v.data. Drawing v.data
+        # unconditionally would throw the answer away and show the state
+        # the goal had a moment ago.
+        from software.tests.test_agent_views import _run_in_node
+        old = {"goals": [{"id": 1, "state": "open"}]}
+        new = {"goals": [{"id": 1, "state": "met"}]}
+        out = _run_in_node(
+            ["goalsAnswerFor"], [],
+            "[goalsAnswerFor({kind: \"goals\", data: %s, goals: %s}),"
+            " goalsAnswerFor({kind: \"goals\", data: %s, goals: null})]"
+            % (json.dumps(old), json.dumps(new), json.dumps(old)))
+        self.assertEqual(out[0]["goals"][0]["state"], "met")
+        self.assertEqual(out[1]["goals"][0]["state"], "open")
 
     def test_the_band_draws_a_goal_with_its_state_and_its_citations(self):
         answer = _goals_answer(_goal(
@@ -2002,6 +2219,45 @@ class TestTheGoalsBand(unittest.TestCase):
                                 re.sub(r"/\*.*?\*/", "",
                                        AGENT_CSS.read_text(), flags=re.S)))
         self.assertEqual(sorted(worn - styled), [])
+
+
+class TestTheGoalsTab(unittest.TestCase):
+    """A sixth tab, where a goal is defined.
+
+    The band used to sit above the findings list, and the shipped design
+    said why: a goal is answered while its evidence is being read. That
+    reason bought the per-row cite control, which stays. What moves is
+    the list and the writing of a goal, because an operator setting up
+    an engagement's objectives is not reading findings at that moment --
+    they are deciding what the engagement is for.
+    """
+
+    def test_the_sixth_tab_has_a_label_and_a_sentence(self):
+        from software.tests.test_agent_views import _const
+        self.assertIn('goals: "Goals"', _const("TAB_LABELS"))
+        self.assertRegex(_const("TAB_HELP"), r"goals:\s*\"[^\"]{20,}\"")
+
+    def test_the_tab_reads_the_goals_route_for_a_run_and_for_the_store(self):
+        from software.tests.test_agent_views import _run_in_node
+        out = _run_in_node(
+            ["viewRoute"], [],
+            "[viewRoute({rid: 4, kind: \"goals\"}),"
+            " viewRoute({rid: null, kind: \"goals\"})]")
+        self.assertEqual(out, ["goals?run_id=4", "goals"])
+
+    def test_render_view_dispatches_the_sixth_kind(self):
+        from software.tests.test_agent_views import _function
+        render = _function("renderView")
+        self.assertIn('"goals"', render,
+                      "renderView does not name the goals kind, so the "
+                      "tab would fall through to the LLM view")
+
+    def test_both_the_pane_and_the_panel_carry_the_sixth_tab(self):
+        from software.tests.test_agent_views import _function
+        for name in ("viewBar", "viewButtons"):
+            self.assertIn('"goals"', _function(name),
+                          "%s does not offer the goals tab, so a finished "
+                          "run has no route to it" % name)
 
 
 if __name__ == "__main__":

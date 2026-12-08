@@ -1227,10 +1227,10 @@ function onClosePane(){
 // Nothing is placed by timestamp to cover for a missing column, because a
 // view that guessed would be read as one that knew.
 
-const TABS = ["stream", "path", "findings", "llm", "graph"];
+const TABS = ["stream", "goals", "graph", "path", "findings", "llm"];
 
 const TAB_LABELS = {stream: "Stream", path: "Path", findings: "Findings",
-                    llm: "LLM", graph: "Graph"};
+                    llm: "LLM", graph: "Graph", goals: "Goals"};
 
 const TAB_HELP = {
   stream: "every event the campaign emitted, as it arrives",
@@ -1238,6 +1238,7 @@ const TAB_HELP = {
   findings: "every finding with its evidence, its proof basis and your triage",
   llm: "what the model cost, which link answered, and against which budget",
   graph: "the campaign as a canvas: typed cards, labelled edges and the goals you set",
+  goals: "the objectives you set, their state and the rows you cited for them",
 };
 
 // Mirrors queries.TRIAGE_STATUSES. Not a convenience copy: a test
@@ -1314,6 +1315,12 @@ function newView(rid, kind){
 }
 
 function viewRoute(v){
+  // The goals are not a per-campaign read model like the others: one goal
+  // can outlive any campaign, so its route takes the run as a filter
+  // rather than owning it as a path segment. No run means the whole
+  // engagement's, which is the only place an engagement goal can be read
+  // on its own.
+  if(v.kind === "goals") return v.rid == null ? "goals" : "goals?run_id=" + v.rid;
   // The cross-run path is the run index: a path drawn through every run in
   // the store at once would be a shape nobody can read, and what the
   // operator wants there is which run to open.
@@ -1423,6 +1430,7 @@ function renderView(v, host){
   if(v.kind === "path") drawPath(v, body);
   else if(v.kind === "findings") drawFindings(v, body, host);
   else if(v.kind === "graph") drawGraph(v, body, host);
+  else if(v.kind === "goals") drawGoals(v, body, host);
   else drawLlm(v, body, host);
 }
 
@@ -1440,7 +1448,7 @@ function viewBar(v, host){
       v.graph = newGraphState();
       markTabs(host, kind);
       loadView(v, host).catch(report);
-    }, ["path", "findings", "llm", "graph"]));
+    }, ["goals", "graph", "path", "findings", "llm"]));
     bar.appendChild(h("button", {class: "ai-btn-inline", type: "button",
       text: "Refresh", title: "Read the campaign store again",
       onclick: function(){
@@ -1735,6 +1743,11 @@ function svgEl(tag, attrs, text){
   return el;
 }
 
+function graphLayoutClass(v){
+  // A row where there is width to spend, a column where there is not.
+  return v.panel ? "ai-g-split stacked" : "ai-g-split";
+}
+
 function drawGraph(v, body, host){
   const layout = v.data;
   const g = v.graph;
@@ -1759,11 +1772,20 @@ function drawGraph(v, body, host){
   const miniBox = h("div", {class: "ai-mini"});
   miniBox.appendChild(mini);
   wrap.appendChild(miniBox);
-  body.appendChild(wrap);
 
+  // The canvas and the open card's detail share one container, which is a
+  // row in the pane and a column in the panel. graphLayoutClass is the
+  // whole decision, so a test can hold it without a browser.
+  //
+  // The legend goes above them, not below: it is the filter, and once the
+  // canvas takes the height of the region a legend underneath lands past
+  // the bottom of the pane's scroller as a half-cut row of checkboxes.
   const detail = h("div", {class: "ai-g-detail"});
+  const split = h("div", {class: graphLayoutClass(v)});
+  split.appendChild(wrap);
+  split.appendChild(detail);
   body.appendChild(graphLegend(v, host));
-  body.appendChild(detail);
+  body.appendChild(split);
 
   // The elements the repaint writes into. Held on the view's state for
   // the same reason the transform is: the poll rebuilds this host, and a
@@ -2036,6 +2058,87 @@ function graphNode(v, id){
   return null;
 }
 
+// Which id a card carries decides what a goal citing it would be citing.
+// Mirrors queries.CITATION_KINDS; a test compares the two, so a fifth
+// kind added in Python and not here fails the suite rather than offering
+// a citation the service refuses.
+//
+// Keyed by the id field rather than by the node kind on purpose: an
+// `odd-finding` carries `finding_id` and a `decision` carries
+// `approval_id`, so both become citable without being named twice.
+const GRAPH_CITE_REFS = {finding_id: "finding", task_id: "task",
+                         approval_id: "approval",
+                         score_event_id: "score_event"};
+
+function graphCitableRef(node){
+  const d = (node && node.detail) || {};
+  // The branch that was not taken carries the approval's id so its card
+  // can name the fork, and it is not a row. A goal resting on it would
+  // rest on something that never happened.
+  if(d.is_row === false) return null;
+  const field = Object.keys(GRAPH_CITE_REFS).filter(function(name){
+    return d[name] != null;
+  })[0];
+  if(!field) return null;
+  return {kind: GRAPH_CITE_REFS[field], ref_id: d[field]};
+}
+
+// The goals are already on the canvas as cards, so citing one needs no
+// second request. The honest limit: a goal past the cap has no card and
+// cannot be cited here, which is what the `omitted` card says.
+function graphCiteControl(v, node){
+  const row = h("div", {class: "ai-g-cite"});
+  const ref = graphCitableRef(node);
+  // Not every card is a row the store can cite: the run, a phase, the
+  // omitted card, the branch not taken. Those get an empty container
+  // rather than a null the detail panel would try to append, and rather
+  // than a sentence telling an operator something they never asked.
+  if(!ref) return row;
+  const goals = ((v.data && v.data.nodes) || []).filter(function(n){
+    return n.kind === "goal";
+  });
+  if(!goals.length){
+    row.appendChild(h("p", {class: "ai-note",
+      text: "No goal is drawn here, so there is nothing to cite this "
+            + "card for. A goal is written on the Goals tab."}));
+    return row;
+  }
+  row.appendChild(h("span", {class: "ai-note",
+                             text: "cite this " + ref.kind + " for:"}));
+  goals.forEach(function(goal){
+    const d = goal.detail || {};
+    row.appendChild(h("button", {type: "button", class: "ai-goal-state",
+      text: goalShort(goal.title), title: "Cite this card for \u201C"
+        + (goal.title || "") + "\u201D",
+      disabled: !!v.graph.busy[node.id],
+      onclick: function(){ graphCite(v, node, d.goal_id, goal.title)
+                             .catch(report); }}));
+  });
+  return row;
+}
+
+async function graphCite(v, node, goalId, said){
+  const ref = graphCitableRef(node);
+  if(!ref || goalId == null) return;
+  v.graph.busy[node.id] = true;
+  graphDetailFill(v);
+  const r = await aiCall("goals/" + goalId + "/cite", {
+    method: "POST",
+    body: JSON.stringify({kind: ref.kind, ref_id: ref.ref_id})});
+  delete v.graph.busy[node.id];
+  if(r.ok && (r.data == null || typeof r.data === "object")){
+    notify("success", "Cited",
+           goalShort(said) + " \u2190 " + ref.kind + " " + ref.ref_id, 3000);
+    // The `cites` edge and the goal's own count both come from the
+    // layout, so the drawing has to be read again for either to move.
+    v.goals = null;
+    await loadView(v, v.graph.el ? v.graph.el.host : null);
+    return;
+  }
+  notify("error", "Cite failed", reasonOf(r), 7000);
+  graphDetailFill(v);
+}
+
 function graphDetailFill(v){
   const el = v.graph.el;
   if(!el || !el.detail) return;
@@ -2075,6 +2178,7 @@ function graphDetailFill(v){
   }
   if(node.gap) box.appendChild(gapNote(v.data, node.gap));
   if(node.kind === "goal") box.appendChild(graphGoalControls(v, node));
+  else box.appendChild(graphCiteControl(v, node));
   if(node.kind === "elsewhere" && d.run_id != null){
     box.appendChild(h("button", {class: "ai-btn-inline", type: "button",
       text: "Open run " + d.run_id,
@@ -2598,6 +2702,20 @@ function goalsBand(v, host){
   return box;
 }
 
+function goalsAnswerFor(v){
+  // Two readers fill the same shape from the same route, and the fresher
+  // one wins. `v.data` is the tab's poll; `v.goals` is what loadGoals
+  // wrote after the operator answered a goal, cited a row or deleted
+  // one. Drawing the poll unconditionally would show the state the goal
+  // held a moment ago and make the answer look lost.
+  return v.goals || v.data;
+}
+
+function drawGoals(v, body, host){
+  v.goals = goalsAnswerFor(v);
+  body.appendChild(goalsBand(v, host));
+}
+
 function goalRow(v, host, goal){
   const busy = !!v.citing[goal.id];
   const cites = goal.citations || [];
@@ -2912,10 +3030,11 @@ function drawFindings(v, body, host){
   const shown = all.filter(function(row){
     return findingMatches(row, v.filter);
   });
-  // Above the list, because a goal is answered while the evidence for it
-  // is being read. Its own route, fetched once per view.
+  // The goals are read here too, though the band itself now lives on its
+  // own tab: the per-row cite control needs them, because a goal is
+  // answered while the evidence for it is being read, and that one click
+  // was the whole reason the band ever sat above this list.
   if(v.goals === null && !v.goalBusy) loadGoals(v, host).catch(report);
-  body.appendChild(goalsBand(v, host));
   body.appendChild(findingControls(v, host, all, shown));
   if(v.data.capped){
     body.appendChild(h("div", {class: "ai-gap"}, h("b", {text: "capped"}),
@@ -3416,7 +3535,7 @@ function viewButtons(rid){
   // move it. A test reads the same attributes.
   return h("span", {class: "ai-v-buttons",
                     "data-run": rid == null ? "all" : String(rid)},
-    ["path", "findings", "llm", "graph"].map(function(kind){
+    ["goals", "graph", "path", "findings", "llm"].map(function(kind){
       return h("button", {class: "ai-btn-inline", type: "button",
         "data-view": kind,
         text: TAB_LABELS[kind], title: TAB_HELP[kind],
