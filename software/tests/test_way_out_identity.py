@@ -461,7 +461,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 # address" and "it took it and could not be given an
                 # IPv4 address" -- and the deadline's record said the
                 # first about the second.
-                self._mac_moved = False
+                self._rules_applied = False
                 log.append(config)
                 case.last = self
 
@@ -520,7 +520,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 if self._running:
                     self._rewrite_attempted = True
                     self._installed = True
-                    self._mac_moved = True
+                    self._rules_applied = True
                     self._phase = "spoofed"
 
             def become_active(self):
@@ -533,7 +533,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 if self._running:
                     self._rewrite_attempted = True
                     self._installed = True
-                    self._mac_moved = True
+                    self._rules_applied = True
                     self._phase = "active"
 
             def become_active_as(self, mac):
@@ -541,7 +541,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self.victim_mac = mac
                 self._rewrite_attempted = True
                 self._installed = True
-                self._mac_moved = True
+                self._rules_applied = True
                 self._phase = "active"
 
             def stop(self):
@@ -1159,7 +1159,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                          "this case is only the one it is for while the "
                          "refused path ends where `stop()` leaves it")
         detail = self.request()["detail"]
-        self.assertIn("would not take its address", detail)
+        self.assertIn("refused before it wrote any rule", detail)
         self.assertNotIn("never spoke", detail)
 
     def test_a_mac_that_did_move_is_recorded_as_having_moved(self):
@@ -1198,8 +1198,8 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertFalse(record.get("started"),
                          "a sequence that never got an address was recorded "
                          "as a take")
-        self.assertIn("did wear the host's MAC", detail)
-        self.assertIn("seen a second MAC on this port", detail)
+        self.assertIn("the rewrite rules went in", detail)
+        self.assertIn("under the host's MAC", detail)
         self.assertNotIn("nothing was rewritten", detail)
         self.assertNotIn("never spoke", detail)
         self.assertNotIn("did not reach the rewrite rules", detail)
@@ -1239,7 +1239,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         detail = self.request()["detail"]
         self.assertIn("did not reach the rewrite rules", detail)
         self.assertNotIn("never spoke", detail)
-        self.assertNotIn("would not take its address", detail)
+        self.assertNotIn("refused before it wrote any rule", detail)
 
     def test_a_restore_that_fails_does_not_erase_what_was_recorded(self):
         # The record says the identity *was* taken, which is a fact about

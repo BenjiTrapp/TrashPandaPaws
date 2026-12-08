@@ -552,35 +552,69 @@ the state directory and `software/main.py` polls it.
 - **Not offered at all without a fresh scout document**, because that is where
   the pre-spent fact lives. The safe answer to an unknown is not to make the
   one irreversible move.
-- **The gateway has to be *proved*, and without a proof there is no
-  static route.** Learning the host's MAC from a SYN is one thing;
-  deciding which MAC is the *router* is another, and seven review
-  rounds each found a way to get it wrong — a positional ARP read, a
-  derived `/0`, a SYN-ACK taken for the host's own SYN, no test that
-  the frame had left the segment, "a public address means it left"
-  (false wherever public IPv4 is routed on the access VLAN), and "the
-  last address that MAC claimed", which a router doing proxy ARP makes
-  the *proxied* address. Each was right for the topologies measured
-  and wrong for the next one found, and the cost of being wrong is the
-  whole one-shot: measured on a real bridge, `default via <a
-  colleague's workstation>` at 100% packet loss, with the switch having
-  already seen the authenticated host's MAC move.
+- **The route and the mask come from DHCP, and nothing else on the wire
+  is believed.** Learning the host's MAC is one thing; deciding which
+  MAC is the *router* is another, and **seven** review rounds each
+  found a way to get it wrong — a positional ARP read, a derived `/0`,
+  a SYN-ACK taken for the host's own SYN, no test that the frame had
+  left the segment, "a public address means it left" (false wherever
+  public IPv4 is routed on the access VLAN), "the last address that MAC
+  claimed" (which proxy ARP forges), and finally a pair of proofs:
+  "two or more distinct destinations through one MAC" and "owns an
+  address that is none of them". Both of those fall to an ordinary file
+  server with an IP alias — Linux picks the *primary* address for its
+  ARP, and a host talking to two of a server's service addresses gives
+  two destinations through one MAC. Measured end to end on a real
+  bridge, the file server became the gateway and `ping` through it was
+  **100% packet loss**.
 
-  So the wire now has to state it. Two readings count, either one
-  sufficient: the same MAC carried this host's traffic to **two or more
-  different destinations** — a router is the next hop for everything
-  off-segment, a peer only for itself — or it **owns** an address that
-  is none of those destinations, read from an ARP request's `tell`,
-  which is the one field that can only be the sender's own. A reply is
-  not read as a claim, because that is exactly what proxy ARP forges.
-  Anything else is refused *by name* in the journal, no gateway is
-  reported, and `configure_network` asks DHCP — where the server states
-  the router in option 3, the only authoritative answer a device on a
-  wire can get. If DHCP fails too, the sequence tears itself down
-  rather than installing a route it cannot justify. The host's own
-  address is held to the same standard: a `tell` first, a reply only
-  when that MAC answered for exactly one address in the whole window,
-  because a workstation running a VM bridge proxy-ARPs too.
+  The reason is structural, and it is why there is no eighth attempt: a
+  capture of ARP and TCP cannot determine the host's **netmask**, so
+  "off-segment" is undecidable from it. The DHCP server states the
+  router in option 3 and the mask in option 1 — a statement by the
+  network about itself, and the only one a device on a wire can get. If
+  DHCP fails, `configure_network` answers False and the sequence tears
+  itself down rather than installing a route it cannot justify.
+
+  The host's own address is read from **the source address of its own
+  IP packets**, which cannot be anything else. It used to come from
+  ARP's `tell`, called "its own address by definition": Linux's default
+  `arp_announce = 0` is documented as "use any local address,
+  configured on any interface", and measured, a host put `192.168.50.5`
+  from a `dummy0` in a `tell` while its address on this segment was
+  `10.20.3.57`.
+- **The authenticated host keeps its network, and for thirty commits it
+  did not.** This rung used to put the host's MAC on the bridge. A
+  Linux bridge delivers frames addressed to its *own* MAC up the local
+  stack and never forwards them, so every unicast frame for the host
+  was swallowed by the implant — measured with only that one change and
+  every rule table empty: **0%** packet loss with the implant's own MAC
+  on the bridge, **100%** with the host's, 0% again when it was put
+  back, and the kernel saying `br0: received packet on d0 with own
+  address as source address`. EAPOL is a group address and still
+  crossed, so the host stayed *authenticated* and became unreachable:
+  on an IP phone with a daisy-chained PC, a help-desk ticket within
+  minutes, which is the loudest outcome the one irreversible rung has.
+
+  Six rules do the job without it. Outbound, two `ebtables -t nat
+  POSTROUTING … snat --to-source <host MAC>` rewrite this implant's own
+  frames, and two `arptables … mangle --mangle-mac-s <host MAC>` do the
+  same for ARP — so the switch sees **one** MAC on the port and the
+  router learns this implant's address at it. Inbound, two `ebtables -t
+  nat PREROUTING … dnat` keyed on **this implant's own IPv4 address**,
+  one for IPv4 and one for ARP, hand those frames back to the bridge;
+  the host's traffic carries a different address and is never matched.
+  Measured end to end with a real DHCP server: implant 0% packet loss,
+  host 0% packet loss, and the router's neighbour table holding one MAC
+  for two addresses. Both inbound rules are needed — with only the
+  IPv4 one the implant's own ARP resolution went to the host and the
+  ping was 100% loss.
+
+  So this rung no longer shares the host's IPv4 address, and the three
+  `iptables -t nat … SNAT` rules that did are gone with it. It takes a
+  lease of its own, as the host's MAC. What a defender sees is one MAC
+  answering for two addresses — `arpwatch` territory rather than a
+  port-security violation.
 - **A sequence that misses its four-minute deadline is stopped, not left
   running.** It is a thread inside a bounded capture at that point, and a
   device slow enough to miss the deadline reaches the rewrite rules

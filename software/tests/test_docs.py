@@ -4228,24 +4228,44 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "the %s `output … -j drop`" % words[count],
                    "the page counts the drop rules the sequence installs "
                    "(%d)" % count)
-        self.claim("the gateway has to be *proved*",
-                   "without a proof there is no\n  static route",
-                   "that an unproven gateway is not installed")
-        self.claim("two or more\n  different destinations",
-                   "a router is the next hop for everything",
-                   "the first of the two proofs")
-        self.claim("read from an arp request's `tell`",
-                   "the one field that can only be the sender's own",
-                   "the second of the two proofs")
-        self.denies("a reply is\n  not read as a claim",
-                    "may be read as a claim",
-                    "that a proxy-ARP reply is not evidence of ownership")
-        self.claim("anything else is refused *by name* in the journal",
-                   "asks dhcp",
-                   "what happens when the wire proves nothing")
-        self.claim("the host's own\n  address is held to the same standard",
-                   "answered for exactly one address",
-                   "when a reply may name the host's address")
+        # **The route, the mask, and why there is no eighth attempt.**
+        # Seven review rounds each defeated the test for "which MAC
+        # forwards", and the reason is that the capture cannot
+        # determine the netmask -- so the page has to say that the
+        # network states these and the rung does not work them out.
+        self.claim("the route and the mask come from dhcp",
+                   "nothing else on the wire\n  is believed",
+                   "that the router is not read from the capture")
+        self.claim("the reason is structural",
+                   "cannot determine the host's **netmask**",
+                   "why there is no eighth discriminator")
+        self.claim("the dhcp server states the\n  router in option 3",
+                   "the only one a device on a wire can get",
+                   "where the route and the mask come from")
+        self.claim("the host's own address is read from **the source "
+                   "address of its own\n  ip packets**",
+                   "cannot be anything else",
+                   "where the host's own address comes from")
+        # **And that the host keeps its network**, which is the one
+        # thing an operator on an IP phone with a daisy-chained PC
+        # notices within minutes.
+        self.claim("the authenticated host keeps its network",
+                   "for thirty commits it\n  did not",
+                   "that the rung no longer takes the host off the air")
+        self.claim("a linux bridge delivers frames addressed to its *own* "
+                   "mac up the local\n  stack",
+                   "never forwards them",
+                   "why putting the host's MAC on the bridge cut it off")
+        self.claim("inbound, two `ebtables -t\n  nat prerouting … dnat` "
+                   "keyed on **this implant's own ipv4 address**",
+                   "the host's traffic carries a different address and is "
+                   "never matched",
+                   "how the inbound half is separated without stealing "
+                   "the host's frames")
+        self.claim("so this rung no longer shares the host's ipv4 address",
+                   "the three\n  `iptables -t nat … snat` rules that did "
+                   "are gone with it",
+                   "that the two no longer share one address")
         self.claim("tears down only",
                    "a sequence that refused already put itself back",
                    "that the deadline undoes only what is installed now")

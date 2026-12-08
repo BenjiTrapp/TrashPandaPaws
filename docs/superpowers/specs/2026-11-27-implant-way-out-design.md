@@ -342,9 +342,15 @@ part of the rung, not a follow-up.
 
 **4. Take an identity — which already exists.** `software/nac_bypass.py`
 does exactly this, in three phases: forward EAPOL so the downstream device
-stays authenticated, learn its MAC, IP and the gateway's MAC from the
-bridge, then originate the implant's own traffic under that identity while
-still forwarding the victim's. It ships `enabled: false`
+stays authenticated, learn its MAC and its IPv4 address from one frame of
+its own traffic, then originate the implant's own traffic under that MAC
+while still forwarding the victim's. (The gateway was in this sentence and
+is not any more: a capture cannot determine the host's netmask, so seven
+review rounds each defeated the test for "which MAC forwards" — the router
+comes from DHCP option 3. And the implant takes a lease of its own rather
+than sharing the host's address, because putting the host's MAC on the
+bridge to separate the two at L2 took the host off the network entirely,
+measured at 100% packet loss.) It ships `enabled: false`
 (`configs/raccoon.yaml:15-18`) and is started as a component of `main.py`.
 
 So rung 4 is **a trigger, not an implementation**. The predecessor design

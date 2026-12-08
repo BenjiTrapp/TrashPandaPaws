@@ -236,15 +236,15 @@ def way_out_identity_poller(config):
     #
     # **Larger than the sequence's own worst case, which it was not.**
     # The steps are fixed by `nac_bypass`'s own caps and do not grow
-    # with `discovery_timeout`: 10 s for the 802.1X pause, up to 30 s
-    # for the SYN capture, up to 60 s for the ARP capture, and up to
-    # `_NAC_DHCP_TIMEOUT` = 90 s for `dhclient -1` -- **190 s**. This
-    # was 180, so the poller recorded a failure while the sequence was
-    # still running, which is the same species as writing a success
-    # while it still was. Measured: a quiet host on a real bridge took
-    # 90 s in discovery alone once the SYN capture went to ten frames.
-    # `test_nac_bypass` computes the sum from those constants and fails
-    # if this stops covering it.
+    # with `discovery_timeout`: `_NAC_AUTH_PAUSE` = 10 s for the 802.1X
+    # pause, up to 30 s for the SYN capture, and up to
+    # `_NAC_DHCP_TIMEOUT` = 90 s for `dhclient -1` -- **130 s**. It was
+    # 180 against a sum of 190, so the poller recorded a failure while
+    # the sequence was still running, which is the same species as
+    # writing a success while it still was; the 60-second ARP capture
+    # has since gone with the gateway arm it fed. `test_nac_bypass`
+    # computes the sum from those constants and fails if this stops
+    # covering it.
     _SEQUENCE_DEADLINE = 240
 
     def poll():
@@ -386,29 +386,26 @@ def way_out_identity_poller(config):
         # teardown does not overwrite: it is set where the host is
         # discovered and nothing clears it.
         phase = getattr(bypass, "_phase", "?")
-        if getattr(bypass, "_mac_moved", False):
-            # **The MAC really moved, which is not the same failure.**
-            # This arm read `_rewrite_attempted`, which is set *before*
-            # the MAC read-back and so covers both "the bridge refused
-            # the address" and "the bridge took it and then could not be
-            # given an IPv4 address to use it with". Measured through
-            # the real sequence on a real bridge with no DHCP server:
-            # the record said "the bridge would not take its address, so
-            # nothing was rewritten" while the journal two screens above
-            # said `Bridge MAC spoofed to <host>` and five
-            # ebtables/arptables rules had gone in and come back out.
-            # Both halves false, in the one durable statement about an
-            # irreversible move -- so whoever recovers the device is
-            # told the port never saw a second MAC and does not look for
-            # the latch, the port-security violation or the switch's
-            # MAC-move event that really happened.
-            why = ("the bridge did wear the host's MAC and could not be "
-                   "given an address to use it with, so the switch has "
-                   "seen a second MAC on this port and the rewrite rules "
-                   "were put back")
+        if getattr(bypass, "_rules_applied", False):
+            # **The rules really went in, which is not the same
+            # failure.** This arm read `_rewrite_attempted`, which is
+            # set before any rule is installed and so covers both "the
+            # sequence refused before it wrote anything" and "six rules
+            # went in and DHCP then gave the bridge no address".
+            # Measured through the real sequence on a real bridge: the
+            # record said "nothing was rewritten" while the journal two
+            # screens above named the rules that had gone in and come
+            # back out. Both halves false, in the one durable statement
+            # about this rung -- so whoever recovers the device is told
+            # the port never saw this implant's frames under the host's
+            # MAC.
+            why = ("the rewrite rules went in, so the switch has seen "
+                   "this implant's frames under the host's MAC, and then "
+                   "DHCP gave the bridge no address to use them with: the "
+                   "rules were put back")
         elif getattr(bypass, "_rewrite_attempted", False):
-            why = ("the host was found and the bridge would not take its "
-                   "address, so nothing was rewritten")
+            why = ("the host was found and the sequence refused before it "
+                   "wrote any rule, so nothing was rewritten")
         elif getattr(bypass, "victim_mac", None):
             why = ("the host was found and the sequence did not reach the "
                    "rewrite rules, so the bridge was never asked for its "
