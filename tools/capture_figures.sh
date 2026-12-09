@@ -14,6 +14,7 @@
 #   tools/capture_figures.sh views-gif  the same walk as a GIF
 #   tools/capture_figures.sh graph      one campaign as a graph, from its rows
 #   tools/capture_figures.sh canvas     the Graph tab, with two goals on it
+#   tools/capture_figures.sh goals-gif  the goals reaching the campaign, as a GIF
 #
 # Why a script rather than a note: the order matters and two of the
 # mistakes cost a capture run each.
@@ -47,7 +48,7 @@ WHICH="${1:-both}"
 # the run does nothing. Only the canvas target writes goals, and it
 # writes them before the campaign starts; `start_stack` empties the store
 # first, so the first goal the board writes is id 1.
-if [ "$WHICH" = "canvas" ]; then
+if [ "$WHICH" = "canvas" ] || [ "$WHICH" = "goals-gif" ]; then
   WORK="${CAPTURE_WORK:-/tmp/raccoon-figures-canvas}"
   C2_PORT="${C2_PORT:-18910}"
   AGENT_PORT="${AGENT_PORT:-18911}"
@@ -339,4 +340,30 @@ if [ "$WHICH" = "canvas" ]; then
   cp "$WORK/agent_graph/42_agent_graph.png" \
      docs/screenshots/42_agent_graph.png
   echo "  wrote docs/screenshots/42_agent_graph.png"
+fi
+
+if [ "$WHICH" = "goals-gif" ]; then
+  # The round the goals reach the campaign, in motion. A GIF rather than
+  # stills because what it has to show is an *order*: the goals are
+  # written before the run exists, so the brief can quote them and a task
+  # can name one -- and a still of the finished canvas cannot say which
+  # came first.
+  #
+  # Its own board rather than frames on `canvas`: that one is a single
+  # photograph with no caption bar, and this walk has fifteen screens and
+  # needs the captions to carry the one distinction the round is about.
+  # It shares the canvas target's ports and work directory, because it
+  # runs the same campaign with the same two goals written first.
+  echo "== the goals reaching the campaign, as a GIF =="
+  start_stack
+  rm -rf "$WORK/agent_goals_gif"
+  python3 tools/capture_sequence.py \
+      --url "http://127.0.0.1:$C2_PORT/" \
+      --storyboard tools/storyboards/agent_goals_gif.json \
+      --out-dir "$WORK/agent_goals_gif" \
+      --set "BEACON_ID=$BEACON" --set "TOKEN=$TOKEN" --set "RUN_ID=1" \
+      --width 1440 --height 900 --scale 2
+  python3 tools/make_gif.py --manifest "$WORK/agent_goals_gif/frames.txt" \
+      --out docs/screenshots/agent_goals.gif \
+      --width "$WIDTH" --colours "$COLOURS"
 fi

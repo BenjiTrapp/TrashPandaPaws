@@ -9,7 +9,7 @@
   <a href="https://benjitrapp.github.io/trashpandapaws-network-implant/"><img src="https://img.shields.io/badge/write--up-the%20why%20behind%20it-ff8c00?logo=jekyll&logoColor=white" alt="Write-up"></a>
   <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%204%20%7C%20CM4-c51a4a?logo=raspberrypi&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/OS-ParrotOS%20ARM64-00e5ff?logo=linux&logoColor=white" alt="OS">
-  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-44%20stills%20%2B%203%20GIFs-blueviolet" alt="C2 Demo"></a>
+  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-44%20stills%20%2B%204%20GIFs-blueviolet" alt="C2 Demo"></a>
   <img src="https://img.shields.io/badge/transport-HTTPS%20%7C%20DNS%20%7C%20SMB%20%7C%20QUIC%20%7C%20gsocket-blue" alt="Transports">
   <img src="https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen" alt="No Dependencies">
   <img src="https://img.shields.io/badge/license-use%20responsibly-red" alt="License">
@@ -925,6 +925,18 @@ says the tool is absent, and the CI job for that architecture goes red.
   <sub>A campaign that actually ran: the <code>approvals</code> row behind this reads
   <code>exploit_known_poc / refused / operator</code>, and the knock card shows the
   arithmetic that produced it.</sub>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/agent_goals.gif" alt="Two goals written before the campaign, quoted to it, and read back with the tasks dispatched for each" width="820">
+</p>
+
+<p align="center">
+  <sub>And the goals: written <em>before</em> the run exists, quoted to the campaign as
+  your statement of what it is for and never as permission, then read back with the
+  tasks the orchestrator dispatched for each — kept apart from the rows you cited,
+  because one is its account of its own work and the other is your word.
+  <code>met</code> is still yours, and no tool can write it.</sub>
 </p>
 
 

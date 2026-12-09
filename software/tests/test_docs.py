@@ -4843,8 +4843,6 @@ class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
         self.assertIn("screenshots/agent_views.gif", self.demo)
         self.assertTrue(
             (root / "docs" / "screenshots" / "agent_views.gif").is_file())
-        self.assertIn("three figures", self.demo,
-                      "the intro still counts two GIFs")
         self.assertIn("views-gif", self.demo)
         board = root / "tools" / "storyboards" / "agent_views_gif.json"
         self.assertTrue(board.is_file())
@@ -4856,6 +4854,76 @@ class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
         # Every photographed frame carries a caption: a GIF of this length
         # with silent frames is a GIF nobody can follow.
         self.assertEqual([s for s in shot if not s.get("caption")], [])
+
+    def test_the_intro_counts_the_gifs_the_page_actually_embeds(self):
+        """The heading's own number, against the embeds under it.
+
+        This was `assertIn("three figures", demo)`, and when a fourth GIF
+        arrived it kept passing -- on a sentence 1,700 lines further down
+        that counts the three *stills* of the views section. A pin that
+        can be satisfied by an unrelated sentence is not holding the
+        thing it names, so the count is derived instead.
+        """
+        root = Path(__file__).resolve().parents[2]
+        embedded = re.findall(r"screenshots/([\w-]+\.gif)", self.demo)
+        unique = sorted(set(embedded))
+        self.assertTrue(unique, "the tour embeds no GIF at all")
+        for name in unique:
+            with self.subTest(gif=name):
+                self.assertTrue(
+                    (root / "docs" / "screenshots" / name).is_file(),
+                    "the tour embeds a GIF that is not in the repository")
+        words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+                 6: "six"}
+        heading = [line for line in self.demo.splitlines()
+                   if line.startswith("## The whole thing, in ")]
+        self.assertEqual(len(heading), 1, "the tour has no intro heading")
+        self.assertIn("in %s figures" % words[len(unique)], heading[0],
+                      "the page embeds %d GIFs (%s) and the intro reads %r"
+                      % (len(unique), ", ".join(unique), heading[0].strip()))
+        # And every GIF in the directory is embedded, so one that was shot
+        # and never referenced does not sit there unread.
+        on_disk = sorted(
+            p.name for p in (root / "docs" / "screenshots").glob("*.gif"))
+        self.assertEqual(unique, on_disk,
+                         "a GIF in docs/screenshots is not embedded by the "
+                         "tour, or the tour embeds one that is not there")
+
+    def test_the_goals_gif_is_embedded_and_its_board_walks_the_round(self):
+        """The fourth GIF: the order the round turns on.
+
+        A still of the finished canvas cannot say which came first, and
+        the order is the whole point -- the goals exist before the run, so
+        the brief can quote them and a task can name one. So the board is
+        held on the two things that make it that walk: it writes its goals
+        before it starts the campaign, and every frame it shoots carries a
+        caption.
+        """
+        root = Path(__file__).resolve().parents[2]
+        self.assertIn("screenshots/agent_goals.gif", self.demo)
+        self.assertTrue(
+            (root / "docs" / "screenshots" / "agent_goals.gif").is_file())
+        self.assertIn("goals-gif", self.demo)
+        self.assertIn("goals-gif",
+                      (root / "tools" / "capture_figures.sh").read_text(),
+                      "capture_figures.sh has no target for the goals GIF")
+        board = root / "tools" / "storyboards" / "agent_goals_gif.json"
+        self.assertTrue(board.is_file(),
+                        "the fourth GIF has no storyboard, so nobody can "
+                        "shoot it again")
+        steps = json.loads(board.read_text())
+        shot = [s for s in steps if s.get("shoot", True)]
+        self.assertGreaterEqual(len(shot), 12)
+        self.assertEqual([s for s in shot if not s.get("caption")], [])
+        wrote = [i for i, s in enumerate(steps)
+                 if "Add a goal" in (s.get("js") or "")]
+        started = [i for i, s in enumerate(steps)
+                   if "/Unleash/.test" in (s.get("js") or "")]
+        self.assertEqual(len(wrote), 2)
+        self.assertEqual(len(started), 1)
+        self.assertLess(max(wrote), started[0],
+                        "the board writes a goal after the campaign has "
+                        "started, so no task of it could have named one")
 
 
 class TestTheCampaignGraphDrawsWhatTheRowsSay(unittest.TestCase):

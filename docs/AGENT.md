@@ -1398,6 +1398,18 @@ when none were. A sentence under the table says how many of the goals in
 scope the campaign worked on at all, because that is the question the
 column exists to answer.
 
+**Seeing it happen.** `tools/capture_figures.sh goals-gif` walks the whole
+round against a real stack and writes
+`docs/screenshots/agent_goals.gif` — sixteen captioned screens, from the
+empty Goals band through the two goals going in *before* any run exists,
+the gate asking exactly as it would with no goal set, the read-back with
+the dispatched tasks beside the citations, the Path row, the legend's two
+switches and the two cards that say which record is whose. A GIF rather
+than a still because what it has to show is an **order**: a task can only
+name a goal the brief already carried, and no photograph of a finished
+canvas can say which came first. It is the fourth figure at the top of
+[`docs/C2_DEMO.md`](C2_DEMO.md).
+
 ### The eye, the toggle and the arrangements
 
 The strip is the quick way between seven views for someone who knows the
