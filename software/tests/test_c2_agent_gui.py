@@ -1216,16 +1216,38 @@ class TestTheGraphDrawList(unittest.TestCase):
             self.assertRegex(edge["d"], r"^M[-\d.]+ [-\d.]+ C")
 
     def test_switching_a_family_off_strands_exactly_the_right_nodes(self):
+        """Only what the switched-off family was the last way to reach.
+
+        `cites` used to be the only edge arriving at a goal, so hiding it
+        stranded every goal and every stub. A goal a task was dispatched
+        for is now also reached by a `served` edge, and it stays lit --
+        which is the point of the two being two families. They are
+        different claims, and hiding the operator's citations must not
+        hide what the orchestrator's own record still says.
+        """
         stranded = set(self.run_js('graphStranded(%s, {"cites": true})'
                                    % json.dumps(self.layout)))
+        served = {edge["to"] for edge in self.layout["edges"]
+                  if edge["family"] == "served"}
+        self.assertTrue(served, "the fixture draws no served edge, so this "
+                                "asserts nothing about the two families")
         expected = {node["id"] for node in self.layout["nodes"]
-                    if node["kind"] in ("goal", "elsewhere")}
+                    if node["kind"] in ("goal", "elsewhere")} - served
         self.assertEqual(stranded, expected)
         drawn = self.draw('{off: {"cites": true}}')
         self.assertEqual({n["id"] for n in drawn["nodes"] if n["dim"]},
                          expected)
         self.assertEqual([e for e in drawn["edges"]
                           if e["family"] == "cites"], [])
+
+    def test_switching_both_goal_families_off_strands_every_goal(self):
+        stranded = set(self.run_js(
+            'graphStranded(%s, {"cites": true, "served": true})'
+            % json.dumps(self.layout)))
+        self.assertEqual(
+            stranded,
+            {node["id"] for node in self.layout["nodes"]
+             if node["kind"] in ("goal", "elsewhere")})
 
     def test_switching_everything_off_leaves_the_run_and_the_authorisation(self):
         off = {family["id"]: True for family in self.layout["families"]}
@@ -1635,6 +1657,82 @@ class TestTheGraphTab(unittest.TestCase):
         self.assertIn("setGoalState(", detail)
         self.assertIn("goalWrite(", _function("setGoalState"))
 
+    def test_the_goal_card_no_longer_claims_the_model_is_not_told(self):
+        """The canvas's own copy of the sentence this round moved.
+
+        The claim was in two places on this page -- the Goals band and
+        this panel -- and a round that moved one and left the other would
+        have the canvas contradicting the campaign's own brief.
+        """
+        from software.tests.test_agent_views import _function
+        detail = _function("graphGoalControls")
+        self.assertNotIn("never told", detail)
+        self.assertIn("no tool can write it", detail)
+
+    def test_the_goal_card_counts_the_tasks_apart_from_the_citations(self):
+        from software.tests.test_agent_views import _function
+        detail = _function("graphGoalControls")
+        self.assertIn("served_count", detail)
+        self.assertIn("citation_count", detail)
+        # From the answer, not written here: views.GOAL_LINK_NOTE is the
+        # one place that sentence exists.
+        self.assertIn("servedNote(", detail)
+        self.assertIn("served_note", _function("servedNote"))
+
+    def test_a_task_card_says_the_goal_was_recorded_at_dispatch(self):
+        """Recorded provenance, drawn as that and never as a verdict.
+
+        The panel's own words have to name the moment and deny the
+        judgement; the goal's state rides along because it is part of the
+        goal's row, and the sentence from the answer is what says whose
+        word that state is.
+        """
+        from software.agent import views
+
+        shown = _run_with_dom(
+            ["graphServedNote", "servedNote", "h", "addKids"], [],
+            "(function(){ const v = {data: {served_note: %s}};"
+            " return texts(tree(graphServedNote(v, {goal_id: 3,"
+            " present: true, state: \"open\", scope: \"run\","
+            " text: \"Prove the public FTP service\","
+            " basis: \"tasks.goal_id\"}))); })()"
+            % json.dumps(views.GOAL_LINK_NOTE))
+        said = " ".join(shown)
+        self.assertIn("recorded at dispatch", said)
+        self.assertIn("for goal #3", said)
+        self.assertIn("Prove the public FTP service", said)
+        self.assertIn("tasks.goal_id", said)
+        self.assertIn(views.GOAL_LINK_NOTE, said)
+        # The card's own words -- everything before the sentence from the
+        # answer -- never call this a citation. The sentence itself does
+        # use the word, to say that the citations are the operator's.
+        head = said.split(views.GOAL_LINK_NOTE)[0]
+        self.assertNotIn("cite", head)
+        self.assertNotIn("met", head.replace("Prove", ""))
+
+    def test_a_task_card_whose_goal_is_gone_says_so(self):
+        shown = " ".join(_run_with_dom(
+            ["graphServedNote", "servedNote", "h", "addKids"], [],
+            "texts(tree(graphServedNote({data: {}}, {goal_id: 3,"
+            " present: false,"
+            " absent_reason: \"the goal this task names is no longer in "
+            "the store\"})))"))
+        self.assertIn("recorded at dispatch", shown)
+        self.assertIn("no longer in the store", shown)
+
+    def test_the_detail_panel_draws_the_served_note_before_the_cite_control(self):
+        """Order matters here, and it is the only thing that separates them.
+
+        The next control the panel offers is *citing this card for a
+        goal*, which is the other claim entirely. The record comes first
+        so the two are read in the order they were made.
+        """
+        from software.tests.test_agent_views import _function
+        fill = _function("graphDetailFill")
+        self.assertIn("graphServedNote(", fill)
+        self.assertLess(fill.index("graphServedNote("),
+                        fill.index("graphCiteControl("))
+
     def test_an_elsewhere_stub_opens_the_run_it_names(self):
         from software.tests.test_agent_views import _function
         self.assertIn("graphOpenRun(", _function("graphDetailFill"))
@@ -1961,19 +2059,25 @@ def _goal(**over):
     row = {"id": 7, "run_id": 4, "text": "Prove the public FTP service",
            "state": "open", "note": None, "set_by": "operator",
            "created_at": "2026-12-07T09:00:00+00:00", "decided_at": None,
-           "scope": "run", "citations": []}
+           "scope": "run", "citations": [], "served_by": []}
     row.update(over)
     return row
 
 
 def _goals_answer(*goals):
+    from software.agent import views
     from software.agent.store import queries
     counts = {state: 0 for state in queries.GOAL_STATES}
     for goal in goals:
         counts[goal["state"]] = counts.get(goal["state"], 0) + 1
     return {"run_id": 4, "goals": list(goals), "counts": counts,
             "states": list(queries.GOAL_STATES),
-            "citation_kinds": list(queries.CITATION_KINDS), "gaps": []}
+            "citation_kinds": list(queries.CITATION_KINDS),
+            # From the module, not typed out: the band shows this
+            # sentence beside a dispatched task, and a copy here could
+            # pass while the page showed something else.
+            "served_basis": views.GOAL_LINK_BASIS,
+            "served_note": views.GOAL_LINK_NOTE, "gaps": []}
 
 
 def _goals_block():
@@ -1985,9 +2089,9 @@ def _goals_block():
 
 
 class TestTheGoalsBand(unittest.TestCase):
-    BAND = ["goalsBand", "goalRow", "goalAddRow", "goalCiteControl",
-            "goalScopeLabel", "goalStateChip", "goalsSummary", "goalShort",
-            "pick", "h", "addKids"]
+    BAND = ["goalsBand", "goalRow", "goalServed", "goalAddRow",
+            "goalCiteControl", "goalScopeLabel", "goalStateChip",
+            "goalsSummary", "goalShort", "pick", "h", "addKids"]
     CONSTS = ["GOAL_STATES", "GOAL_HELP", "GOAL_SHORT"]
 
     @classmethod
@@ -2094,7 +2198,9 @@ class TestTheGoalsBand(unittest.TestCase):
         # same path to the screen.
         answer = _goals_answer(_goal(text=_NASTY, citations=[
             {"id": 1, "kind": "finding", "ref_id": 3, "run_id": 4,
-             "label": _NASTY, "present": True}]))
+             "label": _NASTY, "present": True}],
+            served_by=[{"id": 5, "run_id": 4, "name": _NASTY,
+                        "status": "completed", "phase": 1}]))
         walked = _run_with_dom(
             self.BAND, self.CONSTS,
             "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
@@ -2108,6 +2214,80 @@ class TestTheGoalsBand(unittest.TestCase):
                          "an element was built out of the goal's text")
         code = re.sub(r"//.*$", "", _goals_block(), flags=re.M)
         self.assertFalse("innerHTML" in code)
+
+    def test_the_band_lists_the_tasks_dispatched_for_a_goal_apart(self):
+        """The orchestrator's record, in its own row and not among the cites.
+
+        A citation carries a remove button because the operator drew it.
+        A task here named the goal in `tasks.goal_id` when it was
+        dispatched, so there is nothing to remove -- and a reader must be
+        able to tell the two rows apart without reading them.
+        """
+        from software.agent import views
+
+        answer = _goals_answer(_goal(
+            citations=[{"id": 1, "kind": "finding", "ref_id": 3, "run_id": 4,
+                        "label": "service \u00b7 10.0.1.5", "present": True}],
+            served_by=[{"id": 11, "run_id": 4, "name": "banner grab",
+                        "status": "completed", "phase": 1}]))
+        walked = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " const out = []; (function walk(n){ if(!n) return;"
+            "   if(n.cls) out.push({cls: n.cls, texts: texts(n)});"
+            "   (n.kids||[]).forEach(walk); })(t); return out; })()"
+            % json.dumps(answer))
+        served = [b for b in walked if b["cls"] == "ai-goal-served"]
+        cites = [b for b in walked if b["cls"] == "ai-goal-cites"]
+        self.assertEqual(len(served), 1, "the band draws no served row")
+        self.assertEqual(len(cites), 1)
+        said = " ".join(served[0]["texts"])
+        self.assertIn("banner grab", said)
+        self.assertIn("#11", said)
+        self.assertIn(views.GOAL_LINK_BASIS, said)
+        # The two never share a box, so the citation's remove button
+        # cannot appear beside a task that was dispatched.
+        self.assertNotIn("service \u00b7 10.0.1.5", said)
+        self.assertNotIn("banner grab", " ".join(cites[0]["texts"]))
+
+    def test_a_goal_no_task_was_dispatched_for_says_so(self):
+        walked = _run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " const out = []; (function walk(n){ if(!n) return;"
+            "   if(n.cls === 'ai-goal-served') out.push(texts(n));"
+            "   (n.kids||[]).forEach(walk); })(t); return out; })()"
+            % json.dumps(_goals_answer(_goal())))
+        self.assertEqual(len(walked), 1)
+        self.assertIn("no task names this goal", " ".join(walked[0]))
+
+    def test_the_band_no_longer_claims_the_model_is_not_told(self):
+        """The one sentence this round moved, where the page said it.
+
+        The brief now quotes the goals in scope, so a band still reading
+        "the model is never told them" would be the page disagreeing with
+        the campaign. What stays is the property that holds: nothing
+        derives a state, and no tool can write one.
+
+        Read off the rendered text and not the source, because the source
+        wraps the sentence across two string literals and a grep would
+        pass on a page that said anything at all.
+        """
+        self.assertNotIn("never told", _goals_block(),
+                         "the Goals band still tells the operator the model "
+                         "is not told the goals")
+        said = " ".join(_run_with_dom(
+            self.BAND, self.CONSTS,
+            "texts(tree(goalsBand({rid: 4, goals: %s, goalText: \"\","
+            " goalNote: \"\", goalBusy: false, goalScope: \"run\","
+            " citing: {}}, new El(\"div\"))))" % json.dumps(_goals_answer())))
+        self.assertIn("no tool can write one", said)
+        self.assertIn("nothing derives one from the rows", said)
+        self.assertNotIn("never told", said)
 
     def test_citing_the_row_being_read_is_one_click(self):
         from software.tests.test_agent_views import _function
