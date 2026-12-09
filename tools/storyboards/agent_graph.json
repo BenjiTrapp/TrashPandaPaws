@@ -30,6 +30,42 @@
     "wait": "#ai-form .ai-sec h4"
   },
   {
+    "note": "Setup. The two goals are written BEFORE the campaign, and that is the whole point of this round: the brief quotes the goals in scope, so a goal that does not exist yet cannot be named by a task. They are reached from the campaign form's own way out -- `or read the store:` -- which opens the store-wide Goals view; with no run in hand the band writes engagement goals, which is what an operator setting an engagement's objectives is doing.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('#ai-form .ai-form-nav .ai-v-buttons[data-run=\"all\"] button[data-view=\"goals\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-add input",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The first goal, through the band's own field. The input event matters: the band keeps the typed sentence in the view's state rather than reading it back out of the DOM, so an assignment nothing dispatched would post an empty goal. This is goal 1, which is the number tools/capture_figures.sh passes the scripted model as GOAL_FTP -- the store is emptied by start_stack, so the first goal written is id 1.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Prove the public FTP service is exploitable'; f.dispatchEvent(new Event('input', {bubbles: true})); const n = band.querySelector('.ai-goal-note-in'); n.value = 'the 2121 banner names vsftpd 2.3.4'; n.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The second goal, left open and with no task dispatched for it -- which is what the figure is for. A goal nobody worked towards has to look different from one two tasks served, and the canvas says both numbers rather than hiding either.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Reach the domain controller'; f.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal:nth-of-type(2)",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Back to the campaign form, which is where the run is started from. With no campaign on the surface the one button opens the form, so this is the same click as above.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-tags input",
+    "timeout": 60
+  },
+  {
     "hold": 0.1,
     "shoot": false,
     "settle": 1.0,
@@ -104,30 +140,12 @@
     "timeout": 60
   },
   {
-    "note": "Setup. The finished run's own Goals view. The band moved here from above the findings list: an operator setting an engagement's objectives is deciding what the engagement is for, which is not a thing they do while reading findings. The one click that stayed beside the findings is the cite control on each row, exercised below.",
+    "note": "Setup. The finished run's own Goals view, where the two goals written before the campaign are read back -- now with the tasks the orchestrator dispatched for the first of them beside its citations, and never among them.",
     "hold": 0.1,
     "shoot": false,
     "settle": 2.0,
     "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"goals\"]').click(); true",
-    "wait": "#ai-detail .ai-goals .ai-goal-add input",
-    "timeout": 60
-  },
-  {
-    "note": "Setup. The first goal, written through the band's own field. The input event matters: the band keeps the typed sentence in the view's state rather than reading it back out of the DOM, so an assignment nothing dispatched would post an empty goal.",
-    "hold": 0.1,
-    "shoot": false,
-    "settle": 2.0,
-    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Prove the public FTP service is exploitable'; f.dispatchEvent(new Event('input', {bubbles: true})); const n = band.querySelector('.ai-goal-note-in'); n.value = 'the 2121 banner names vsftpd 2.3.4'; n.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
-    "wait": "#ai-detail .ai-goals .ai-goal",
-    "timeout": 60
-  },
-  {
-    "note": "Setup. The second goal, the engagement's: run_id NULL, so it outlives this campaign and is drawn on its canvas marked as the engagement's. It is left open and cited by nothing, which is what the figure is for -- a goal nobody has answered has to look different from one that was met.",
-    "hold": 0.1,
-    "shoot": false,
-    "settle": 2.0,
-    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const s = band.querySelector('.ai-goal-add select'); s.value = 'engagement'; s.dispatchEvent(new Event('change', {bubbles: true})); const f = band.querySelector('.ai-goal-in'); f.value = 'Reach the domain controller'; f.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
-    "wait": "#ai-detail .ai-goals .ai-goal:nth-of-type(2)",
+    "wait": "#ai-detail .ai-goals .ai-goal-served",
     "timeout": 60
   },
   {

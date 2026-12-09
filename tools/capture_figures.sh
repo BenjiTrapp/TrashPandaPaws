@@ -39,16 +39,26 @@ WHICH="${1:-both}"
 # targets sharing a port means one capture shutting down the other's
 # stack -- which is exactly what happened once to a parallel session. The
 # shipped ports stay what every other target has always used.
+#
+# GOAL_FTP is the number the scripted model names as `goal_id` when it
+# dispatches, and it is a per-target value for one reason: the campaign
+# refuses a goal that is not in its scope, so a target that sets no goal
+# has to send `null` or its two dispatches come back as tool errors and
+# the run does nothing. Only the canvas target writes goals, and it
+# writes them before the campaign starts; `start_stack` empties the store
+# first, so the first goal the board writes is id 1.
 if [ "$WHICH" = "canvas" ]; then
   WORK="${CAPTURE_WORK:-/tmp/raccoon-figures-canvas}"
   C2_PORT="${C2_PORT:-18910}"
   AGENT_PORT="${AGENT_PORT:-18911}"
   MODEL_PORT="${MODEL_PORT:-18912}"
+  GOAL_FTP="${GOAL_FTP:-1}"
 else
   WORK="${CAPTURE_WORK:-/tmp/raccoon-figures}"
   C2_PORT="${C2_PORT:-18500}"
   AGENT_PORT="${AGENT_PORT:-18099}"
   MODEL_PORT="${MODEL_PORT:-18601}"
+  GOAL_FTP="${GOAL_FTP:-null}"
 fi
 TOKEN="${C2_TOKEN:-demo-operator-token}"
 WIDTH="${GIF_WIDTH:-1000}"
@@ -140,7 +150,8 @@ start_stack() {
   rm -f "$WORK/agent.db"
   nohup python3 tools/scripted_model.py --port "$MODEL_PORT" \
       --script tools/storyboards/agent_run_script.json \
-      --set BEACON_ID=raccoon-bandit > "$WORK/model.log" 2>&1 &
+      --set BEACON_ID=raccoon-bandit \
+      --set "GOAL_FTP=$GOAL_FTP" > "$WORK/model.log" 2>&1 &
   sleep 1
   RACCOON_TOKEN="$TOKEN" nohup python3 -m software.agent \
       -c "$WORK/raccoon-demo.yaml" \
