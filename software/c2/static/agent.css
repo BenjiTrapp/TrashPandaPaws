@@ -349,6 +349,14 @@
 .ai-node.k-knock .ai-node-label{color:var(--yellow)}
 .ai-node.k-detection{border-left-color:#cc3333}
 .ai-node.k-detection .ai-node-label{color:#ff6666}
+/* The goal a task was dispatched for. `--blue` because that is what a
+   `served` edge is drawn in on the canvas and what the Goals band's
+   dispatched-task chips wear: one colour for the orchestrator's own
+   record of its work, in all three views, so a reader does not have to
+   learn it twice. Not the olive a citation wears -- that one is the
+   operator's word. */
+.ai-node.k-goal{border-left-color:var(--blue)}
+.ai-node.k-goal .ai-node-kind{color:var(--blue)}
 .ai-node.k-unplaced .ai-node-label{color:var(--text2);font-style:italic}
 
 /* Tables: the run index, the per-call list. They are wide, so each gets
