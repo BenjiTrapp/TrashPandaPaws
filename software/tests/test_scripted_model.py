@@ -19,6 +19,7 @@ out -- which decides whether a captured campaign ends or hangs.
 
 import json
 import pathlib
+import re
 import sys
 import unittest
 
@@ -242,6 +243,66 @@ class TestEachConversationGetsItsOwnScript(unittest.TestCase):
         from software.agent.tools import registry
         known = {role for entry in registry._CATALOGUE for role in entry.roles}
         self.assertEqual(known, set(scripted_model.ROLES))
+
+
+class TestTheDocumentedCommandActuallyRuns(unittest.TestCase):
+    """The usage block in the module, against the committed script.
+
+    `placeholders.fill` refuses an unfilled `{{NAME}}`, which is right --
+    a run against a beacon literally called BEACON_ID would succeed at
+    every step and be useless. The cost is that every placeholder the
+    script grows is a `--set` the usage block has to name, and it did
+    not: the example shipped without `BEACON_ID` and then without
+    `GOAL_FTP` as well, so the one command a reader copies raised
+    `ValueError` before serving a turn.
+
+    Held against the script rather than against a list typed out here,
+    so the next placeholder fails this instead of the reader's terminal.
+    """
+
+    SCRIPT = (pathlib.Path(__file__).resolve().parents[2] / "tools"
+              / "storyboards" / "agent_run_script.json")
+
+    def _usage(self):
+        """The `--set NAME=VALUE` pairs the module's own docstring shows."""
+        return dict(
+            pair.split("=", 1) for pair in
+            re.findall(r"--set\s+(\S+=\S+)", scripted_model.__doc__))
+
+    def test_the_usage_block_names_every_placeholder_in_the_script(self):
+        from tools.placeholders import _PLACEHOLDER
+
+        wanted = set(_PLACEHOLDER.findall(self.SCRIPT.read_text()))
+        self.assertTrue(wanted, "the script carries no placeholder, so this "
+                                "asserts nothing")
+        self.assertEqual(wanted - set(self._usage()), set(),
+                         "the documented command omits a --set the script "
+                         "needs, so it raises before serving a turn")
+
+    def test_the_documented_command_loads_the_script(self):
+        from tools.placeholders import fill
+
+        raw = fill(self.SCRIPT.read_text(), self._usage())
+        script = scripted_model.load(json.loads(raw))
+        self.assertGreater(script.remaining, 0)
+
+    def test_null_is_a_value_the_script_takes_for_a_goal(self):
+        """The documented default, and why it is not a number.
+
+        A campaign refuses a goal that is not in its scope, so a run with
+        no goals set has to send `null` or its dispatches come back as
+        tool errors and it does nothing at all.
+        """
+        from tools.placeholders import fill
+
+        values = dict(self._usage(), GOAL_FTP="null")
+        parsed = json.loads(fill(self.SCRIPT.read_text(), values))
+        named = [call["arguments"].get("goal_id")
+                 for entry in parsed["orchestrator"]
+                 for call in entry.get("calls", ())
+                 if call["name"] == "dispatch_task"]
+        self.assertTrue(named)
+        self.assertEqual(set(named), {None})
 
 
 def provider_client():
