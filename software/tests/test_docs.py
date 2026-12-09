@@ -5173,8 +5173,38 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         section = self._section().lower()
         self.assertIn("operator", section)
         self.assertRegex(section, r"nothing[^.]{0,60}derive")
-        self.assertIn("never told", section)
+        # This pin read "never told" until 2026-12-09. That claim moved --
+        # the brief now quotes the goals -- so it points at the property
+        # that still holds and is the one that was ever load-bearing: no
+        # tool can write a goal's state.
+        self.assertIn("no tool", section)
         self.assertRegex(section, r"met with nothing cited|cited by nothing")
+
+    def test_the_page_says_the_brief_names_the_goals_and_grants_nothing(self):
+        """What replaced "the model is never told the goals".
+
+        The claim is retired rather than deleted: the page still quotes
+        it, as what no longer holds, with the reason beside it. So this
+        pin is on the replacement -- the brief names them, and naming
+        them buys the campaign nothing -- and on the retirement being
+        *said*, because a page that dropped the words silently would
+        leave the next reader unable to tell a change of mind from an
+        omission.
+        """
+        section = self._section()
+        lowered = section.lower()
+        self.assertIn("names the goals", lowered,
+                      "the page does not say that the brief names the goals")
+        for claim in ("campaign._brief", "not authority", "widens nothing",
+                      "tasks.goal_id"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, lowered, claim)
+        if "never told" in lowered:
+            window = lowered.split("never told", 1)[1][:400]
+            self.assertRegex(
+                window, r"no longer holds|does not hold",
+                "the page repeats a claim it has dropped without saying "
+                "that it has dropped it")
 
     def test_the_page_says_the_citation_count_agrees_with_the_edges(self):
         section = self._section()
@@ -5202,6 +5232,64 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         # and a shared one once shot down a parallel session.
         for port in ("18910", "18911", "18912"):
             self.assertIn(port, script)
+
+    def test_the_canvas_board_writes_its_goals_before_the_campaign(self):
+        """The order the figure depends on, held where it can be read.
+
+        A task can only name a goal the brief carried, and the brief is
+        built when the campaign starts -- so a board that wrote its goals
+        after the run would photograph a canvas with no `served` edge on
+        it, and the failure would look like a feature that does not work.
+        """
+        board = json.loads(
+            (self.root / "tools" / "storyboards" / "agent_graph.json")
+            .read_text())
+        wrote = [i for i, step in enumerate(board)
+                 if "Add a goal" in (step.get("js") or "")]
+        # The step that presses the button, not the earlier one whose note
+        # explains why `confirm()` is stubbed for it.
+        started = [i for i, step in enumerate(board)
+                   if "/Unleash/.test" in (step.get("js") or "")]
+        self.assertEqual(len(wrote), 2,
+                         "the board does not write two goals through the band")
+        self.assertEqual(len(started), 1)
+        self.assertLess(max(wrote), started[0],
+                        "the board writes a goal after the campaign has "
+                        "started, so no task can have named it")
+
+    def test_the_scripted_dispatch_names_a_goal_only_where_one_is_set(self):
+        """`goal_id` is a per-target value, and `null` is the other targets'.
+
+        One script serves five capture targets and only the canvas one
+        writes goals. The campaign refuses a goal that is not in its
+        scope, so a hardcoded number would turn the other four targets'
+        two dispatches into tool errors and their runs would do nothing.
+        """
+        from tools.placeholders import fill
+
+        raw = (self.root / "tools" / "storyboards"
+               / "agent_run_script.json").read_text()
+        self.assertIn('"goal_id": {{GOAL_FTP}}', raw,
+                      "the script hardcodes a goal number, which only one "
+                      "capture target can satisfy")
+        script = (self.root / "tools" / "capture_figures.sh").read_text()
+        self.assertIn("--set \"GOAL_FTP=$GOAL_FTP\"", script)
+        self.assertIn('GOAL_FTP="${GOAL_FTP:-null}"', script,
+                      "a target that sets no goal does not send null")
+        self.assertIn('GOAL_FTP="${GOAL_FTP:-1}"', script,
+                      "the canvas target does not name the first goal")
+        # Both fillings parse, and say what they should.
+        named = json.loads(fill(raw, {"BEACON_ID": "b", "GOAL_FTP": "1"}))
+        plain = json.loads(fill(raw, {"BEACON_ID": "b", "GOAL_FTP": "null"}))
+        def goals(doc):
+            return [call["arguments"].get("goal_id")
+                    for entry in doc["orchestrator"]
+                    for call in entry.get("calls", ())
+                    if call["name"] == "dispatch_task"]
+        self.assertEqual(goals(named), [None, 1, 1],
+                         "the canvas run does not dispatch two tasks for "
+                         "the goal the board writes first")
+        self.assertEqual(goals(plain), [None, None, None])
 
     def test_the_tour_has_a_walk_through_step_for_the_canvas(self):
         body = self.demo.split("### The campaign as a canvas", 1)
@@ -5251,7 +5339,9 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         self.assertEqual(len(goals), 1, "the README has no goals row")
         for claim in ("legend", "cap", "SVG"):
             self.assertIn(claim, canvas[0], claim)
-        for claim in ("met", "never told", "cited"):
+        # "never told" until 2026-12-09, when the brief began naming the
+        # goals. The row now carries the property that still holds.
+        for claim in ("met", "no tool", "cited"):
             self.assertIn(claim, goals[0], claim)
 
 
