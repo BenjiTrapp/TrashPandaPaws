@@ -3193,11 +3193,17 @@ function goalServed(v, goal){
     return box;
   }
   served.forEach(function(task){
+    // Which campaign, when the band is reading the whole store: an
+    // engagement goal's tasks reach across them, and a chip that did not
+    // say would read as this campaign's row. The same rule the report's
+    // citation cell follows.
+    const where = (v.rid == null && task.run_id != null)
+      ? " \u00B7 run " + task.run_id : "";
     box.appendChild(h("span", {class: "ai-goal-task",
       title: answer.served_note || ""},
       h("b", {text: "#" + task.id}),
       h("span", {text: " " + (task.name || "") + " \u00B7 "
-                       + (task.status || "?")})));
+                       + (task.status || "?") + where})));
   });
   box.appendChild(h("span", {class: "ai-note",
     text: " " + (answer.served_basis || "tasks.goal_id")}));

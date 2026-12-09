@@ -2265,6 +2265,36 @@ class TestTheGoalsBand(unittest.TestCase):
         self.assertEqual(len(walked), 1)
         self.assertIn("no task names this goal", " ".join(walked[0]))
 
+    def test_the_store_wide_band_says_which_campaign_served_a_goal(self):
+        """An engagement goal's tasks reach across campaigns.
+
+        Read with no run in hand -- `Across all campaigns` -- a chip that
+        did not say which run would read as this campaign's row, which is
+        the same shape the report's citation cell guards.
+        """
+        answer = _goals_answer(_goal(
+            run_id=None, scope="engagement",
+            served_by=[{"id": 11, "run_id": 4, "name": "mine",
+                        "status": "completed", "phase": 1},
+                       {"id": 12, "run_id": 9, "name": "theirs",
+                        "status": "completed", "phase": 1}]))
+        def band(rid):
+            return " ".join(_run_with_dom(
+                self.BAND, self.CONSTS,
+                "(function(){ const t = tree(goalsBand({rid: %s, goals: %s,"
+                " goalText: \"\", goalNote: \"\", goalBusy: false,"
+                " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+                " const out = []; (function walk(n){ if(!n) return;"
+                "   if(n.cls === 'ai-goal-served') out.push(texts(n));"
+                "   (n.kids||[]).forEach(walk); })(t); return out[0]; })()"
+                % (rid, json.dumps(answer))))
+        across = band("null")
+        self.assertIn("run 4", across)
+        self.assertIn("run 9", across)
+        # One run's own band answers for one run, so it says no run at
+        # all: every task in it belongs to the campaign being read.
+        self.assertNotIn("run 4", band("4"))
+
     def test_the_band_no_longer_claims_the_model_is_not_told(self):
         """The one sentence this round moved, where the page said it.
 
