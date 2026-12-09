@@ -261,3 +261,38 @@ The three pins:
 * Whether the goal card counts the tasks that served it on the card or
   only in its facts.
 * The shape of the `goals_in_scope` list in the tool error.
+
+## Settled while building
+
+| Question | Settled as | Because |
+|---|---|---|
+| Foreign key on `tasks.goal_id`? | **No.** The reader resolves it. | A key makes deleting a goal a task served either fail — taking the operator's own delete route with it — or clear the column, which is erasing a record to make a delete succeed. |
+| Does a `served` edge get an `elsewhere` stub when its task is past the cap? | **No.** The goal's line carries both numbers. | The `omitted` card for `task` already names that absence; a second stub on the same rows reports it twice. |
+| Is `served_by` capped? | **Yes, `views.SERVED_CAP` = 20**, with the true count beside it. | Citations are uncapped because the *operator* writes them one at a time. This column is written by the *model*, once per dispatch, in batches: a thousand tasks is 1.6 MB across twenty goals, re-sent every four seconds. |
+| Does the operator's `note` reach the model? | **No.** Text and state only. | A note is their own reasoning and frequently about the client rather than the network. The brief is the mandate, not the file. |
+| Does the brief carry the goals of the *store*, or of the run's scope? | The run's scope: its own goals and the engagement's. | Anything wider is a read across engagements in a store that holds several. |
+| Where is an out-of-scope `goal_id` refused? | In the campaign, not the tool. | The scope of a goal is a fact about the run, and the column carries no key, so this is the one place that can refuse a number the store would accept. |
+
+## Open after this round
+
+Each of these is recorded rather than deferred silently:
+
+* **`tools/campaign_graph.py` draws no `served` edge.** The offline
+  reader takes `views.path`, so a task's goal is in its answer and it
+  uses none of it. Left as it was for the reason the previous round left
+  it: a portrait, static, fully expanded document figure and a landscape,
+  pannable, condensed canvas want different layouts. `docs/AGENT.md` says
+  so, because figure 41 comes out of that tool and the absence there is
+  not an absence in the store.
+* **`set_by` is still not writable through the API.** Unchanged from the
+  round that added it. It exists so a later automatic check could be told
+  apart from a person; nothing automatic exists, and nothing in this
+  round creates one.
+* **A `served` edge is not drawn on the store-wide canvas.** It draws
+  campaigns, not tasks. Each goal's line says *none drawn here* so the
+  absence of edges is not read as an absence of work.
+* **The figure shows two engagement goals and no run-pinned one.** A goal
+  pinned to a run needs the run to exist, so a goal the brief can quote
+  is either the engagement's or one written for a *later* campaign. Both
+  scopes are covered by tests and by the page's own table; the figure
+  shows the one an operator can actually set before launching.
