@@ -625,8 +625,8 @@ class TestToolBehaviour(IsolatedAsyncioTestCase):
     async def test_dispatch_tools_hand_over_and_validate(self):
         seen = {}
 
-        async def single(name, description):
-            seen["single"] = (name, description)
+        async def single(name, description, goal_id=None):
+            seen["single"] = (name, description, goal_id)
             return "one"
 
         async def parallel(tasks):
@@ -635,7 +635,7 @@ class TestToolBehaviour(IsolatedAsyncioTestCase):
         tools = _orchestrator(dispatch_single=single, dispatch_parallel=parallel)
         self.assertEqual(await _call(tools, "dispatch_task", task_name="scan",
                                      task_description="scan 10.0.1.5"), "one")
-        self.assertEqual(seen["single"], ("scan", "scan 10.0.1.5"))
+        self.assertEqual(seen["single"], ("scan", "scan 10.0.1.5", None))
         out = await _call(tools, "dispatch_parallel_tasks", tasks=[
             {"name": "a", "description": "x"}, {"name": "b", "description": "y"}])
         self.assertEqual(out, "many")
@@ -644,6 +644,38 @@ class TestToolBehaviour(IsolatedAsyncioTestCase):
                     [None]):
             self.assertIn("error", await _call(
                 tools, "dispatch_parallel_tasks", tasks=bad), repr(bad))
+
+    async def test_a_goal_id_reaches_the_dispatcher_untouched(self):
+        """Whether a number names a goal this run may use is the run's fact.
+
+        The tool hands it over as given -- a shape check here would be a
+        second copy of half a rule the campaign has to apply anyway,
+        because `tasks.goal_id` carries no foreign key and only the
+        campaign knows which goals are in scope.
+        """
+        seen = {}
+
+        async def single(name, description, goal_id=None):
+            seen["single"] = goal_id
+            return "one"
+
+        async def parallel(tasks):
+            seen["parallel"] = [t.get("goal_id") for t in tasks]
+            return "many"
+        tools = _orchestrator(dispatch_single=single, dispatch_parallel=parallel)
+        await _call(tools, "dispatch_task", task_name="scan",
+                    task_description="scan it", goal_id=7)
+        self.assertEqual(seen["single"], 7)
+        # Including a value no goal could have: the refusal belongs to the
+        # campaign, and the tool passing it on is what lets one place
+        # answer for the whole rule.
+        await _call(tools, "dispatch_task", task_name="scan",
+                    task_description="scan it", goal_id="three")
+        self.assertEqual(seen["single"], "three")
+        await _call(tools, "dispatch_parallel_tasks", tasks=[
+            {"name": "a", "description": "x", "goal_id": 2},
+            {"name": "b", "description": "y"}])
+        self.assertEqual(seen["parallel"], [2, None])
 
     async def test_dispatch_task_rejects_a_blank_name_or_description(self):
         tools = _orchestrator()

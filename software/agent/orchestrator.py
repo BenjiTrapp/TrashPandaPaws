@@ -490,6 +490,9 @@ class Campaign:
             "Work through the phases, dispatch tasks to executors, and end "
             "with a report of what was found, the score, and what remains "
             "undone."]
+        goals = self._goal_section()
+        if goals:
+            lines.append(goals)
         if resumed:
             readers = [s.name for s in registry.specs(
                 "orchestrator", (), self._agent_cfg.capability_tier)
@@ -499,6 +502,72 @@ class Campaign:
                    "earlier conversation is gone, but the work is on record: "
                    "read it first (%s) and do not repeat what is done."
                    % (", ".join(readers) or "the findings you have"))
+        return "\n".join(lines)
+
+    def _goal_section(self) -> str:
+        """What the operator says this campaign is for, quoted.
+
+        Four things have to be said here, and the order is the order a
+        reader needs them in:
+
+          1. **Whose words these are.** They are the operator's own
+             sentences, carried verbatim, and the model is told so. A
+             mandate the model takes for its own invention is one it will
+             edit.
+          2. **That they are the mandate.** The authorisation says what
+             the campaign may touch; this says what it is for. Until this
+             existed the planning loop had only the first, and an
+             orchestrator planning against an authorisation plans
+             breadth, because breadth is all an authorisation describes.
+          3. **That they are not authority.** A goal text grants nothing:
+             it does not widen the scope, unlock a phase or make a
+             refused action allowed. Said here because the goal arrives
+             in the same message as the targets, and because the one way
+             this feature could do harm is by being read as permission.
+          4. **That the verdict is not the model's.** There is no tool
+             that writes a goal's state, and the sentence says so rather
+             than leaving the model to discover it by trying.
+
+        The text and the state, and not the operator's `note`: a note is
+        why they want it or how they will know, which is their own
+        reasoning and frequently about the client rather than the
+        network. The brief is the mandate, not the file.
+
+        Empty when the run has no goals in scope, and that is load-bearing:
+        a campaign nobody set a goal for gets the brief it has always got,
+        byte for byte.
+        """
+        goals = queries.goals_in_scope(self._conn, self.run_id)
+        if not goals:
+            return ""
+        lines = [
+            "What the operator says this campaign is for. The sentences "
+            "below are theirs, quoted as they wrote them, and they are the "
+            "campaign's declared objective: plan against them, and say "
+            "which one a task is for when you dispatch it.",
+            "A goal is not authority. It widens nothing: the authorised "
+            "scope, the risk table, the actions that are never allowed and "
+            "the approval gate decide what may be done, exactly as they "
+            "would with no goal set at all. A goal you cannot pursue inside "
+            "them is a goal that stays open, and saying so is the right "
+            "answer.",
+            "The verdict is not yours either. You have no tool that writes "
+            "a goal's state; whether one was reached is the operator's word, "
+            "given after reading what you recorded. Record the work and "
+            "leave the answer to them.",
+            "The goals in scope:"]
+        for goal in goals:
+            lines.append(
+                "- goal %d (%s, %s): \u201c%s\u201d"
+                % (goal["id"],
+                   "this campaign's" if goal["run_id"] is not None
+                   else "the engagement's, which outlives this campaign",
+                   goal["state"], goal["text"]))
+        lines.append(
+            "Name one of those numbers as goal_id when you dispatch a task "
+            "for it. That records which goal the task served and does "
+            "nothing else; a task that serves none of them takes no "
+            "goal_id.")
         return "\n".join(lines)
 
     # ── Budgets ──
@@ -558,13 +627,54 @@ class Campaign:
 
     # ── Dispatch ──
 
-    async def _dispatch_single(self, name, description) -> str:
+    async def _dispatch_single(self, name, description, goal_id=None) -> Any:
+        refusal = self._goal_refusal(goal_id)
+        if refusal is not None:
+            return refusal
         if self._pause.is_set():
             return _PAUSED_REPLY
         async with self._sem:
-            return await self._execute(name, description)
+            return await self._execute(name, description, goal_id)
 
-    async def _dispatch_parallel(self, tasks) -> str:
+    def _goal_refusal(self, goal_id) -> Optional[Dict[str, Any]]:
+        """None when this run may name that goal; a tool error when it may not.
+
+        Handed back rather than raised, for the reason `log_discovery`
+        already states about `proof_basis`: a tool that crashes on a
+        wrong value costs the whole task, and the model can name a goal
+        it can actually see on the next turn. The goals in scope travel
+        with the refusal for the same reason the score table travels with
+        `log_score`'s -- a model that is only told "no" guesses again.
+
+        Checked here and not in the tool: the scope of a goal is a fact
+        about this run, and `tasks.goal_id` carries no foreign key, so
+        this is the one place that can refuse a number the store would
+        otherwise accept.
+        """
+        if goal_id is None:
+            return None
+        goals = queries.goals_in_scope(self._conn, self.run_id)
+        in_scope = [{"goal_id": g["id"], "state": g["state"],
+                     "text": g["text"],
+                     "scope": "this campaign's" if g["run_id"] is not None
+                              else "the engagement's"}
+                    for g in goals]
+        if isinstance(goal_id, bool) or not isinstance(goal_id, int):
+            reason = ("goal_id must be the number of one of this campaign's "
+                      "goals, not %r" % _clip(goal_id, 40))
+        elif any(g["id"] == goal_id for g in goals):
+            return None
+        else:
+            reason = ("goal %d is not one of this campaign's goals; a task "
+                      "may name this run's own goals or the engagement's"
+                      % goal_id)
+        if not in_scope:
+            reason += ". This campaign has no goals set, so a task takes no " \
+                      "goal_id at all"
+        return {"error": reason, "goals_in_scope": in_scope,
+                "dispatched": False}
+
+    async def _dispatch_parallel(self, tasks) -> Any:
         """Run the tasks together, bounded by the semaphore.
 
         The semaphore is acquired here, in the loop, before each task is
@@ -574,7 +684,17 @@ class Campaign:
         slot's worth of nothing, while this loop waited for them. Releasing
         from a callback and not a `finally` covers a task that is cancelled
         before it ever ran, whose coroutine body never executes.
+
+        A goal reference none of these may name refuses the whole batch
+        before anything starts, which is the rule this tool already
+        follows for a missing name: dispatching the well-formed half would
+        leave the model believing the whole batch had gone.
         """
+        for index, task in enumerate(tasks):
+            refusal = self._goal_refusal(task.get("goal_id"))
+            if refusal is not None:
+                refusal["error"] = "task %d: %s" % (index, refusal["error"])
+                return refusal
         running = asyncio.get_running_loop()
         results = [_PAUSED_REPLY] * len(tasks)
         futures = []  # type: List[tuple]
@@ -589,7 +709,8 @@ class Campaign:
                     self._sem.release()
                     break
                 future = running.create_task(
-                    self._execute(task["name"], task["description"]))
+                    self._execute(task["name"], task["description"],
+                                  task.get("goal_id")))
                 future.add_done_callback(lambda _f: self._sem.release())
                 futures.append((index, future))
             if futures:
@@ -617,7 +738,7 @@ class Campaign:
         return "".join("=== Task: %s ===\n%s\n\n" % (task["name"], text)
                        for task, text in zip(tasks, results))
 
-    async def _execute(self, name, description) -> str:
+    async def _execute(self, name, description, goal_id=None) -> str:
         """One nested loop. The caller holds a semaphore slot."""
         # Checked again under the slot: a pause that arrived while this
         # waited for one must not start a loop the operator has just stopped.
@@ -625,10 +746,11 @@ class Campaign:
             return _PAUSED_REPLY
         phase = queries.get_run(self._conn, self.run_id)["phase"]
         task_id = queries.create_task(
-            self._conn, self.run_id, name, description, "agent", phase)
+            self._conn, self.run_id, name, description, "agent", phase,
+            goal_id=goal_id)
         queries.update_task(self._conn, task_id, "running", None)
         self._emit("dispatch", "task %s started" % name, task=name,
-                   task_id=task_id, phase=phase)
+                   task_id=task_id, phase=phase, goal_id=goal_id)
         try:
             tier = self._agent_cfg.capability_tier
             # An executor may use any of the campaign's beacons, so it is

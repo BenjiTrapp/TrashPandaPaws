@@ -36,6 +36,15 @@ Nothing here writes. The only column the operator's side owns is the
 triage, and that goes through `queries.set_finding_triage`; the goals are
 rows the operator writes too, and they go through `queries.create_goal`
 and its neighbours. A goal's state is read back here and derived nowhere.
+
+One edge is new in kind and needs saying once: `tasks.goal_id` is the
+**orchestrator's** record of which goal it dispatched a task for, written
+at the moment it dispatched. A citation is the **operator's**, written
+after the fact. Both end up beside a goal, and a reader who confused them
+would be reading the planning loop's account of its own work as the
+operator's judgement of it -- so the two never share a family, a label or
+a sentence. `GOAL_LINK_NOTE` below is that sentence, spelled once for the
+path, the canvas and anything after them.
 """
 
 import json
@@ -66,6 +75,29 @@ EXECUTOR_PREFIX = "executor:"
 # `findings.source`, as the two tools that write findings set it.
 SOURCE_ORCHESTRATOR = "orchestrator"
 SOURCE_EXECUTOR = "executor"
+
+# Which goal a task was dispatched for: the column, and what it is not.
+#
+# The orchestrator writes it when it dispatches, out of the goals the
+# campaign's brief named, so it is a record of a statement that was
+# actually made by the party that made it -- the one kind of edge this
+# module draws. It is not a verdict, and the distinction is the whole
+# reason this constant exists rather than a sentence in two renderers: a
+# goal's state and the rows cited for it are the operator's, written in
+# the goals view, and nothing derives either from this column.
+GOAL_LINK_BASIS = "tasks.goal_id"
+GOAL_LINK_NOTE = (
+    "Recorded when the orchestrator dispatched this task, out of the goals "
+    "the campaign's brief named. It is the planning loop's own account of "
+    "what it was working on \u2014 not a verdict. A goal's state is the "
+    "operator's word and the rows cited for it are the operator's "
+    "citations, and neither is derived from this.")
+
+# A goal whose row has left the store, named from a task that served it.
+# The same absence `citation-row` describes, reachable for the same
+# reason: the column carries no foreign key, so an operator may delete a
+# goal a task was dispatched for.
+GOAL_GONE = "the goal this task names is no longer in the store"
 
 # Why a call has no prompt or response text. Three different absences, and
 # an operator who cannot tell them apart will read the first as the second.
@@ -308,6 +340,10 @@ def path(conn, run_id) -> Optional[Dict[str, Any]]:
     for row in calls:
         by_caller.setdefault(row["caller_context"] or "", []).append(row)
     task_ids_by_caller = _caller_task_ids(tasks)
+    # One query for every goal the run's tasks name, rather than one per
+    # task: a run at the task cap would otherwise pay twenty.
+    goals_named = queries.goal_labels(
+        conn, [task["goal_id"] for task in tasks])
 
     phases = {}  # type: Dict[Any, Dict[str, Any]]
     order = []  # type: List[Any]
@@ -333,6 +369,9 @@ def path(conn, run_id) -> Optional[Dict[str, Any]]:
             # operator would look for it, not left as a missing field.
             "beacon": task["beacon_agent_id"],
             "beacon_gap": None if task["beacon_agent_id"] else "task-beacon",
+            # Which goal the orchestrator said this was for, resolved.
+            # None when it named none, which is the ordinary case.
+            "goal": _task_goal(task, goals_named),
             "llm": _rollup(by_caller.get(caller) or []),
             "llm_basis": "llm_interactions.caller_context = %r" % caller,
             "llm_shared_with": [i for i in shared if i != task["id"]],
@@ -392,9 +431,45 @@ def path(conn, run_id) -> Optional[Dict[str, Any]]:
             "knocks": len(approvals), "detections": len(detections),
             "llm_calls": len(calls),
         },
+        # What a task's `goal` is, said once for the whole answer. The
+        # row carries the id, the text and the state; this carries the
+        # one sentence that keeps it from being read as the operator's
+        # verdict.
+        "served_basis": GOAL_LINK_BASIS,
+        "served_note": GOAL_LINK_NOTE,
         "gaps": _gaps("finding-task", "task-beacon", "detection-task",
                       "caller-name", "knock-phase"),
     }
+
+
+def _task_goal(task, goals_named) -> Optional[Dict[str, Any]]:
+    """The goal a task was dispatched for, resolved, or None if it named none.
+
+    `present` is False when the row is no longer in the store, and the id
+    stays on the answer: what the orchestrator said is part of the record
+    even once the goal has gone, which is the rule a citation whose row
+    has left already follows.
+
+    `GOAL_LINK_NOTE` is not on this row. It is one sentence about a
+    column, identical for every task of every campaign, and an answer
+    polled every few seconds carries it once at the top instead -- the
+    same trade the gap sentences make.
+    """
+    goal_id = task["goal_id"]
+    if goal_id is None:
+        return None
+    found = goals_named.get(goal_id)
+    out = {"goal_id": goal_id, "basis": GOAL_LINK_BASIS,
+           "present": found is not None,
+           "text": None, "state": None, "scope": None, "run_id": None}
+    if found is None:
+        out["absent_reason"] = GOAL_GONE
+        return out
+    out["text"] = found["text"]
+    out["state"] = found["state"]
+    out["run_id"] = found["run_id"]
+    out["scope"] = "run" if found["run_id"] is not None else "engagement"
+    return out
 
 
 def _knock(row) -> Dict[str, Any]:
@@ -498,16 +573,27 @@ def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
     are both drawn on one canvas and both carried by one report, and a
     reader has to be able to tell which is which.
 
+    `served_by` is the other direction and the other party. A citation is
+    the operator's reading, written after the fact; `served_by` is the
+    tasks whose `tasks.goal_id` names this goal, which the orchestrator
+    wrote when it dispatched them. Both hang off one goal and they are
+    not the same claim, so they travel under different names with
+    `GOAL_LINK_NOTE` saying which is which. The scope is the answer's own:
+    asked about one run, these are that run's tasks; asked about the
+    store, every run's, each carrying its `run_id`.
+
     The rollup counts every state, including the ones at zero. A counts
     object that listed only the states in use would make "no goal was
     missed" and "nothing has been answered" look the same.
     """
     rows = queries.list_goals(conn, run_id=run_id,
                               include_engagement=include_engagement)
+    served = queries.tasks_by_goal(conn, run_id=run_id)
     counts = {state: 0 for state in queries.GOAL_STATES}
     unresolved = False
     for row in rows:
         row["scope"] = "run" if row["run_id"] is not None else "engagement"
+        row["served_by"] = served.get(row["id"]) or []
         counts[row["state"]] = counts.get(row["state"], 0) + 1
         if any(not c["present"] for c in row["citations"]):
             unresolved = True
@@ -519,6 +605,11 @@ def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
         # takes rather than a copy that drifted.
         "states": list(queries.GOAL_STATES),
         "citation_kinds": list(queries.CITATION_KINDS),
+        # What `served_by` is, beside it. The one place a reader could
+        # take the planning loop's own account of its work for the
+        # operator's judgement of it.
+        "served_basis": GOAL_LINK_BASIS,
+        "served_note": GOAL_LINK_NOTE,
         # Only when the answer actually holds one: a sentence about
         # citations that cannot be resolved, on a page where every
         # citation resolved, is a caveat about nothing.

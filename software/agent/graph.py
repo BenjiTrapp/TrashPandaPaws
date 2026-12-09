@@ -41,6 +41,22 @@ Two more things the design turns on:
     that is no longer there. A count of three with one edge drawn is the
     quiet disagreement this design exists against.
 
+  * **`served` is not `cites`, and the drawing says so.** A citation is
+    the operator's, written after the fact: *this row is why I say so*. A
+    `served` edge rests on `tasks.goal_id`, which the orchestrator wrote
+    the moment it dispatched: *this is what I was working on*. Both arrive
+    at a goal and they are not the same claim, so they take different
+    families, different labels, different colours and
+    `views.GOAL_LINK_NOTE` on both cards they touch.
+
+    A `served` edge gets no `elsewhere` stub where a citation would. The
+    count beside a goal may not disagree with the edges under it, so a
+    citation whose row is not drawn is named by a stub; a task past the
+    `task` cap already has an `omitted` card naming the absence, and a
+    second stub keyed on the same rows would report it twice. The goal's
+    own line carries both numbers instead -- how many tasks named it, and
+    how many of those are drawn here.
+
 The scope is read from `runs.config_json` here rather than lifted into
 `views._run_facts`, which is the trade `tools/campaign_graph.py` already
 noted for the same value.
@@ -76,6 +92,11 @@ FAMILIES = (
      "basis": "nothing \u2014 the branch not taken is not a row"},
     {"id": "wrote", "label": "Wrote", "basis": "findings.source"},
     {"id": "cites", "label": "Cites", "basis": "goal_citations"},
+    # The orchestrator's own record of what a task was for, which is the
+    # other direction and the other party from a citation. Its own family
+    # so the legend can switch one without the other, and so a reader
+    # cannot take one for the other.
+    {"id": "served", "label": "Served", "basis": views.GOAL_LINK_BASIS},
     {"id": "unplaced", "label": "Unplaced", "basis": "score_events.run_id"},
 )
 
@@ -423,6 +444,12 @@ class _Canvas(object):
             "world": {"width": right + _MARGIN, "height": bottom + _MARGIN},
             "nodes": self.nodes, "edges": self.edges,
             "families": [dict(family) for family in FAMILIES],
+            # The one sentence that keeps the `served` family from being
+            # read as a citation, carried once at the top rather than on
+            # every card it touches -- the same trade `gaps` makes, and
+            # the reason NODE_TEXT_LIMIT can stay at 160.
+            "served_basis": views.GOAL_LINK_BASIS,
+            "served_note": views.GOAL_LINK_NOTE,
             "gaps": self.gaps(),
             "hash": content_hash(self.nodes, self.edges),
         }
@@ -575,7 +602,8 @@ def campaign(conn, run_id) -> Optional[Dict[str, Any]]:
     _draw_knocks(canvas, path, run_node, conn, run_id)
     _draw_findings(canvas, path, run_node, conn, run_id)
     _draw_run_leaves(canvas, path, run_node, conn, run_id)
-    _draw_goals(canvas, wanted, run_node, run_id, conn)
+    _draw_goals(canvas, wanted, run_node, run_id, conn,
+                task_nodes=task_nodes)
     return canvas.finish("run", run_id)
 
 
@@ -619,18 +647,30 @@ def _draw_phases_and_tasks(canvas, path, run_node, conn, run_id) -> Dict[int, st
 
 def _task_node(canvas, task) -> str:
     node_id = "task-%d" % task["id"]
+    goal = task["goal"]
     canvas.node(
         node_id, "task", task["name"],
         ["%s \u00b7 %s" % (task["lane"], task["status"]),
          "%d model call(s) \u00b7 %s tokens"
          % (task["llm"]["calls"], _tokens(task["llm"]["total_tokens"])),
          "result: %d characters" % task["result"]["chars"]
-         if task["result"]["chars"] else None],
+         if task["result"]["chars"] else None,
+         # Which goal the orchestrator said this was for. On the card
+         # rather than only in its facts: `task` is a fetched kind, so
+         # the facts never leave the service with the node, and a line is
+         # what a reader of the drawing actually sees.
+         _task_goal_line(goal)],
         "task",
         {"table": "tasks", "task_id": task["id"], "phase": task["phase"],
          # The id and the size, not the text: a task's result is the
          # executor loop's whole closing answer and has its own route.
          "result_chars": task["result"]["chars"],
+         # Named `served_goal_*` and not `goal_id`: a detail panel picks
+         # a card's citable reference out of the id fields it carries,
+         # and a goal card answers its own state from `goal_id`. A task
+         # that borrowed that name would be two cards at once.
+         "served_goal_id": goal["goal_id"] if goal else None,
+         "served_goal": _short_goal(goal),
          "facts": [["lane", task["lane"]], ["status", task["status"]],
                    ["phase", task["phase"]],
                    ["beacon", task["beacon"] or "not recorded"],
@@ -638,6 +678,35 @@ def _task_node(canvas, task) -> str:
                    ["tokens", task["llm"]["total_tokens"]]]},
         accent=_task_accent(task["status"]), gap=task["beacon_gap"])
     return node_id
+
+
+def _short_goal(goal) -> Optional[Dict[str, Any]]:
+    """A task card's copy of the goal it names, within the node's ceiling.
+
+    The operator's sentence runs to `queries.GOAL_TEXT_LIMIT`, which is
+    three times what a node's payload may carry. Clipped here, because
+    the goal's own card carries the sentence in full and this is a
+    reference to it.
+    """
+    if goal is None:
+        return None
+    out = dict(goal)
+    out["text"] = _clip(goal["text"], NODE_TEXT_LIMIT) if goal["text"] else None
+    return out
+
+
+def _task_goal_line(goal) -> Optional[str]:
+    """The task card's one line about the goal it was dispatched for.
+
+    None when it named none, which is the ordinary case and needs no
+    line: a card reading "no goal" on every task of every campaign that
+    has no goals set would teach a reader that the field means nothing.
+    """
+    if goal is None:
+        return None
+    if not goal["present"]:
+        return "for goal %d \u2014 no longer in the store" % goal["goal_id"]
+    return "dispatched for goal %d: %s" % (goal["goal_id"], goal["text"])
 
 
 def _draw_calls(canvas, spend, run_node, task_nodes, conn,
@@ -868,27 +937,66 @@ def _draw_run_leaves(canvas, path, run_node, conn,
 # ── Goals, and what their citations reach ──
 
 
-def _goal_node(canvas, goal) -> str:
+def _goal_node(canvas, goal, drawn_served) -> str:
     node_id = "goal-%d" % goal["id"]
     count = len(goal["citations"])
+    served = goal.get("served_by") or []
     canvas.node(
         node_id, "goal", goal["text"],
         ["%s \u00b7 cited by %d row(s)" % (goal["state"], count),
          "the engagement's goal" if goal["scope"] == "engagement"
          else "this campaign's goal",
+         _served_line(served, drawn_served),
          goal["note"] or None],
         "goal \u00b7 %s" % goal["state"],
         {"table": "goals", "goal_id": goal["id"], "state": goal["state"],
          "scope": goal["scope"], "citation_count": count,
          "run_id": goal["run_id"],
+         # The tasks that named it, kept apart from the citations by name
+         # as well as by family: these are the orchestrator's record and
+         # the citations are the operator's. The sentence that says so is
+         # on the answer, not on every card -- see `_Canvas.finish`.
+         "served_count": len(served),
+         "served_drawn": len(drawn_served),
+         "served_by": [_short_task(task) for task in served],
          "facts": [["state", goal["state"]], ["set by", goal["set_by"]],
                    ["scope", goal["scope"]], ["citations", count],
+                   ["tasks dispatched for it", len(served)],
                    ["created", goal["created_at"]],
                    ["decided", goal["decided_at"] or "\u2014"]],
          "note": _clip(goal["note"], NODE_TEXT_LIMIT) if goal["note"]
                  else None},
         accent=_GOAL_ACCENT.get(goal["state"], "none"))
     return node_id
+
+
+def _short_task(task) -> Dict[str, Any]:
+    """One task on a goal's card: its id, its name clipped, its status.
+
+    `tasks.name` has no ceiling in the schema, and a node's payload does.
+    """
+    out = dict(task)
+    out["name"] = _clip(task["name"], NODE_TEXT_LIMIT)
+    return out
+
+
+def _served_line(served, drawn_served) -> Optional[str]:
+    """How many tasks named this goal, and how many of those are drawn.
+
+    Both numbers, because a `served` edge gets no `elsewhere` stub: a
+    task past the `task` cap is already named by the `omitted` card, and
+    a goal that said "4 tasks" over two edges would be the quiet
+    disagreement this layout may not produce. The store-wide canvas draws
+    no task card at all, so there the second number is none, said rather
+    than left to be inferred from an absence of edges.
+    """
+    if not served:
+        return None
+    if len(drawn_served) == len(served):
+        return "%d task(s) dispatched for it" % len(served)
+    return ("%d task(s) dispatched for it \u00b7 %s drawn here"
+            % (len(served),
+               "none" if not drawn_served else len(drawn_served)))
 
 
 _STUB_REASONS = {
@@ -956,22 +1064,33 @@ def _cited_node_id(citation) -> str:
     return "decision-%d" % citation["ref_id"]
 
 
-def _draw_goals(canvas, wanted, run_node, run_id, conn) -> None:
+def _draw_goals(canvas, wanted, run_node, run_id, conn, task_nodes=None) -> None:
     """Every goal in scope, and exactly one `cites` edge per citation.
 
     The edge's source is the cited row's own card when this canvas draws
     it, and an `elsewhere` stub when it does not. That is what keeps a
     goal's stated citation count equal to the edges beneath it -- the one
     disagreement this layout may not produce.
+
+    A `served` edge is drawn from each task card this canvas holds whose
+    `tasks.goal_id` names the goal, and from nowhere else. It is a
+    different family and a different claim from a citation: see the note
+    at the top of this module.
     """
     drawn, _ = _capped(wanted["goals"], "goal")
+    nodes = task_nodes or {}
     for goal in drawn:
-        goal_node = _goal_node(canvas, goal)
+        here = [task for task in (goal.get("served_by") or [])
+                if task["id"] in nodes]
+        goal_node = _goal_node(canvas, goal, here)
         for citation in goal["citations"]:
             source = _cite_source(canvas, citation, run_id)
             canvas.edge(source, goal_node, "cites", "goal_citations",
                         label=citation["kind"],
                         gap=None if citation["present"] else "citation-row")
+        for task in here:
+            canvas.edge(nodes[task["id"]], goal_node, "served",
+                        views.GOAL_LINK_BASIS, label="dispatched for")
     _omitted(canvas, "goal", run_node, len(drawn),
              count_of_kind(conn, run_id, "goal"))
 
@@ -1043,7 +1162,10 @@ def store(conn) -> Dict[str, Any]:
     wanted = views.goals(conn)
     goals, _ = _capped(wanted["goals"], "goal")
     for goal in goals:
-        goal_node = _goal_node(canvas, goal)
+        # No task card is drawn here, so no `served` edge is either, and
+        # the goal's own line says as much rather than leaving an
+        # operator to read the absence of edges as an absence of work.
+        goal_node = _goal_node(canvas, goal, [])
         for citation in goal["citations"]:
             stub = _stub_node(
                 canvas, citation,

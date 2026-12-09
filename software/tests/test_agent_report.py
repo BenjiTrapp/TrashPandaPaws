@@ -349,12 +349,71 @@ class TestTheReportsGoals(unittest.TestCase):
         self.assertIn("10.0.1.5", section)
 
     def test_the_section_says_whose_word_met_is(self):
+        """The property that holds, now that the brief does name the goals.
+
+        This pin used to read "never told", and the sentence it held is
+        the one thing this round deliberately moved: the campaign's brief
+        now quotes the goals in scope, because a model told nothing about
+        the objective cannot say which goal a task served, and the only
+        alternative was inferring the link -- the guess this project
+        refuses everywhere else. The reasoning is in
+        docs/superpowers/specs/2026-12-09-the-goals-reach-the-agent-design.md.
+
+        What is pinned instead is what still holds, and it is the part
+        that was ever load-bearing: nothing derives a state from the
+        rows, `met` is the operator's word, and **no tool can write it**.
+        """
         goal = queries.create_goal(self.conn, "x", run_id=self.run_id)
         queries.update_goal(self.conn, goal, state="met")
         section = self._section(report.render(self.conn, self.run_id)).lower()
         self.assertIn("operator", section)
         self.assertRegex(section, r"nothing[^.]{0,40}derive")
-        self.assertIn("never told", section)
+        self.assertIn("no tool can write it", section)
+        # And that the one thing the model *is* told is not a verdict.
+        self.assertRegex(section, r"brief[^.]{0,120}name")
+        self.assertRegex(section, r"never a judgement|not a judgement")
+
+    def test_the_section_says_which_tasks_were_dispatched_for_a_goal(self):
+        goal = queries.create_goal(self.conn, "Prove the FTP service",
+                                   run_id=self.run_id)
+        served = queries.create_task(self.conn, self.run_id, "banner grab",
+                                     "do it", "agent", 1, goal_id=goal)
+        queries.update_task(self.conn, served, "completed", "two services")
+        queries.create_task(self.conn, self.run_id, "unrelated sweep", "do it",
+                            "agent", 1)
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("Worked on by", section)
+        self.assertIn("#%d banner grab" % served, section)
+        self.assertNotIn("unrelated sweep", section,
+                         "a task that named no goal is listed under one")
+        self.assertIn("dispatched tasks for 1 of 1 goal(s)", section)
+
+    def test_a_goal_nothing_was_dispatched_for_says_so(self):
+        queries.create_goal(self.conn, "Reach the domain controller",
+                            run_id=self.run_id)
+        queries.create_task(self.conn, self.run_id, "a sweep", "do it",
+                            "agent", 1)
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("nothing was dispatched for it", section)
+        self.assertIn("dispatched no task for any of the 1 goal(s)", section)
+
+    def test_another_runs_task_is_not_counted_for_an_engagement_goal(self):
+        """The column answers for this campaign, which is what it says.
+
+        An engagement goal outlives any one run, so a task of run 9 may
+        name it too. A report of run 1 that listed run 9's tasks under
+        *Worked on by* would be answering a question nobody asked of it.
+        """
+        goal = queries.create_goal(self.conn, "Reach the domain controller")
+        elsewhere = queries.create_task(self.conn, self.other, "their sweep",
+                                        "do it", "agent", 1, goal_id=goal)
+        queries.update_task(self.conn, elsewhere, "completed", "done")
+        mine = queries.create_task(self.conn, self.run_id, "my sweep", "do it",
+                                   "agent", 1, goal_id=goal)
+        queries.update_task(self.conn, mine, "completed", "done")
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("#%d my sweep" % mine, section)
+        self.assertNotIn("their sweep", section)
 
     def test_an_engagement_goal_is_marked_as_the_engagements(self):
         queries.create_goal(self.conn, "Reach the domain controller")

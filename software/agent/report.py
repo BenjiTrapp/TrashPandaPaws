@@ -31,6 +31,15 @@ been less useful:
     is shown beside the proof basis and never instead of it. An untriaged
     finding is not labelled, for the same reason an unproven one is not.
 
+  * **A goal says what was dispatched for it, and that is not a
+    verdict.** The Goals section carries the operator's sentence, their
+    state and the rows they cited, and beside those the tasks whose
+    `tasks.goal_id` names the goal — which the orchestrator recorded when
+    it dispatched them. The two are never merged: a citation is the
+    operator saying *this is why*, and a dispatched task is the planning
+    loop saying *this is what I was working on*. A goal nothing was
+    dispatched for says so in as many words.
+
 Markdown rather than HTML or PDF: it goes into tickets, chat and git,
 and the operator GUI can render it without a dependency.
 """
@@ -38,6 +47,7 @@ and the operator GUI can render it without a dependency.
 import json
 from typing import Any, Dict, List
 
+from software.agent import views
 from software.agent.store import queries
 from software.agent.tools.recon import NO_HOST
 
@@ -112,11 +122,14 @@ def _goals(conn, run_id) -> List[Dict[str, Any]]:
     An engagement goal belongs to no campaign, and a report that dropped
     it would leave the operator's own objective out of the only document
     anybody else reads. `scope` on each row is what tells the two apart.
+
+    `served_by` comes with them: the tasks of *this* run whose
+    `tasks.goal_id` names the goal, which is what lets the document say
+    which goals the run worked on. It is the planning loop's record and
+    not a verdict, and the section's closing paragraph says so.
     """
-    rows = queries.list_goals(conn, run_id=run_id, include_engagement=True)
-    for row in rows:
-        row["scope"] = "run" if row["run_id"] is not None else "engagement"
-    return rows
+    answer = views.goals(conn, run_id=run_id, include_engagement=True)
+    return answer["goals"]
 
 
 def _cell(value) -> str:
@@ -151,6 +164,21 @@ def _citation_cell(citations, run_id) -> str:
                          % (item["kind"], _cell(item["label"]),
                             item["run_id"]))
     return "; ".join(parts)
+
+
+def _served_cell(served) -> str:
+    """Which of this run's tasks were dispatched for one goal.
+
+    Stated positively when there are none. "Nothing was dispatched for
+    it" is a result an authorising reader needs — a goal the operator set
+    and the campaign never worked towards is exactly the thing a blank
+    cell would hide.
+    """
+    if not served:
+        return "nothing was dispatched for it"
+    return "; ".join("#%d %s (%s)" % (task["id"], _cell(task["name"]),
+                                      task["status"])
+                     for task in served)
 
 
 def _triage_counts(triaged) -> List[tuple]:
@@ -223,14 +251,27 @@ def render(conn, run_id) -> str:
     if goals:
         w("## Goals")
         w("")
-        w("| Goal | State | Scope | Cites |")
-        w("|---|---|---|---|")
+        w("| Goal | State | Scope | Worked on by | Cites |")
+        w("|---|---|---|---|---|")
         for goal in goals:
-            w("| %s | %s | %s | %s |"
+            w("| %s | %s | %s | %s | %s |"
               % (_cell(goal["text"]), goal["state"],
                  "the engagement's" if goal["scope"] == "engagement"
                  else "run %s" % goal["run_id"],
+                 _served_cell(goal["served_by"]),
                  _citation_cell(goal["citations"], run_id)))
+        w("")
+        worked = [goal for goal in goals if goal["served_by"]]
+        # Said in a sentence as well as in a column, because "which goals
+        # did this run work on" is the question the column exists to
+        # answer and a reader should not have to tally a table for it.
+        if worked:
+            w("This campaign dispatched tasks for %d of %d goal(s) in scope: %s."
+              % (len(worked), len(goals),
+                 "; ".join(_cell(goal["text"]) for goal in worked)))
+        else:
+            w("This campaign dispatched no task for any of the %d goal(s) in "
+              "scope." % len(goals))
         w("")
         for goal in goals:
             if goal["note"]:
@@ -238,12 +279,23 @@ def render(conn, run_id) -> str:
                                      " ".join(str(goal["note"]).split())))
         if any(goal["note"] for goal in goals):
             w("")
-        # The one sentence that must not be lost from this section.
+        # The paragraph that must not be lost from this section. What
+        # moved in it, and why, is in
+        # docs/superpowers/specs/2026-12-09-the-goals-reach-the-agent-design.md:
+        # the campaign's brief does now name the goals, because a model
+        # told nothing about the objective cannot say which goal a task
+        # served, and the only alternative was inferring the link — the
+        # guess this document refuses everywhere else.
         w("A goal is the operator's own sentence and its state is their "
           "verdict. Nothing in this system derives a goal's state from the "
-          "rows, and the model is never told the goals: `set_by` records "
-          "that a person decided, so a later automatic check would be "
-          "distinguishable from this.")
+          "rows: `met` is the operator's word, no tool can write it, and "
+          "`set_by` records that a person decided, so a later automatic "
+          "check would be distinguishable from this. The campaign's brief "
+          "does name the goals in scope, quoted as the operator's statement "
+          "of what the run is for and carrying no authority of its own; the "
+          "*Worked on by* column is the planning loop's record of what it "
+          "dispatched for each, and never a judgement of whether the goal "
+          "was reached.")
         w("")
 
     w("## Findings")

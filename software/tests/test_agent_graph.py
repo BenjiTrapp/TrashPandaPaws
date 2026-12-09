@@ -69,19 +69,30 @@ def _full_campaign(conn, findings_over_cap=12):
     whose `caller_context` no task carries, a finding whose `source` is
     neither tool's value, a decided knock, a detection, and goals with
     citations -- one of them into a second campaign.
+
+    One task carries a `goals.id` in `tasks.goal_id`, which is what the
+    orchestrator writes when it dispatches for a goal the brief named:
+    without it the `served` family would be named by the module and drawn
+    by nothing.
     """
     run_id = _run(conn, phases=[1, 2, 3])
     queries.set_run_phase(conn, run_id, 3)
     other = _run(conn)
 
+    pinned = queries.create_goal(conn, "Prove the public FTP service",
+                                 run_id=run_id, note="because of 2121")
+    engagement = queries.create_goal(conn, "Reach the domain controller")
+
     tasks = {}
-    for name, phase, status, result in (
-            ("sweep the subnet", 1, "completed", "nine hosts answered."),
-            ("banner grab", 1, "completed", "two services named."),
-            ("version to vulnerability", 2, "completed", "CVE-2011-2523."),
-            ("proposed exploitation", 3, "failed", _HEAVY)):
+    for name, phase, status, result, goal in (
+            ("sweep the subnet", 1, "completed", "nine hosts answered.",
+             None),
+            ("banner grab", 1, "completed", "two services named.", pinned),
+            ("version to vulnerability", 2, "completed", "CVE-2011-2523.",
+             engagement),
+            ("proposed exploitation", 3, "failed", _HEAVY, None)):
         tasks[name] = queries.create_task(conn, run_id, name, "do it",
-                                          "agent", phase)
+                                          "agent", phase, goal_id=goal)
         queries.update_task(conn, tasks[name], status, result)
 
     for _ in range(3):
@@ -122,15 +133,16 @@ def _full_campaign(conn, findings_over_cap=12):
                                         "executor", evidence=None,
                                         proof_basis="executed-live")
 
-    pinned = queries.create_goal(conn, "Prove the public FTP service",
-                                 run_id=run_id, note="because of 2121")
+    # The goals were created at the top, because `tasks.goal_id` is set
+    # when a task is written and the orchestrator can only name a goal
+    # the brief already carried. The verdict and the citations come after
+    # the rows they rest on, which is the order an operator works in.
     queries.update_goal(conn, pinned, state="met")
     queries.add_citation(conn, pinned, "finding", findings[0])
     queries.add_citation(conn, pinned, "approval", knock)
     queries.add_citation(conn, pinned, "task", tasks["banner grab"])
     queries.add_citation(conn, pinned, "score_event", detection)
 
-    engagement = queries.create_goal(conn, "Reach the domain controller")
     # Into the other campaign: the citation that becomes an elsewhere stub.
     queries.add_citation(conn, engagement, "finding", other_finding)
 
@@ -627,6 +639,179 @@ class TestGoalsOnACampaignCanvas(_LayoutCase):
         self.assertIn("no card", note)
         self.assertLess(graph.CAPS["detection"],
                         graph.CAPS["detection"] + 1)
+
+
+class TestWhatTheCanvasSaysATaskWasDispatchedFor(_LayoutCase):
+    """The `served` family: recorded provenance, kept off the citations.
+
+    What each of these holds is a way the two could have been merged.
+    They share a destination -- a goal's card -- and nothing else: not
+    the family, not the label, not the source, and not the sentence.
+    """
+
+    def _goal(self, goal_id, layout=None):
+        found = [n for n in self.nodes("goal", layout)
+                 if n["detail"]["goal_id"] == goal_id]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_a_task_dispatched_for_a_goal_gets_its_own_edge(self):
+        task = "task-%d" % self.rows["tasks"]["banner grab"]
+        goal = self._goal(self.rows["pinned"])
+        served = [e for e in self.edges("served")
+                  if e["from"] == task and e["to"] == goal["id"]]
+        self.assertEqual(len(served), 1)
+        self.assertEqual(served[0]["basis"], views.GOAL_LINK_BASIS)
+        self.assertEqual(served[0]["label"], "dispatched for")
+
+    def test_the_two_families_are_never_one(self):
+        for edge in self.edges("served"):
+            self.assertNotEqual(edge["family"], "cites")
+            self.assertNotEqual(edge["basis"], "goal_citations")
+        for edge in self.edges("cites"):
+            self.assertNotEqual(edge["basis"], views.GOAL_LINK_BASIS)
+        # The legend lists both, with the column each rests on, so the
+        # one switch cannot hide the other's claim.
+        by_id = {f["id"]: f for f in self.g["families"]}
+        self.assertEqual(by_id["served"]["basis"], views.GOAL_LINK_BASIS)
+        self.assertEqual(by_id["cites"]["basis"], "goal_citations")
+        self.assertNotEqual(by_id["served"]["label"], by_id["cites"]["label"])
+
+    def test_the_answer_carries_the_sentence_that_keeps_them_apart(self):
+        self.assertEqual(self.g["served_note"], views.GOAL_LINK_NOTE)
+        self.assertEqual(self.g["served_basis"], views.GOAL_LINK_BASIS)
+
+    def test_a_cites_edge_and_a_served_edge_can_reach_one_goal_at_once(self):
+        """The same task, cited *and* dispatched for, is two edges.
+
+        The fixture cites `banner grab` for the pinned goal and also
+        dispatched it for that goal. One edge would be the merge this
+        design refuses; two edges with one family would be worse.
+        """
+        task = "task-%d" % self.rows["tasks"]["banner grab"]
+        goal = self._goal(self.rows["pinned"])["id"]
+        families = sorted(e["family"] for e in self.g["edges"]
+                          if e["from"] == task and e["to"] == goal)
+        self.assertEqual(families, ["cites", "served"])
+
+    def test_the_task_card_says_the_goal_it_was_dispatched_for(self):
+        node = self.by_id()["task-%d" % self.rows["tasks"]["banner grab"]]
+        said = " ".join(node["lines"]).lower()
+        self.assertIn("dispatched for goal %d" % self.rows["pinned"], said)
+        detail = node["detail"]
+        self.assertEqual(detail["served_goal_id"], self.rows["pinned"])
+        self.assertEqual(detail["served_goal"]["state"], "met")
+        self.assertEqual(detail["served_goal"]["scope"], "run")
+        # Not under `goal_id`: a goal card answers its own state from
+        # that field, and the citable-reference reader picks a card's
+        # kind out of the id fields it carries.
+        self.assertNotIn("goal_id", detail)
+
+    def test_a_task_that_named_no_goal_says_nothing_about_one(self):
+        node = self.by_id()["task-%d" % self.rows["tasks"]["sweep the subnet"]]
+        self.assertIsNone(node["detail"]["served_goal_id"])
+        self.assertIsNone(node["detail"]["served_goal"])
+        self.assertNotIn("goal", " ".join(node["lines"]).lower(),
+                         "a task with no goal carries a line about one")
+
+    def test_the_goal_card_counts_the_tasks_and_the_edges_agree(self):
+        for goal in self.nodes("goal"):
+            reaching = [e for e in self.edges("served")
+                        if e["to"] == goal["id"]]
+            self.assertEqual(goal["detail"]["served_drawn"], len(reaching),
+                             "goal %s says %d served edges are drawn and %d "
+                             "reach it" % (goal["id"],
+                                           goal["detail"]["served_drawn"],
+                                           len(reaching)))
+            self.assertGreaterEqual(goal["detail"]["served_count"],
+                                    goal["detail"]["served_drawn"])
+
+    def test_a_task_past_the_cap_is_counted_and_said_rather_than_stubbed(self):
+        """Both numbers on the card, and no second stub family.
+
+        A citation whose row is not drawn gets an `elsewhere` stub,
+        because the count beside a goal may not disagree with the edges.
+        A task past the `task` cap already has an `omitted` card naming
+        the absence, so a stub here would report it twice -- the card
+        carries both numbers instead.
+        """
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _run(conn, phases=[1])
+        gid = queries.create_goal(conn, "Prove it", run_id=rid)
+        for index in range(graph.CAPS["task"] + 3):
+            task = queries.create_task(conn, rid, "task %d" % index, "d",
+                                       "agent", 1, goal_id=gid)
+            queries.update_task(conn, task, "completed", "done")
+        layout = graph.campaign(conn, rid)
+        goal = self.node("goal", layout)
+        drawn = [e for e in self.edges("served", layout)
+                 if e["to"] == goal["id"]]
+        self.assertEqual(goal["detail"]["served_count"],
+                         graph.CAPS["task"] + 3)
+        self.assertEqual(goal["detail"]["served_drawn"], len(drawn))
+        self.assertEqual(len(drawn), graph.CAPS["task"])
+        said = " ".join(goal["lines"])
+        self.assertIn("%d task(s) dispatched for it" % (graph.CAPS["task"] + 3),
+                      said)
+        self.assertIn("%d drawn here" % graph.CAPS["task"], said)
+        # The absence is already named by the cap card, so no stub was
+        # invented for it.
+        self.assertIn("task", [n["detail"]["omitted_kind"]
+                               for n in self.nodes("omitted", layout)])
+        self.assertEqual(
+            [n for n in self.nodes("elsewhere", layout)], [],
+            "a served edge grew an elsewhere stub")
+
+    def test_a_goal_nothing_was_dispatched_for_says_nothing_about_tasks(self):
+        conn = _conn()
+        self.addCleanup(conn.close)
+        rid = _run(conn, phases=[1])
+        queries.create_goal(conn, "Reach the DC", run_id=rid)
+        queries.create_task(conn, rid, "a sweep", "d", "agent", 1)
+        layout = graph.campaign(conn, rid)
+        goal = self.node("goal", layout)
+        self.assertEqual(goal["detail"]["served_count"], 0)
+        self.assertEqual(self.edges("served", layout), [])
+        self.assertNotIn("dispatched for it", " ".join(goal["lines"]))
+
+    def test_a_goal_whose_row_is_gone_is_named_on_the_task_card(self):
+        self.conn.execute("DELETE FROM goal_citations WHERE goal_id = ?",
+                          (self.rows["pinned"],))
+        self.conn.execute("DELETE FROM goals WHERE id = ?",
+                          (self.rows["pinned"],))
+        self.conn.commit()
+        layout = graph.campaign(self.conn, self.rid)
+        node = self.by_id(layout)["task-%d"
+                                  % self.rows["tasks"]["banner grab"]]
+        self.assertEqual(node["detail"]["served_goal_id"],
+                         self.rows["pinned"])
+        self.assertFalse(node["detail"]["served_goal"]["present"])
+        self.assertIn("no longer in the store",
+                      " ".join(node["lines"]).lower())
+        # And no edge from that task, because there is no goal card for
+        # it to reach. The other goal's own served edge is untouched.
+        self.assertEqual([e for e in self.edges("served", layout)
+                          if e["from"] == node["id"]], [])
+        self.assertEqual(
+            [e["from"] for e in self.edges("served", layout)],
+            ["task-%d" % self.rows["tasks"]["version to vulnerability"]])
+
+    def test_the_store_wide_canvas_says_no_task_card_is_drawn(self):
+        """It draws campaigns, not tasks, and the goal's line says so.
+
+        Leaving the second number off would let an operator read the
+        absence of edges as an absence of work.
+        """
+        layout = graph.store(self.conn)
+        self.assertEqual(self.nodes("task", layout), [])
+        self.assertEqual([e for e in layout["edges"]
+                          if e["family"] == "served"], [])
+        pinned = [n for n in self.nodes("goal", layout)
+                  if n["detail"]["goal_id"] == self.rows["pinned"]][0]
+        self.assertEqual(pinned["detail"]["served_count"], 1)
+        self.assertEqual(pinned["detail"]["served_drawn"], 0)
+        self.assertIn("none drawn here", " ".join(pinned["lines"]))
 
 
 class TestTheStoreWideLayout(unittest.TestCase):
