@@ -1057,7 +1057,10 @@ class TestTheViewsAreReachableTwice(unittest.TestCase):
         self.assertIn('A.tab === "stream"', head)
 
     def test_the_panel_offers_the_three_views_per_run_and_for_the_store(self):
-        panel = _function("agentOpenPanel")
+        # The panel's body is `drawService` since the service became a
+        # view as well: one builder, two roots, so the tab and the
+        # panel cannot drift apart.
+        panel = _function("drawService")
         self.assertEqual(panel.count("viewButtons("), 3,
                          "the panel no longer offers the views for a "
                          "running campaign, a finished one and the store")
@@ -1068,7 +1071,10 @@ class TestTheViewsAreReachableTwice(unittest.TestCase):
         # button shows. Three buttons that could only report the same
         # outage would make a missing service cost more than the one
         # button the design promises.
-        panel = _function("agentOpenPanel")
+        # The panel's body is `drawService` since the service became a
+        # view as well: one builder, two roots, so the tab and the
+        # panel cannot drift apart.
+        panel = _function("drawService")
         at = panel.index("viewButtons(null)")
         self.assertIn('A.avail === "ok"', panel[:at][-600:])
 
@@ -1138,7 +1144,10 @@ class TestAFinishedCampaignGetsThePaneAndItsTabs(unittest.TestCase):
     """
 
     def test_a_finished_run_can_be_shown_in_the_pane(self):
-        panel = _function("agentOpenPanel")
+        # The panel's body is `drawService` since the service became a
+        # view as well: one builder, two roots, so the tab and the
+        # panel cannot drift apart.
+        panel = _function("drawService")
         self.assertIn("startWatching(c.run_id, true, c)", panel,
                       "the Finished rows no longer open a run in the pane, "
                       "so the tabs exist for a running campaign only")

@@ -69,7 +69,7 @@
     "timeout": 240
   },
   {
-    "note": "Setup. The knock is denied so the campaign finishes. A denied gate is what puts both arms of the fork on the canvas: the `decision` card reads refused, and the dashed `counterfactual` beside it reads \"approved — not taken\", which is the only card in the drawing that is not a row.",
+    "note": "Setup. The knock is denied so the campaign finishes. A denied gate is what puts both arms of the fork on the canvas: the `decision` card reads refused, and the dashed `counterfactual` beside it reads \"approved \u2014 not taken\", which is the only card in the drawing that is not a row.",
     "hold": 0.1,
     "shoot": false,
     "settle": 2.0,
@@ -104,11 +104,11 @@
     "timeout": 60
   },
   {
-    "note": "Setup. The finished run's own Findings view, because that is where a goal is written: the band sits above the list, which is where an operator is standing when they decide one is met.",
+    "note": "Setup. The finished run's own Goals view. The band moved here from above the findings list: an operator setting an engagement's objectives is deciding what the engagement is for, which is not a thing they do while reading findings. The one click that stayed beside the findings is the cite control on each row, exercised below.",
     "hold": 0.1,
     "shoot": false,
     "settle": 2.0,
-    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"findings\"]').click(); true",
+    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"goals\"]').click(); true",
     "wait": "#ai-detail .ai-goals .ai-goal-add input",
     "timeout": 60
   },
@@ -131,13 +131,29 @@
     "timeout": 60
   },
   {
-    "note": "Setup. Citing the finding being read, through the control on its own row. With two goals in scope that control is a picker, and the value is the goal's id.",
+    "note": "Setup. Back to the findings, through the view's own tab strip -- the panel's per-run buttons were the way in and the mounted view has replaced them. The per-row cite control lives here and nowhere else: this is the click the shipped design bought by putting goals beside the evidence, and it survives the move.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelector('#ai-detail .ai-tab[data-tab=\"findings\"]').click(); true",
+    "wait": "#ai-detail .ai-f .ai-goal-pick select"
+  },
+  {
+    "note": "Setup. Citing the finding being read, through the control on its own row. With two goals in scope that control is a picker, and the value is the goal's id. The band is on another tab now, so the toast is what says it landed.",
     "hold": 0.1,
     "shoot": false,
     "settle": 2.0,
     "js": "const card = document.querySelector('#ai-detail .ai-f'); const pick = card.querySelector('.ai-goal-pick select'); pick.value = pick.options[1].value; pick.dispatchEvent(new Event('change', {bubbles: true})); true",
-    "wait": "#ai-detail .ai-goals .ai-goal-cite",
+    "wait": ".toast",
     "timeout": 60
+  },
+  {
+    "note": "Setup. The Goals tab again, to read the citation back and answer the goal. The band draws what loadGoals re-read after the write, not the tab's own poll -- goalsAnswerFor picks the fresher of the two.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelector('#ai-detail .ai-tab[data-tab=\"goals\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-cite"
   },
   {
     "note": "Setup. The verdict, set from the band: met, beside the row it was cited for. The state the control offers is the closed list the store takes, so this cannot submit a value the service refuses.",
@@ -158,6 +174,22 @@
     "timeout": 60
   },
   {
+    "note": "Setup. A task card opened on the canvas, for the cite control the detail panel now carries. Four kinds of card are citable and the card's own id decides which kind is written, so a task cited here must land in goal_citations as a task and not as a finding.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.9,
+    "js": "const svg = document.querySelector('#ai-detail .ai-g-svg'); const task = svg.querySelector('.ai-g-n.k-task'); task.dispatchEvent(new MouseEvent('click', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-g-detail .ai-g-cite button"
+  },
+  {
+    "note": "Setup. The engagement's goal cited from the drawing -- the interactive route, and the only browser check this path has. The last button is the second goal; citing re-reads the layout, so the new cites edge and the goal's own count both move together. A goal with no run of its own may cite any campaign, which is what makes it the engagement's.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "const row = document.querySelector('#ai-detail .ai-g-detail .ai-g-cite'); const buttons = [...row.querySelectorAll('button')]; buttons[buttons.length - 1].click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-e.f-cites"
+  },
+  {
     "note": "Setup. One card opened, so the figure shows what a click answers: the goal's own row, its citation count and the sentence that says whose word met is.",
     "hold": 0.1,
     "shoot": false,
@@ -169,7 +201,7 @@
   {
     "name": "42_agent_graph",
     "hold": 6.0,
-    "caption": "The campaign as a canvas — typed cards, labelled edges, and two goals the operator set",
+    "caption": "The campaign as a canvas \u2014 typed cards, labelled edges, and two goals the operator set",
     "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
     "wait": "#ai-detail .ai-g-svg .ai-g-n.k-goal",
     "timeout": 60,

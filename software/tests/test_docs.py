@@ -5122,6 +5122,20 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         for verb in ("DELETE /api/ai", "PUT /api/ai", "PATCH /api/ai"):
             self.assertNotIn(verb, section)
 
+    def test_the_documented_tab_strip_is_the_one_the_page_builds(self):
+        # Spelled out in prose, so it drifts the moment a tab is added --
+        # which is exactly what happened when the Goals tab arrived and
+        # the page kept naming five. Read from TABS rather than from a
+        # list here, so the next tab cannot slip past either.
+        from software.tests.test_agent_views import _js_list
+        labels = {"stream": "Stream", "path": "Path",
+                  "findings": "Findings", "llm": "LLM", "graph": "Graph",
+                  "goals": "Goals", "service": "Service"}
+        strip = " \u00b7 ".join(labels[kind] for kind in _js_list("TABS"))
+        self.assertIn("`%s`" % strip, self.agent_doc,
+                      "docs/AGENT.md does not name the strip the page "
+                      "actually builds")
+
     def test_the_page_lists_every_node_kind_and_every_family(self):
         from software.agent import graph
 

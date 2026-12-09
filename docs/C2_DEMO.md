@@ -1739,8 +1739,11 @@ Four things in that figure are worth naming:
 
 The figure above is a document: portrait, static, fully expanded, drawn
 offline by `tools/campaign_graph.py`. The **Graph** tab is the same
-campaign as something to move around in — the fifth tab beside Stream,
-Path, Findings and LLM, in the pane and in the status panel.
+campaign as something to move around in — one of seven tabs, `Stream ·
+Goals · Graph · Path · Findings · LLM · Service`, in the pane and in the
+status panel. The eye in the toolbar — **View** — chooses among them with
+a sentence and a thumbnail each, and chooses the arrangement of the
+windows and the campaign in the same place.
 
 ![The campaign canvas, with two goals on it](screenshots/42_agent_graph.png)
 
@@ -1748,6 +1751,17 @@ Drag pans, the wheel zooms about the cursor, the three buttons are in,
 out and fit-all, and the minimap in the corner has a viewport rectangle
 you can drag. The keyboard reaches every card left to right by rank:
 Enter opens one, the arrows pan, `+` and `-` zoom, `0` fits.
+
+Where it sits is the point of the arrangement. In the **pane** — the row
+above the console, two thirds of the region — the card you open docks to
+the right of the canvas rather than underneath it: the world is wider
+than it is tall, so a panel below spends the width that is there and
+takes the height that is short, and a click on a card used to move
+everything you were reading. The console keeps the lower third with the
+beacon's own panels beside it. In the **status panel** there is no width
+to spend, so the detail stays below the canvas the way it shipped. The
+grip between pane and console still drags, and a dragged height wins
+over the share.
 
 The **legend is the filter**. Each of the nine edge families is a toggle
 that names the column it rests on — `tasks.phase`, `caller_context`,
