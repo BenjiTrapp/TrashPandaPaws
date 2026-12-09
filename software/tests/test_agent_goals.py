@@ -869,6 +869,13 @@ class TestTheGoalRoutes(_GoalCase):
         gid = await self.new_goal(run_id=self.run_id)
         await self.post("/goals/%d/cite" % gid,
                         {"kind": "finding", "ref_id": self.rows["finding"]})
+        # And with a task naming the goal, so `served_by` is walked rather
+        # than answered empty: the orchestrator's record travels with
+        # every goal answer, and a leak test over an empty list is a
+        # leak test over nothing.
+        self.conn.execute("UPDATE tasks SET goal_id = ? WHERE id = ?",
+                          (gid, self.rows["task"]))
+        self.conn.commit()
         responses = [await self.get("/goals"),
                      await self.get("/goals?run_id=%d" % self.run_id),
                      await self.post("/goals", {"text": "another"}),
@@ -884,6 +891,9 @@ class TestTheGoalRoutes(_GoalCase):
             self.assertTrue(text)
             for secret in _svc._SECRETS:
                 self.assertNotIn(secret, text, "a goal route leaked a secret")
+        # The record was actually in at least one of them.
+        listed = await (await self.get("/goals?run_id=%d" % self.run_id)).json()
+        self.assertEqual(listed["served_basis"], "tasks.goal_id")
 
     async def test_a_store_that_cannot_be_read_is_a_503_with_a_reason(self):
         self.conn.execute("DROP TABLE goals")

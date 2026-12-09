@@ -1517,7 +1517,11 @@ store that cannot be read is a 503 with a reason, never a stacktrace.
 The offline reader `tools/campaign_graph.py` is unchanged by all of this,
 and so is its figure: a portrait, static, fully expanded document figure
 and a landscape, pannable, condensed canvas want different layouts, and
-forcing one on both would have served neither.
+forcing one on both would have served neither. It reads `views.path`, so
+a task's goal arrives in its answer and it draws nothing with it — said
+here rather than left to be noticed, because the drawing it produces is
+figure 41 and a reader should not take the absence of a `served` edge
+there for an absence in the store.
 
 ---
 

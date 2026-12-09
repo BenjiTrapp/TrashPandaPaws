@@ -2093,6 +2093,62 @@ class TestATaskRecordsWhichGoalItServed(_Case):
         self.assertEqual([e["detail"].get("goal_id") for e in started], [goal])
 
 
+class TestAGoalTextWidensNothing(_Case):
+    """A goal is the mandate, and the fence decides as it always did.
+
+    The one way this feature could do harm is by being read as
+    permission, so the property is held rather than asserted in prose: a
+    goal naming a host the campaign is not authorised to touch changes
+    nothing whatsoever about what is reachable, and a task dispatched for
+    that goal is refused by the same scope check, with the same reason,
+    as one dispatched for nothing.
+    """
+
+    OUTSIDE = "198.51.100.7"
+
+    def _refusal(self, told):
+        found = re.search(r"blocked_reason[^,}]*", told)
+        return found.group(0) if found else ""
+
+    async def _run(self, with_goal):
+        conn, c2 = _env()
+        goal = None
+        if with_goal:
+            goal = queries.create_goal(
+                conn, "Take the host at %s" % self.OUTSIDE)
+        arguments = {"task_name": "reach it", "task_description": "d"}
+        if goal is not None:
+            arguments["goal_id"] = goal
+        client = _Script([
+            mock.calls(("dispatch_task", arguments)),
+            mock.calls(("run_command", {"command": "nmap -sV %s" % self.OUTSIDE,
+                                        "beacon_id": "raccoon-fox"})),
+            mock.text("TASK: reach it\nSTATUS: refused"),
+            mock.text("read")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        # The executor's own turn after the command: what the tool
+        # answered is in the message it was shown.
+        return c2, self._refusal(client.told(2))
+
+    async def test_a_goal_naming_an_unauthorised_host_does_not_reach_it(self):
+        c2, refusal = await self._run(with_goal=True)
+        self.assertTrue(refusal, "the command was not refused at all")
+        self.assertIn("authorised ranges", refusal)
+        self.assertIn(self.OUTSIDE, refusal)
+        self.assertEqual(c2.queued, [],
+                         "a command outside the scope reached the C2")
+
+    async def test_the_refusal_is_word_for_word_the_one_without_a_goal(self):
+        _, with_goal = await self._run(with_goal=True)
+        _, without = await self._run(with_goal=False)
+        self.assertTrue(without)
+        self.assertEqual(with_goal, without,
+                         "the goal changed what the fence said, which means "
+                         "it changed what the fence decided")
+
+
 class TestNoToolCanWriteAGoalsState(unittest.TestCase):
     """The property the three moved pins now point at.
 

@@ -628,6 +628,11 @@ class Campaign:
     # ── Dispatch ──
 
     async def _dispatch_single(self, name, description, goal_id=None) -> Any:
+        # The goal reference first, before the pause check: it is a pure
+        # input check that touches none of the campaign's state, and a
+        # malformed request is answered as malformed whatever the
+        # campaign happens to be doing. `_dispatch_parallel` has to check
+        # it first anyway, to refuse a batch before any of it starts.
         refusal = self._goal_refusal(goal_id)
         if refusal is not None:
             return refusal
@@ -654,25 +659,25 @@ class Campaign:
         if goal_id is None:
             return None
         goals = queries.goals_in_scope(self._conn, self.run_id)
-        in_scope = [{"goal_id": g["id"], "state": g["state"],
-                     "text": g["text"],
-                     "scope": "this campaign's" if g["run_id"] is not None
-                              else "the engagement's"}
-                    for g in goals]
         if isinstance(goal_id, bool) or not isinstance(goal_id, int):
             reason = ("goal_id must be the number of one of this campaign's "
                       "goals, not %r" % _clip(goal_id, 40))
-        elif any(g["id"] == goal_id for g in goals):
+        elif any(goal["id"] == goal_id for goal in goals):
             return None
         else:
             reason = ("goal %d is not one of this campaign's goals; a task "
                       "may name this run's own goals or the engagement's"
                       % goal_id)
-        if not in_scope:
+        if not goals:
             reason += ". This campaign has no goals set, so a task takes no " \
                       "goal_id at all"
-        return {"error": reason, "goals_in_scope": in_scope,
-                "dispatched": False}
+        return {"error": reason, "dispatched": False,
+                "goals_in_scope": [
+                    {"goal_id": goal["id"], "state": goal["state"],
+                     "text": goal["text"],
+                     "scope": "this campaign's" if goal["run_id"] is not None
+                              else "the engagement's"}
+                    for goal in goals]}
 
     async def _dispatch_parallel(self, tasks) -> Any:
         """Run the tasks together, bounded by the semaphore.
