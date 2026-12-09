@@ -166,19 +166,28 @@ def _citation_cell(citations, run_id) -> str:
     return "; ".join(parts)
 
 
-def _served_cell(served) -> str:
+def _served_cell(goal) -> str:
     """Which of this run's tasks were dispatched for one goal.
 
     Stated positively when there are none. "Nothing was dispatched for
     it" is a result an authorising reader needs — a goal the operator set
     and the campaign never worked towards is exactly the thing a blank
     cell would hide.
+
+    A capped list says so with its true total, the way the findings
+    section does: a cell holding `views.SERVED_CAP` entries is already
+    long, and one silently holding only those would under-report the work
+    in the column that exists to report it.
     """
+    served = goal["served_by"]
     if not served:
         return "nothing was dispatched for it"
-    return "; ".join("#%d %s (%s)" % (task["id"], _cell(task["name"]),
+    cell = "; ".join("#%d %s (%s)" % (task["id"], _cell(task["name"]),
                                       task["status"])
                      for task in served)
+    left = goal["served_count"] - len(served)
+    return cell + ("; and %d more, of %d in all"
+                   % (left, goal["served_count"]) if left else "")
 
 
 def _triage_counts(triaged) -> List[tuple]:
@@ -258,10 +267,10 @@ def render(conn, run_id) -> str:
               % (_cell(goal["text"]), goal["state"],
                  "the engagement's" if goal["scope"] == "engagement"
                  else "run %s" % goal["run_id"],
-                 _served_cell(goal["served_by"]),
+                 _served_cell(goal),
                  _citation_cell(goal["citations"], run_id)))
         w("")
-        worked = [goal for goal in goals if goal["served_by"]]
+        worked = [goal for goal in goals if goal["served_count"]]
         # Said in a sentence as well as in a column, because "which goals
         # did this run work on" is the question the column exists to
         # answer and a reader should not have to tally a table for it.

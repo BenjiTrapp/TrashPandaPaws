@@ -940,13 +940,13 @@ def _draw_run_leaves(canvas, path, run_node, conn,
 def _goal_node(canvas, goal, drawn_served) -> str:
     node_id = "goal-%d" % goal["id"]
     count = len(goal["citations"])
-    served = goal.get("served_by") or []
+    total = goal["served_count"]
     canvas.node(
         node_id, "goal", goal["text"],
         ["%s \u00b7 cited by %d row(s)" % (goal["state"], count),
          "the engagement's goal" if goal["scope"] == "engagement"
          else "this campaign's goal",
-         _served_line(served, drawn_served),
+         _served_line(total, drawn_served),
          goal["note"] or None],
         "goal \u00b7 %s" % goal["state"],
         {"table": "goals", "goal_id": goal["id"], "state": goal["state"],
@@ -956,12 +956,17 @@ def _goal_node(canvas, goal, drawn_served) -> str:
          # as well as by family: these are the orchestrator's record and
          # the citations are the operator's. The sentence that says so is
          # on the answer, not on every card -- see `_Canvas.finish`.
-         "served_count": len(served),
+         #
+         # Only the ones this canvas draws a card for: those are the
+         # cards an operator can click, and the number beside them is the
+         # true total, so the card is short without being short of the
+         # truth.
+         "served_count": total,
          "served_drawn": len(drawn_served),
-         "served_by": [_short_task(task) for task in served],
+         "served_by": [_short_task(task) for task in drawn_served],
          "facts": [["state", goal["state"]], ["set by", goal["set_by"]],
                    ["scope", goal["scope"]], ["citations", count],
-                   ["tasks dispatched for it", len(served)],
+                   ["tasks dispatched for it", total],
                    ["created", goal["created_at"]],
                    ["decided", goal["decided_at"] or "\u2014"]],
          "note": _clip(goal["note"], NODE_TEXT_LIMIT) if goal["note"]
@@ -980,7 +985,7 @@ def _short_task(task) -> Dict[str, Any]:
     return out
 
 
-def _served_line(served, drawn_served) -> Optional[str]:
+def _served_line(total, drawn_served) -> Optional[str]:
     """How many tasks named this goal, and how many of those are drawn.
 
     Both numbers, because a `served` edge gets no `elsewhere` stub: a
@@ -990,12 +995,12 @@ def _served_line(served, drawn_served) -> Optional[str]:
     no task card at all, so there the second number is none, said rather
     than left to be inferred from an absence of edges.
     """
-    if not served:
+    if not total:
         return None
-    if len(drawn_served) == len(served):
-        return "%d task(s) dispatched for it" % len(served)
+    if len(drawn_served) == total:
+        return "%d task(s) dispatched for it" % total
     return ("%d task(s) dispatched for it \u00b7 %s drawn here"
-            % (len(served),
+            % (total,
                "none" if not drawn_served else len(drawn_served)))
 
 

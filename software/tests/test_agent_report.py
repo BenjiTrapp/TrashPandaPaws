@@ -415,6 +415,25 @@ class TestTheReportsGoals(unittest.TestCase):
         self.assertIn("#%d my sweep" % mine, section)
         self.assertNotIn("their sweep", section)
 
+    def test_a_capped_column_says_how_many_it_is_not_naming(self):
+        """A cell holding twenty entries is already long.
+
+        The count is the one thing the column may not get wrong, so a
+        capped cell carries the true total rather than reading as the
+        whole of the work.
+        """
+        from software.agent import views
+
+        goal = queries.create_goal(self.conn, "Prove it", run_id=self.run_id)
+        for index in range(views.SERVED_CAP + 5):
+            task = queries.create_task(self.conn, self.run_id,
+                                       "task %d" % index, "d", "agent", 1,
+                                       goal_id=goal)
+            queries.update_task(self.conn, task, "completed", "done")
+        section = self._section(report.render(self.conn, self.run_id))
+        self.assertIn("and 5 more, of %d in all" % (views.SERVED_CAP + 5),
+                      section)
+
     def test_an_engagement_goal_is_marked_as_the_engagements(self):
         queries.create_goal(self.conn, "Reach the domain controller")
         section = self._section(report.render(self.conn, self.run_id))

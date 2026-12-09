@@ -3182,10 +3182,11 @@ function goalRow(v, host, goal){
 // a record of what happened, not an edge you drew.
 function goalServed(v, goal){
   const served = goal.served_by || [];
+  const total = goal.served_count == null ? served.length : goal.served_count;
   const answer = v.goals || v.data || {};
   const box = h("div", {class: "ai-goal-served"},
     h("b", {text: "dispatched for it"}));
-  if(!served.length){
+  if(!total){
     // Said rather than left blank. A goal the operator set and the
     // campaign never worked towards is exactly what an empty row hides.
     box.appendChild(h("span", {class: "ai-note",
@@ -3205,6 +3206,14 @@ function goalServed(v, goal){
       h("span", {text: " " + (task.name || "") + " \u00B7 "
                        + (task.status || "?") + where})));
   });
+  // The true total, whenever the list is not all of it. A capped list
+  // that did not say so would under-report the work in the one row that
+  // exists to report it.
+  if(total > served.length){
+    box.appendChild(h("span", {class: "ai-note",
+      text: " and " + (total - served.length) + " more, of " + total
+            + " in all"}));
+  }
   box.appendChild(h("span", {class: "ai-note",
     text: " " + (answer.served_basis || "tasks.goal_id")}));
   return box;

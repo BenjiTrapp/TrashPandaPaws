@@ -750,11 +750,14 @@ class TestWhatTheCanvasSaysATaskWasDispatchedFor(_LayoutCase):
         self.assertEqual(goal["detail"]["served_count"],
                          graph.CAPS["task"] + 3)
         self.assertEqual(goal["detail"]["served_drawn"], len(drawn))
-        self.assertEqual(len(drawn), graph.CAPS["task"])
         said = " ".join(goal["lines"])
         self.assertIn("%d task(s) dispatched for it" % (graph.CAPS["task"] + 3),
                       said)
-        self.assertIn("%d drawn here" % graph.CAPS["task"], said)
+        self.assertIn("%d drawn here" % len(drawn), said)
+        # The card carries only the tasks it draws a card for -- those
+        # are the ones an operator can click -- and the number beside
+        # them is the true total.
+        self.assertEqual(len(goal["detail"]["served_by"]), len(drawn))
         # The absence is already named by the cap card, so no stub was
         # invented for it.
         self.assertIn("task", [n["detail"]["omitted_kind"]

@@ -644,6 +644,36 @@ class TestTheOrchestratorsRecordIsNotACitation(unittest.TestCase):
         self.assertEqual(set(found), {gid})
         self.assertEqual([t["name"] for t in found[gid]], ["named"])
 
+    def test_a_goals_served_list_is_capped_and_says_its_true_total(self):
+        """The one of the two lists a run can make long.
+
+        Citations are uncapped because the operator writes them one at a
+        time; `tasks.goal_id` is written by the model, once per dispatch,
+        and a campaign dispatches in batches. So the list is capped and
+        the count is not -- a capped answer that did not say how much it
+        was leaving out would under-report the work in the one field that
+        exists to report it.
+        """
+        gid = queries.create_goal(self.conn, "Prove it", run_id=self.run_id)
+        for index in range(views.SERVED_CAP + 7):
+            queries.create_task(self.conn, self.run_id, "task %d" % index,
+                                "d", "agent", 1, goal_id=gid)
+        goal = views.goals(self.conn, run_id=self.run_id)["goals"][0]
+        self.assertEqual(len(goal["served_by"]), views.SERVED_CAP)
+        self.assertEqual(goal["served_count"], views.SERVED_CAP + 7)
+        self.assertTrue(goal["served_capped"])
+        # And the cap travels, so a reader need not hardcode it.
+        self.assertEqual(views.goals(self.conn)["served_cap"],
+                         views.SERVED_CAP)
+
+    def test_an_uncapped_goal_is_not_marked_capped(self):
+        gid = queries.create_goal(self.conn, "Prove it", run_id=self.run_id)
+        queries.create_task(self.conn, self.run_id, "one", "d", "agent", 1,
+                            goal_id=gid)
+        goal = views.goals(self.conn, run_id=self.run_id)["goals"][0]
+        self.assertEqual(goal["served_count"], 1)
+        self.assertFalse(goal["served_capped"])
+
 
 # ── The six routes ──
 

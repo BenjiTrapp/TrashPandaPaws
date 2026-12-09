@@ -2059,8 +2059,14 @@ def _goal(**over):
     row = {"id": 7, "run_id": 4, "text": "Prove the public FTP service",
            "state": "open", "note": None, "set_by": "operator",
            "created_at": "2026-12-07T09:00:00+00:00", "decided_at": None,
-           "scope": "run", "citations": [], "served_by": []}
+           "scope": "run", "citations": [], "served_by": [],
+           "served_capped": False}
     row.update(over)
+    # The service always sends the true total; a fixture that named a
+    # list and left the count at zero would be a shape the band never
+    # sees, and the band reads the count.
+    if "served_count" not in over:
+        row["served_count"] = len(row["served_by"])
     return row
 
 
@@ -2077,7 +2083,8 @@ def _goals_answer(*goals):
             # sentence beside a dispatched task, and a copy here could
             # pass while the page showed something else.
             "served_basis": views.GOAL_LINK_BASIS,
-            "served_note": views.GOAL_LINK_NOTE, "gaps": []}
+            "served_note": views.GOAL_LINK_NOTE,
+            "served_cap": views.SERVED_CAP, "gaps": []}
 
 
 def _goals_block():
@@ -2294,6 +2301,33 @@ class TestTheGoalsBand(unittest.TestCase):
         # One run's own band answers for one run, so it says no run at
         # all: every task in it belongs to the campaign being read.
         self.assertNotIn("run 4", band("4"))
+
+    def test_a_capped_served_list_says_how_much_it_is_not_showing(self):
+        """The row that reports the work may not under-report it.
+
+        The answer caps the list at `views.SERVED_CAP` and carries the
+        true total; a band that printed only the list would say a
+        campaign dispatched twenty tasks for a goal it dispatched two
+        hundred for.
+        """
+        from software.agent import views
+
+        shown = [{"id": 100 + i, "run_id": 4, "name": "task %d" % i,
+                  "status": "completed", "phase": 1}
+                 for i in range(views.SERVED_CAP)]
+        answer = _goals_answer(_goal(served_by=shown, served_count=200,
+                                     served_capped=True))
+        said = " ".join(_run_with_dom(
+            self.BAND, self.CONSTS,
+            "(function(){ const t = tree(goalsBand({rid: 4, goals: %s,"
+            " goalText: \"\", goalNote: \"\", goalBusy: false,"
+            " goalScope: \"run\", citing: {}}, new El(\"div\")));"
+            " const out = []; (function walk(n){ if(!n) return;"
+            "   if(n.cls === 'ai-goal-served') out.push(texts(n));"
+            "   (n.kids||[]).forEach(walk); })(t); return out[0]; })()"
+            % json.dumps(answer)))
+        self.assertIn("and %d more, of 200 in all" % (200 - views.SERVED_CAP),
+                      said)
 
     def test_the_band_no_longer_claims_the_model_is_not_told(self):
         """The one sentence this round moved, where the page said it.

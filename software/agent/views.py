@@ -66,6 +66,24 @@ RESULT_EXCERPT = 400
 # it is not showing.
 FINDINGS_CAP = 500
 
+# How many of a goal's dispatched tasks one answer carries.
+#
+# Citations are deliberately uncapped: the operator writes them one at a
+# time, and a capped list would put a goal's stated count out of step
+# with the edges drawn beneath it. `tasks.goal_id` is not like that -- the
+# *model* writes it, once per dispatch, and a campaign dispatches in
+# batches, so this is the one of the two lists a run can make long.
+# Measured in the shape `FINDINGS_CAP` was measured in: a thousand tasks
+# at about eighty bytes each is 80 KB for one goal and 1.6 MB across
+# twenty, re-sent every four seconds.
+#
+# Twenty, which is the canvas's own `task` cap, because a goal with more
+# dispatched tasks than the canvas draws cards for could not have all its
+# edges drawn in any case. The true total travels beside the list and
+# every reader prints it, so a capped answer says how much it is not
+# showing.
+SERVED_CAP = 20
+
 # `caller_context` for the planning loop, and the prefix for a dispatched
 # task's. Both are written by orchestrator.py; spelled once here so a
 # change there fails one comparison rather than drifting silently.
@@ -582,6 +600,13 @@ def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
     asked about one run, these are that run's tasks; asked about the
     store, every run's, each carrying its `run_id`.
 
+    The list is capped at `SERVED_CAP` and `served_count` is the true
+    total, so a goal a run dispatched two hundred tasks for says two
+    hundred and sends twenty. The citations are not capped, for the
+    opposite reason: the operator writes those one at a time, and a
+    capped citation list would put a goal's stated count out of step with
+    the edges drawn beneath it.
+
     The rollup counts every state, including the ones at zero. A counts
     object that listed only the states in use would make "no goal was
     missed" and "nothing has been answered" look the same.
@@ -593,7 +618,10 @@ def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
     unresolved = False
     for row in rows:
         row["scope"] = "run" if row["run_id"] is not None else "engagement"
-        row["served_by"] = served.get(row["id"]) or []
+        mine = served.get(row["id"]) or []
+        row["served_by"] = mine[:SERVED_CAP]
+        row["served_count"] = len(mine)
+        row["served_capped"] = len(mine) > len(row["served_by"])
         counts[row["state"]] = counts.get(row["state"], 0) + 1
         if any(not c["present"] for c in row["citations"]):
             unresolved = True
@@ -610,6 +638,7 @@ def goals(conn, run_id=None, include_engagement=False) -> Dict[str, Any]:
         # operator's judgement of it.
         "served_basis": GOAL_LINK_BASIS,
         "served_note": GOAL_LINK_NOTE,
+        "served_cap": SERVED_CAP,
         # Only when the answer actually holds one: a sentence about
         # citations that cannot be resolved, on a page where every
         # citation resolved, is a caveat about nothing.

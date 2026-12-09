@@ -1249,7 +1249,14 @@ card exists against.
 
 Citations are deliberately not capped: the operator writes them one at a
 time, and a capped citation list would put a goal's stated count out of
-step with the edges beneath it. A campaign over every cap measured
+step with the edges beneath it. A goal's **dispatched tasks** are capped,
+and the asymmetry is the point: that column is written by the *model*,
+once per dispatch, and a campaign dispatches in batches — a thousand
+tasks at about eighty bytes each is 80 KB for one goal and 1.6 MB across
+twenty, re-sent every four seconds. So `views.SERVED_CAP` is 20, the
+canvas's own `task` cap, and the true total travels beside the list: the
+card, the band and the report all print it, so a capped answer says how
+much it is not showing. A campaign over every cap measured
 100,358 characters of layout — 157 cards, already more than a reader pans
 through — and a test holds the answer under 128 KiB.
 
