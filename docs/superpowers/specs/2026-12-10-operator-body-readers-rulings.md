@@ -100,6 +100,12 @@ scope is named or the request does not act.
   `api_server_exec`'s existing rule for `argv` and `cmd` and the same
   reason: a body with two readings would have one guessed, and the guess
   is about the whole fleet.
+* A non-boolean `all` *beside* a usable `agent_ids` — the named agents,
+  and the stray value ignored. That is not "both scopes": it is one scope
+  and one value that names nothing, and taking the narrow reading means
+  the way this check can be wrong is an operator who meant the fleet
+  reaching one agent — which the count tells them — and never one who
+  meant an agent reaching the fleet.
 * Anything else, including an empty body, `{}`, `[]`, `0`, `""`, `false`,
   `{"agent_ids": []}` and a bare string where a list belongs — 400 naming
   what to send.
@@ -125,12 +131,14 @@ and now says which single route could not live with it; the comment at
 
 **What was not changed, and why.** The other eleven readers keep their
 reading of a falsy body as `{}`. Only a *truthy* non-object ever crashed
-there, and each of the eleven refuses an empty body before acting or
-answers an empty answer, so tightening them would be a validation change
-for clients that are valid today — a second defect dressed as a fix. No
-auth or token path, no socket boundary, and no endpoint was touched: the
-beacon socket's own reader (`beacon_handler`) is outside this round by the
-same separation, and it is not an operator route.
+there, and for each of the eleven an empty body means something an
+operator asked for — a refusal naming what is missing, an empty answer,
+or, on the shell's `open`, the device they had already designated — so
+tightening them would be a validation change for clients that are valid
+today, a second defect dressed as a fix. No auth or token path, no socket
+boundary, and no endpoint was touched: the beacon socket's own reader
+(`beacon_handler`) is outside this round by the same separation, and it is
+not an operator route.
 
 ## Evidence
 

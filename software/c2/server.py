@@ -543,8 +543,10 @@ def _json_object() -> dict:
     it; refusing those would be a validation change, not a crash fix.
 
     What `{}` then means is the route's own business, and for eleven of
-    the twelve it means a refusal naming the field that is missing, or an
-    empty answer. `/api/server/c2-profile/push` is the exception and the
+    the twelve it is something an operator asked for: a refusal naming
+    what is missing, an empty answer, or -- on the shell's `open` -- the
+    device they had already designated.
+    `/api/server/c2-profile/push` is the exception and the
     only one of the twelve whose effect reaches every agent: it read a
     body with no scope in it as "every agent in the fleet", so an empty
     `{}` queued a `reconfig` on every implant. It no longer does -- it
@@ -5427,6 +5429,14 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
             # `aid not in agents` and answered 500. A string that names no
             # agent is still skipped below rather than refused; that is
             # unchanged.
+            #
+            # A non-boolean `all` *beside* a usable `agent_ids` is ignored
+            # rather than refused, and only the named agents are pushed
+            # to. That is the narrower reading of an ambiguous request,
+            # never the wider one: the way this check can be wrong is an
+            # operator who meant the fleet reaching one agent, which they
+            # see in the count, and not one who meant an agent reaching
+            # the fleet.
             return jsonify({"error": "name the agents to push to: "
                                      "agent_ids, a non-empty list of agent "
                                      "names, or all: true for every agent "

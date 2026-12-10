@@ -1057,6 +1057,26 @@ class TestTheFleetWidePushNamesItsScope(unittest.TestCase):
         self.assertEqual(tracebacks, [])
         self.assertEqual(self.pushed_to(), [])
 
+    def test_a_bogus_all_beside_named_agents_takes_the_narrower_reading(self):
+        # Only `all: true` is the fleet, so `all: "yes"` with a usable
+        # `agent_ids` is not "both scopes" -- it is one scope and one
+        # value that names nothing. The named agents are pushed to and the
+        # stray value is ignored, which is the narrow reading of an
+        # ambiguous request: this route's hazard is a push reaching every
+        # host when one was meant, never the other way round, and an
+        # operator who meant the fleet reads the count.
+        for value in ("yes", 1, "all", [1]):
+            with self.subTest(all=value):
+                _reset_server_state()
+                for index, name in enumerate(self.FLEET):
+                    agents[name] = {"id": "impl-%d" % index, "agent_id": name}
+                answer = self.push(json={"all": value,
+                                         "agent_ids": ["raccoon-2"]})
+                self.assertEqual(answer.status_code, 200, repr(value))
+                self.assertEqual(answer.get_json()["pushed"], ["raccoon-2"],
+                                 repr(value))
+                self.assertEqual(self.pushed_to(), ["raccoon-2"], repr(value))
+
     def test_an_all_true_push_to_an_empty_fleet_is_not_a_refusal(self):
         # The scope was named and read; there is simply nobody to push to.
         # The old answer for that case was a 200 with a count of 0, and a
