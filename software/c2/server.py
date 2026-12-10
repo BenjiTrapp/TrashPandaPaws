@@ -541,6 +541,17 @@ def _json_object() -> dict:
     Anything falsy -- an absent or unparseable body, but also `[]`, `0`,
     `""` and `false` -- still means `{}`, the meaning `or {}` always gave
     it; refusing those would be a validation change, not a crash fix.
+
+    What `{}` then means is the route's own business, and for eleven of
+    the twelve it means a refusal naming the field that is missing, or an
+    empty answer. `/api/server/c2-profile/push` is the exception and the
+    only one of the twelve whose effect reaches every agent: it read a
+    body with no scope in it as "every agent in the fleet", so an empty
+    `{}` queued a `reconfig` on every implant. It no longer does -- it
+    refuses a body that names neither `agent_ids` nor `all: true`, and
+    the reason is written beside its own scope check. No other route of
+    the twelve acts on the fleet; each one acts on this server, one
+    device, one session, or an artifact it hands back.
     """
     body = request.get_json(silent=True)
     if not body:
@@ -5383,11 +5394,43 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
     @require_auth
     def api_c2_profile_push():
         body = _json_object()
-        agent_ids = body.get("agent_ids", [])
         if not _active_c2_profile:
             return jsonify({"error": "No active profile — save one first"}), 400
-        if not agent_ids:
+        # The scope is named, or the request is refused. This is the one
+        # route of the twelve whose effect reaches every agent, and it used
+        # to read an *absent* scope as "all": `body.get("agent_ids", [])`
+        # and then `if not agent_ids: list(agents.keys())` turned an empty
+        # body -- and `[]`, `0`, `""` and `false`, each of which
+        # `_json_object` hands on as `{}` -- into a `reconfig` queued on
+        # every implant in the fleet, answered 200, and said so only in the
+        # count. Nothing crashed, which is why this is a decision and not a
+        # crash fix: a request that reconfigures the whole fleet has to say
+        # the word.
+        fleet = body.get("all")
+        agent_ids = body.get("agent_ids")
+        if fleet is True and agent_ids is not None:
+            # `api_server_exec`'s rule for `argv` and `cmd`, for the same
+            # reason: a body naming both has two readings, and guessing
+            # which the operator meant is guessing about the whole fleet.
+            return jsonify({"error": "give agent_ids or all, not both"}), 400
+        if fleet is True:
+            # An empty fleet is not a refusal: the scope was named and
+            # read, and the answer is the 200 with a count of 0 that an
+            # empty body used to get.
             agent_ids = list(agents.keys())
+        elif not (isinstance(agent_ids, list) and agent_ids
+                  and all(isinstance(a, str) and a for a in agent_ids)):
+            # Only `true` is the fleet: a `1` or a `"yes"` names nothing,
+            # because the one request that reaches every host should not
+            # arrive by coercion. The other way in is a list of names, and
+            # it has to be a list of *strings* -- a dict inside it met
+            # `aid not in agents` and answered 500. A string that names no
+            # agent is still skipped below rather than refused; that is
+            # unchanged.
+            return jsonify({"error": "name the agents to push to: "
+                                     "agent_ids, a non-empty list of agent "
+                                     "names, or all: true for every agent "
+                                     "in the fleet"}), 400
         pushed = []
         for aid in agent_ids:
             if aid not in agents:
@@ -10533,7 +10576,7 @@ async function c2pePushProfile(){
     }
     const data = await api("/api/server/c2-profile/push", {
       method:"POST",
-      body:JSON.stringify({})
+      body:JSON.stringify({all:true})
     });
     if(data.error){ toast("err","C2 Profile",data.error,4000); return; }
     toast("ok","C2 Profile","Profile pushed to "+data.count+" agent(s)",4000);
@@ -15041,7 +15084,7 @@ async function pushProfileToAll(){
     }
     if(!confirm("Push C2 profile to ALL connected agents?")) return;
     const data = await api("/api/server/c2-profile/push",{
-      method:"POST", body:JSON.stringify({})
+      method:"POST", body:JSON.stringify({all:true})
     });
     if(data.error){ toast("err","C2 Profile",data.error,4000); return; }
     toast("ok","C2 Profile","Profile pushed to "+data.count+" agent(s)",3000);

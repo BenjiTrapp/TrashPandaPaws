@@ -754,23 +754,30 @@ class TestHowNineRoutesReadABodyThatIsNotAnObject(unittest.TestCase):
                         self.assertEqual(answer.status_code, 400)
                         self.assertIn("error", answer.get_json())
                         self.assertEqual(tracebacks, [])
-        # Refused before acting: `push` with an empty body pushes to the
-        # whole fleet, so a coerced body would have queued a task here.
+        # Refused before acting, and the empty queue is what proves it:
+        # had a coerced body reached the route, `push` would have queued a
+        # `reconfig` on every agent. It no longer reads a missing scope as
+        # the fleet either -- `TestTheFleetWidePushNamesItsScope` holds
+        # that half, and this one holds that `[1]` never gets that far.
         self.assertEqual(task_queues, {})
 
     def test_a_falsy_non_object_still_means_an_empty_body(self):
         # Only a truthy non-object ever crashed: `or {}` already read `[]`,
         # `0`, `""` and `false` as an empty body, and they keep that
         # meaning. Each answers exactly what an absent body answers. `push`
-        # is left out on purpose: an empty body there means the whole fleet.
+        # is left out on purpose: a body naming no scope is refused there
+        # now, and this class holds no active profile, so every shape would
+        # be equal at the *profile* check without ever reaching the scope
+        # one. `TestTheFleetWidePushNamesItsScope` patches a profile in and
+        # tests the same five shapes where the claim is.
         #
         # Ten routes, not six. A ledger recorded that this covered 6 of the
         # 12 and that `from-burp`, `avenum`, `rdp` and `beacon-gen` "could
         # join it" -- they refuse an empty body before acting, so there is
         # nothing about them that made them unfit, only untested. The six
-        # that remain outside are `push` (an empty body is the whole
-        # fleet), `beacon-gist` (it asks `gh` before reading the body),
-        # and the three the shell's own module covers.
+        # that remain outside are `push` (a body naming no scope is
+        # refused, above), `beacon-gist` (it asks `gh` before reading the
+        # body), and the three the shell's own module covers.
         routes = ("/api/server/exec", "/api/server/c2-profile/lint",
                   "/api/server/c2-profile/save", "/api/opshell/open",
                   "/api/opshell/close", "/api/opshell/keys",
@@ -904,6 +911,198 @@ class TestHowTheTaskRouteReadsABodyThatIsNotAnObject(unittest.TestCase):
         self.assertEqual(answer.status_code, 400)
         self.assertIn("lane must be one of", answer.get_json()["error"])
         self.assertEqual(task_queues, {})
+
+
+class TestTheFleetWidePushNamesItsScope(unittest.TestCase):
+    """`/api/server/c2-profile/push`, the one of the twelve whose effect
+    reaches every agent.
+
+    `agent_ids = body.get("agent_ids", [])` followed by `if not agent_ids:
+    agent_ids = list(agents.keys())` read *nothing* as *everything*: an
+    absent body, `{}`, and the falsy bodies `_json_object` hands on as
+    `{}` -- `[]`, `0`, `""`, `false` -- each queued a `reconfig` on every
+    implant in the fleet. That is not a crash and no 500 ever named it,
+    which is why it needed a decision rather than a fix: the request that
+    reaches every host must say so. `all: true` is that word; a list of
+    names is the other way in; anything else is refused with 400.
+
+    A list of names also has to be a list of *strings*: `{"agent_ids":
+    [{"a": 1}]}` met `aid not in agents` with an unhashable item and
+    answered 500.
+
+    The three falsy-body shapes are tested here rather than in
+    `TestHowNineRoutesReadABodyThatIsNotAnObject`'s equivalence test
+    because the claim only exists with a profile saved -- without one,
+    every shape is equal at the profile check and the scope check never
+    runs.
+    """
+
+    FLEET = ("raccoon-1", "raccoon-2", "raccoon-3")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data_dir = Path(tempfile.mkdtemp())
+        cls.app = create_app(ServerCrypto(KEY), TEST_TOKEN, cls.data_dir)
+        cls.client = cls.app.test_client()
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.data_dir, ignore_errors=True)
+
+    def setUp(self):
+        import software.c2.server as srv
+        _reset_server_state()
+        for index, name in enumerate(self.FLEET):
+            agents[name] = {"id": "impl-%d" % index, "agent_id": name}
+        saved = mock.patch.object(srv, "_active_c2_profile", {"mode": "x"})
+        saved.start()
+        self.addCleanup(saved.stop)
+
+    def push(self, **kwargs):
+        return self.client.post(
+            "/api/server/c2-profile/push",
+            headers={"Authorization": "Bearer %s" % TEST_TOKEN}, **kwargs)
+
+    def pushed_to(self):
+        return sorted(name for name, queue in task_queues.items() if queue)
+
+    def test_a_body_that_names_no_scope_reaches_no_agent(self):
+        # The five shapes that used to mean the whole fleet, plus the
+        # object that says nothing. Each is refused, and the refusal says
+        # what to send instead -- a 400 an operator can act on, where the
+        # old answer was a silent 200 and three reconfigured implants.
+        for label, kwargs in (
+                ("absent", dict()),
+                ("{}", dict(json={})),
+                ("[]", dict(data="[]", content_type="application/json")),
+                ("0", dict(data="0", content_type="application/json")),
+                ('""', dict(data='""', content_type="application/json")),
+                ("false", dict(data="false",
+                               content_type="application/json"))):
+            with self.subTest(body=label), logged_tracebacks() as tracebacks:
+                answer = self.push(**kwargs)
+                self.assertEqual(answer.status_code, 400, label)
+                error = answer.get_json()["error"]
+                self.assertIn("agent_ids", error, label)
+                self.assertIn("all", error, label)
+                self.assertEqual(tracebacks, [], label)
+                self.assertEqual(self.pushed_to(), [], label)
+                self.assertEqual(history, {}, label)
+
+    def test_an_empty_or_misshapen_agent_ids_reaches_no_agent(self):
+        # `[]` is the shape the old code turned into the fleet by way of
+        # `if not agent_ids`. A bare string iterated into characters and
+        # answered 200 with a count of 0, which reads like a push that
+        # found nobody rather than a request nobody could read. A list
+        # holding a dict answered 500.
+        for scope in ([], "raccoon-1", {"raccoon-1": True}, 7,
+                      [{"a": 1}], ["raccoon-1", 2], ["raccoon-1", ""]):
+            with self.subTest(agent_ids=scope), \
+                    logged_tracebacks() as tracebacks:
+                answer = self.push(json={"agent_ids": scope})
+                self.assertEqual(answer.status_code, 400, repr(scope))
+                self.assertEqual(tracebacks, [], repr(scope))
+                self.assertEqual(self.pushed_to(), [], repr(scope))
+
+    def test_all_true_pushes_to_every_agent(self):
+        # The fleet-wide push is kept, not removed: the interface's "Push
+        # to All" is a real operator action. It now says so in the request.
+        answer = self.push(json={"all": True})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(sorted(answer.get_json()["pushed"]),
+                         sorted(self.FLEET))
+        self.assertEqual(answer.get_json()["count"], len(self.FLEET))
+        self.assertEqual(self.pushed_to(), sorted(self.FLEET))
+        for name in self.FLEET:
+            self.assertEqual([t["cmd"] for t in task_queues[name]],
+                             ["reconfig"])
+
+    def test_only_true_is_the_fleet_and_a_truthy_value_is_not(self):
+        # A fleet-wide reconfiguration should not arrive by coercion: a
+        # string, a 1, or the string "false" each name nothing and are
+        # refused. `all: false` is the same as no `all` at all.
+        for value in ("yes", "true", "false", 1, [1], {}, "all"):
+            with self.subTest(all=value), logged_tracebacks() as tracebacks:
+                answer = self.push(json={"all": value})
+                self.assertEqual(answer.status_code, 400, repr(value))
+                self.assertEqual(tracebacks, [], repr(value))
+                self.assertEqual(self.pushed_to(), [], repr(value))
+
+    def test_agent_ids_pushes_only_to_the_agents_it_names(self):
+        answer = self.push(json={"agent_ids": ["raccoon-2"]})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()["pushed"], ["raccoon-2"])
+        self.assertEqual(self.pushed_to(), ["raccoon-2"])
+
+    def test_a_name_the_fleet_does_not_hold_is_still_skipped(self):
+        # Unchanged, and worth pinning while the route's reading of its
+        # body changes around it: a name that is a string but not in the
+        # fleet is skipped, not refused. Only a scope the server cannot
+        # read as names is a 400.
+        answer = self.push(json={"agent_ids": ["raccoon-2", "no-such"]})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()["pushed"], ["raccoon-2"])
+        self.assertEqual(self.pushed_to(), ["raccoon-2"])
+
+    def test_naming_both_scopes_is_refused_rather_than_one_winning(self):
+        # `api_server_exec`'s rule for `argv` and `cmd`, for the same
+        # reason: a request that names both has two readings, and guessing
+        # which one the operator meant is guessing about the whole fleet.
+        with logged_tracebacks() as tracebacks:
+            answer = self.push(json={"all": True,
+                                     "agent_ids": ["raccoon-2"]})
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn("not both", answer.get_json()["error"])
+        self.assertEqual(tracebacks, [])
+        self.assertEqual(self.pushed_to(), [])
+
+    def test_an_all_true_push_to_an_empty_fleet_is_not_a_refusal(self):
+        # The scope was named and read; there is simply nobody to push to.
+        # The old answer for that case was a 200 with a count of 0, and a
+        # request that says `all` deserves the same.
+        agents.clear()
+        answer = self.push(json={"all": True})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json(), {"ok": True, "pushed": [],
+                                             "count": 0})
+
+    def test_no_profile_saved_still_answers_that_first(self):
+        # Order kept: the profile check was and stays the first refusal,
+        # so an operator who has saved nothing reads the same sentence for
+        # every body shape, exactly as before this change.
+        import software.c2.server as srv
+        with mock.patch.object(srv, "_active_c2_profile", None):
+            for kwargs in (dict(), dict(json={}), dict(json={"all": True}),
+                           dict(json={"agent_ids": ["raccoon-2"]})):
+                with self.subTest(body=kwargs):
+                    answer = self.push(**kwargs)
+                    self.assertEqual(answer.status_code, 400)
+                    self.assertIn("No active profile",
+                                  answer.get_json()["error"])
+        self.assertEqual(self.pushed_to(), [])
+
+    def test_every_push_in_the_interface_names_its_scope(self):
+        # The page is the only client, and two of its three push buttons
+        # sent `JSON.stringify({})` to mean the fleet. A body that no
+        # longer means the fleet would have made both silently refuse, so
+        # the call sites are read here rather than left to a screenshot.
+        source = (Path(__file__).resolve().parents[1]
+                  / "c2" / "server.py").read_text()
+        windows = source.split('api("/api/server/c2-profile/push"')[1:]
+        self.assertGreaterEqual(len(windows), 3, "the interface's push "
+                                "calls were not found, so this test "
+                                "would pass against a page without them")
+        for index, window in enumerate(windows):
+            call = window[:300]
+            with self.subTest(call=index):
+                self.assertNotIn("JSON.stringify({})", call,
+                                 "a push call sends a body naming no "
+                                 "scope, which the route now refuses")
+                self.assertTrue("agent_ids" in call or "all:true" in call
+                                or "all: true" in call,
+                                "a push call names neither agent_ids nor "
+                                "all: true: %r" % call)
 
 
 if __name__ == "__main__":
