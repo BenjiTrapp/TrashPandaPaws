@@ -136,12 +136,24 @@ same separation, and it is not an operator route.
 
 * **Unit, locally, Python 3.9.6:** the four modules this round touches —
   `test_c2_server`, `test_c2_hardening`, `test_c2_agent_support`,
-  `test_operator_shell` — 709 tests, OK.
+  `test_operator_shell` — 709 tests, OK. The first commit's state was run
+  on its own as well: 273 tests, OK, so each commit on the branch stands
+  green by itself.
 * **Whole suite, locally:** `python3 -m unittest discover -s software/tests
-  -t . -v`, result recorded in the branch's merge message.
-* **Linux CI** is the authoritative run, for the reason `ci.yml` gives
-  about itself: two of four defects in an earlier round could not surface
-  on macOS at all.
+  -t . -v` — 6324 tests, OK, 3 skipped, each for a property of this host
+  (no `setsid(1)`, no bash-completion) and none of them new. 6310 before
+  this round, +14 for this round's tests.
+* **Linux CI, the authoritative run** for the reason `ci.yml` gives about
+  itself — two of four defects in an earlier round could not surface on
+  macOS at all: run **48603468344** on **4d8af71**, both jobs green,
+  *suite (python 3.9, linux)* **6324 tests, OK, nothing skipped** and
+  *end-to-end lab (docker, linux)* green. `4d8af71` is the last commit
+  carrying code; anything after it on this branch is prose.
+* **`test_status_quo` green**, including the four pre-existing suites it
+  re-runs in one process, which is where this round's only real failure
+  surfaced — see the trap below.
+* **No new dependency.** Neither requirements file is touched, and no
+  endpoint was added or removed.
 * **Mutation, seven in all.** The three in § 2, plus four on this round's
   own code: the task route's guard removed (eight subtests fail), its
   reader swapped for the silent one (the three framework answers become
