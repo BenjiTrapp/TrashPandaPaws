@@ -702,7 +702,8 @@ class TestHowNineRoutesReadABodyThatIsNotAnObject(unittest.TestCase):
     in `test_operator_shell.py`; `TestTheTwelveBodyReadersUseTheHelper` in
     `test_c2_hardening.py` proves all twelve sites are converted. Not every
     operator route: `/api/agents/<id>/task` reads `request.json`, a
-    different reader, and is not one of the twelve.
+    different reader and not one of the twelve, and it has its own class
+    below -- `TestHowTheTaskRouteReadsABodyThatIsNotAnObject`.
 
     `TESTING` stays off, as in production: with it on Flask re-raises,
     and the 500 and its logged traceback would never be observed.
@@ -801,6 +802,108 @@ class TestHowNineRoutesReadABodyThatIsNotAnObject(unittest.TestCase):
                 self.assertEqual(answer.status_code, 200)
                 self.assertEqual(answer.get_json(),
                                  {"errors": [], "warnings": [], "info": []})
+
+
+class TestHowTheTaskRouteReadsABodyThatIsNotAnObject(unittest.TestCase):
+    """`/api/agents/<id>/task`, the one operator route reading
+    `request.json`.
+
+    Not one of the twelve, and deliberately still not: `request.json`
+    *raises* on JSON that does not parse, where `get_json(silent=True)`
+    answers None. That difference is worth keeping -- a malformed body
+    gets the framework's 400 rather than being read as an empty object and
+    queueing a task with an empty `cmd` -- so the access is guarded where
+    it is instead of the reader being swapped for the helper.
+
+    What it shared with the twelve is the line after it: `data.get("lane",
+    "operator")` on whatever parsed. Here *every* non-object answered 500,
+    falsy ones included, because there is no `or {}` reading them as
+    empty: `[]`, `0`, `""`, `false` and `null` crashed exactly as `[1]`
+    did. All eight are refused with 400.
+
+    `TESTING` stays off, as in production: with it on Flask re-raises, and
+    the 500 and its logged traceback would never be observed.
+    """
+
+    # Every JSON value that is not an object. `NOT_AN_OBJECT` holds the
+    # three truthy ones, which are all that mattered to a reader with
+    # `or {}` behind it; this reader has none, so the falsy five belong
+    # here too, as the wire text each arrives as.
+    BODIES = ("[1]", '"x"', "7", "[]", "0", '""', "false", "null")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.data_dir = Path(tempfile.mkdtemp())
+        cls.app = create_app(ServerCrypto(KEY), TEST_TOKEN, cls.data_dir)
+        cls.client = cls.app.test_client()
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.data_dir, ignore_errors=True)
+
+    def setUp(self):
+        _reset_server_state()
+        agents["raccoon-1"] = {"id": "impl-1", "agent_id": "raccoon-1"}
+
+    def post(self, **kwargs):
+        return self.client.post(
+            "/api/agents/raccoon-1/task",
+            headers={"Authorization": "Bearer %s" % TEST_TOKEN}, **kwargs)
+
+    def test_every_body_that_is_not_an_object_is_400_and_queues_nothing(self):
+        for data in self.BODIES:
+            with self.subTest(data=data), \
+                    logged_tracebacks() as tracebacks:
+                answer = self.post(data=data,
+                                   content_type="application/json")
+                self.assertEqual(answer.status_code, 400, data)
+                self.assertIn("error", answer.get_json(), data)
+                self.assertEqual(tracebacks, [], data)
+                # Nothing queued and nothing written to the history: the
+                # refusal is before both, so a task with an empty `cmd`
+                # does not reach an implant's next check-in.
+                self.assertEqual(task_queues, {}, data)
+                self.assertEqual(history, {}, data)
+
+    def test_json_that_does_not_parse_still_gets_the_frameworks_answer(self):
+        # The reader stays `request.json`, and this is what that buys: a
+        # body that does not parse, an absent body, and one with no JSON
+        # content type are each refused by the framework before the route
+        # runs -- 400, 400, 415 -- with no JSON error object of ours. Swap
+        # the reader for `get_json(silent=True) or {}` and the first two
+        # become `{}`, which answers 200 and queues a task nobody asked
+        # for; that is what this test fails on.
+        for label, kwargs, expected in (
+                ("broken json", dict(data="{not json",
+                                     content_type="application/json"), 400),
+                ("no body", dict(content_type="application/json"), 400),
+                ("no content type", dict(), 415)):
+            with self.subTest(body=label), logged_tracebacks() as tracebacks:
+                answer = self.post(**kwargs)
+                self.assertEqual(answer.status_code, expected, label)
+                self.assertIsNone(answer.get_json(silent=True), label)
+                self.assertEqual(tracebacks, [], label)
+                self.assertEqual(task_queues, {}, label)
+
+    def test_an_object_body_still_queues_the_task(self):
+        # The guard refuses non-objects and nothing else: the route's own
+        # work, including the lane it defaults to, is untouched.
+        answer = self.post(json={"cmd": "whoami"})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()["cmd"], "whoami")
+        self.assertEqual(answer.get_json()["lane"], "operator")
+        self.assertEqual([t["cmd"] for t in task_queues["raccoon-1"]],
+                         ["whoami"])
+
+    def test_a_lane_that_is_not_a_lane_is_still_the_lane_refusal(self):
+        # The guard sits before the lane check and must not swallow it:
+        # an object body with a bad lane still gets the answer it always
+        # got, which names the lanes.
+        answer = self.post(json={"cmd": "whoami", "lane": "nowhere"})
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn("lane must be one of", answer.get_json()["error"])
+        self.assertEqual(task_queues, {})
 
 
 if __name__ == "__main__":

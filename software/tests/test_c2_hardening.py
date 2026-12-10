@@ -3236,9 +3236,15 @@ class TestTheTwelveBodyReadersUseTheHelper(unittest.TestCase):
     body to each route; this proves none of the twelve was missed and
     that a revert of any one of them is caught without a request for it.
 
-    Not the whole class: `/api/agents/<id>/task` reads `request.json`,
-    which raises on unparseable JSON instead of returning None, and still
-    meets `.get` with a parsed non-object. It is left for its own change.
+    Twelve, and the whole class: `/api/agents/<id>/task` used to be the
+    exception named here, and it is closed. It is still not one of the
+    twelve and must not become one -- it reads `request.json`, which
+    raises on unparseable JSON instead of returning None, and the helper
+    would turn that 400 of the framework's into a silent empty body. Its
+    `.get` is guarded where it stands, and
+    `TestHowTheTaskRouteReadsABodyThatIsNotAnObject` in `test_c2_server.py`
+    sends it all eight non-object shapes and the three the framework
+    refuses before the route runs.
     """
 
     SERVER = Path("software") / "c2" / "server.py"

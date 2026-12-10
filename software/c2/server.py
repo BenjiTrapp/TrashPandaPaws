@@ -2155,6 +2155,18 @@ def create_app(crypto: ServerCrypto, operator_token: str, data_dir: Path,
         if agent_id not in agents:
             return jsonify({"error": "not found"}), 404
         data = request.json
+        if not isinstance(data, dict):
+            # `request.json`, not `_json_object()`, and the guard here
+            # rather than a swap of the reader: `request.json` raises on
+            # JSON that does not parse, so a malformed body keeps the
+            # framework's 400 instead of being read as `{}` and queueing a
+            # task with an empty `cmd`. What it shares with the twelve
+            # helper routes is the `.get` below, and that is what needed
+            # guarding: with no `or {}` behind this reader, every
+            # non-object reached it -- `[]`, `0`, `""`, `false` and `null`
+            # as surely as `[1]` -- and answered 500.
+            return jsonify({"error": "the request body must be a JSON "
+                                     "object"}), 400
         lane = data.get("lane", "operator")
         if lane not in TASK_LANES:
             return jsonify({"error": f"lane must be one of {list(TASK_LANES)}"}), 400
