@@ -21,6 +21,32 @@ operator-shell sites as held by evidence rather than by reading.
 | `api_opshell_open`, `opshell_target()`, `api_opshell_close` | already closed in the tree: the helper, the `isinstance(designation, dict)` guard, and `_named()` on both sources | evidence, per site, by mutation |
 | `api_c2_profile_push`, `/api/server/c2-profile/push` | `body.get("agent_ids", [])` and then `if not agent_ids: list(agents.keys())` — an absent body, `{}`, `[]`, `0`, `""` or `false` queued a `reconfig` on every implant and answered 200 | a decision: what an empty body means there |
 
+### Which test sends which shape
+
+One row per site, so that "each site has a test that sends exactly the
+shape that breaks it, and pins the answer" can be checked from the
+repository rather than taken on trust. `NOT_AN_OBJECT` is
+`([1], "x", 7)`, the three truthy non-objects, defined once in
+`test_c2_server.py` and imported by the shell's module.
+
+| Site | Shapes sent | Answer pinned | Test |
+|---|---|---|---|
+| `api_create_task` | `[1]`, `"x"`, `7`, `[]`, `0`, `""`, `false`, `null`, each as the wire text it arrives as | 400 with an `error`, no traceback logged, nothing queued and nothing in the history | `TestHowTheTaskRouteReadsABodyThatIsNotAnObject.test_every_body_that_is_not_an_object_is_400_and_queues_nothing` |
+| `api_create_task` | `{not json`, an absent body with a JSON content type, no content type at all | 400, 400, 415 — the framework's, none of them JSON of ours, nothing queued | `…test_json_that_does_not_parse_still_gets_the_frameworks_answer` |
+| `api_create_task` | a valid object, and one with `lane: "nowhere"` | 200 with the task in the operator lane; the lane refusal, unchanged | `…test_an_object_body_still_queues_the_task`, `…test_a_lane_that_is_not_a_lane_is_still_the_lane_refusal` |
+| `api_opshell_open` | `NOT_AN_OBJECT`, with a designation on file so a coerced body would have opened | 400, nothing queued, no traceback | `TestOpeningTheChannel.test_a_body_that_is_not_an_object_is_refused_not_a_crash` |
+| `api_opshell_open` | `123`, `true`, `["badger"]`, `{"agent": "badger"}` as `agent` | 400, nothing queued | `TestOpeningTheChannel.test_an_agent_field_that_is_not_a_string_is_refused_not_a_crash` |
+| `opshell_target()` | a state file holding `NOT_AN_OBJECT` | `open` is the 400 for naming nothing, `/state` reports `target: null`, no traceback, nothing queued | `TestOpeningTheChannel.test_a_designation_file_that_is_not_an_object_names_nothing` |
+| `opshell_target()` | a state file holding `null`, `{`, nothing at all, `{"agent": }`, two NUL bytes | the same, which is the half `except (OSError, ValueError)` alone did not give | `…test_a_designation_file_of_null_or_broken_json_names_nothing` |
+| `opshell_target()` | `agent` in the file as `["x"]`, `{"a": 1}`, `123`, `true`, asked of `/state`, `/stream`, `/open`, `/close`, with and without a session | every answer under 500, `target: null`, no traceback, nothing queued — `target not in agents` had raised `TypeError: unhashable type` | `…test_a_designation_naming_no_string_reaches_no_route_as_a_name` |
+| `api_opshell_close` | `NOT_AN_OBJECT`, with a designation on file | 400, and the error is the body's rather than the session's, nothing queued | `TestClosingTheChannel.test_a_body_that_is_not_an_object_is_refused_not_a_crash` |
+| `api_opshell_close` | `123`, `true`, `["badger"]`, `{"agent": "badger"}` as `agent` | 404 *nothing is open*, byte for byte the answer a body with no `agent` gets, nothing queued | `TestClosingTheChannel.test_an_agent_field_that_is_not_a_string_names_nothing` |
+| `api_opshell_open`, `close`, `keys` | `[]`, `0`, `""`, `false` | each identical to the answer an absent body gets, no traceback | `TestHowNineRoutesReadABodyThatIsNotAnObject.test_a_falsy_non_object_still_means_an_empty_body`, which lists all three |
+| `api_c2_profile_push` | an absent body, `{}`, `[]`, `0`, `""`, `false`, against a saved profile and a fleet of three | 400 naming `agent_ids` and `all`, no queue on any of the three, no history, no traceback | `TestTheFleetWidePushNamesItsScope.test_a_body_that_names_no_scope_reaches_no_agent` |
+| `api_c2_profile_push` | `NOT_AN_OBJECT` | 400 before acting, and `task_queues == {}` asserted after the loop over every route | `TestHowNineRoutesReadABodyThatIsNotAnObject.test_each_route_answers_400_and_logs_no_traceback` |
+| `api_c2_profile_push` | `agent_ids` as `[]`, `"raccoon-1"`, `{"raccoon-1": true}`, `7`, `[{"a": 1}]`, `["raccoon-1", 2]`, `["raccoon-1", ""]` | 400, nothing queued, no traceback — two of those answered 500 and one answered 200 with a count of 0 | `…test_an_empty_or_misshapen_agent_ids_reaches_no_agent` |
+| `api_c2_profile_push` | `all: true`; `all: true` with `agent_ids`; `all` as `"yes"`, `"true"`, `"false"`, `1`, `[1]`, `{}`; `agent_ids` naming one agent and one stranger; an empty fleet; no saved profile | the fleet; the *not both* refusal; a refusal for each loose value; only the named agent; 200 with a count of 0; the profile refusal first | the remaining seven tests of `TestTheFleetWidePushNamesItsScope` |
+
 ## 1. The thirteenth reader keeps its reader
 
 `api_create_task` is **not** one of the twelve and is deliberately still
@@ -164,19 +190,27 @@ not an operator route.
   surfaced — see the trap below.
 * **No new dependency.** Neither requirements file is touched, and no
   endpoint was added or removed.
-* **Mutation, seven in all.** The three in § 2, plus four on this round's
-  own code: the task route's guard removed (eight subtests fail), its
-  reader swapped for the silent one (the three framework answers become
-  200 and a task is queued), `all` read for truthiness instead of `is
-  True` (five subtests), the string check dropped from `agent_ids` (three
-  subtests, one of them the 500), and the profile check moved behind the
-  scope check (two subtests).
+* **Mutation, nine in all, and every one re-run against the branch's
+  final tree.** The three in § 2 — the helper reverted in
+  `api_opshell_open`, the `isinstance` guard dropped from
+  `opshell_target()`, the old `(… or "").strip()` line taken back in
+  `api_opshell_close` — and six on this round's own code: the task
+  route's guard removed (eight subtests fail), its reader swapped for the
+  silent one (the three framework answers become 200 and a task is
+  queued), the push's `if not agent_ids: list(agents.keys())` put back
+  (eight subtests), `all` read for truthiness instead of `is True` (five
+  subtests), the string check dropped from `agent_ids` (three subtests,
+  one of them the 500), the profile check moved behind the scope check
+  (two subtests), and the *not both* refusal widened to any `all` at all
+  (four subtests). Each failure is the test the row above says should
+  catch it, and no other.
 * **A trap worth naming, for the next person who mutates a file here.**
-  The last of those mutations moved two lines without changing the file's
-  byte count, and restoring the file within the same second left its
-  mtime and size both unchanged — so the bytecode cache stayed "fresh"
-  and the suite went on running the *mutant* for a full 6324-test run,
-  reporting two failures against source that was already correct. On
+  One of those mutations — the profile check moved behind the scope check
+  — moved two lines without changing the file's byte count, and restoring
+  the file within the same second left its mtime and size both unchanged
+  — so the bytecode cache stayed "fresh" and the suite went on running
+  the *mutant* for a full 6324-test run, reporting two failures against
+  source that was already correct. On
   macOS that cache is not `__pycache__` beside the file: Apple's Python
   sets `sys.pycache_prefix` to `~/Library/Caches/com.apple.python`, which
   is why looking next to the source found nothing. The mutant was
