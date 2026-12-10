@@ -144,19 +144,21 @@ not an operator route.
 
 * **Unit, locally, Python 3.9.6:** the four modules this round touches —
   `test_c2_server`, `test_c2_hardening`, `test_c2_agent_support`,
-  `test_operator_shell` — 709 tests, OK. The first commit's state was run
+  `test_operator_shell` — 710 tests, OK. The first commit's state was run
   on its own as well: 273 tests, OK, so each commit on the branch stands
   green by itself.
 * **Whole suite, locally:** `python3 -m unittest discover -s software/tests
-  -t . -v` — 6324 tests, OK, 3 skipped, each for a property of this host
+  -t . -v` — 6325 tests, OK, 3 skipped, each for a property of this host
   (no `setsid(1)`, no bash-completion) and none of them new. 6310 before
-  this round, +14 for this round's tests.
+  this round, +15 for this round's tests.
 * **Linux CI, the authoritative run** for the reason `ci.yml` gives about
   itself — two of four defects in an earlier round could not surface on
-  macOS at all: run **48603468344** on **4d8af71**, both jobs green,
-  *suite (python 3.9, linux)* **6324 tests, OK, nothing skipped** and
-  *end-to-end lab (docker, linux)* green. `4d8af71` is the last commit
-  carrying code; anything after it on this branch is prose.
+  macOS at all: run **48613624967** on **168cf41**, both jobs green,
+  *suite (python 3.9, linux)* **6325 tests, OK, nothing skipped** and
+  *end-to-end lab (docker, linux)* green. `168cf41` is the last commit
+  carrying code; anything after it on this branch is prose. The three
+  code commits before it were each pushed and each got a green CI run of
+  their own — 48603468344 on `4d8af71`, 48607153558 on `4e47fc1`.
 * **`test_status_quo` green**, including the four pre-existing suites it
   re-runs in one process, which is where this round's only real failure
   surfaced — see the trap below.
