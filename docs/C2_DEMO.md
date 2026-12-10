@@ -11,13 +11,13 @@
 
 ---
 
-## The whole thing, in three figures
+## The whole thing, in four figures
 
-All three were captured from a running stack by `tools/capture_figures.sh`:
+All four were captured from a running stack by `tools/capture_figures.sh`:
 a C2 with a real beacon checked in from the capture host, the real agent
 service, the real safety tiers and the real expected-value gate. Nothing is
-mocked up and nothing is a drawing. The campaigns in the second and third
-are ones that actually ran -- their `approvals` rows read
+mocked up and nothing is a drawing. The campaigns in the second, third and
+fourth are ones that actually ran -- their `approvals` rows read
 `exploit_known_poc / refused / operator`, and the knock card on screen shows
 the arithmetic that produced that number.
 
@@ -34,6 +34,13 @@ the model cost -- and the same three views over a run the service has
 already let go of:
 
 ![Reading a campaign back](screenshots/agent_views.gif)
+
+And the goals: written before the campaign exists, quoted to it as *yours*
+rather than as permission, and read back afterwards with the tasks the
+orchestrator dispatched for each — kept apart from the rows you cited,
+because one is its account of its own work and the other is your word:
+
+![The goals reaching the campaign](screenshots/agent_goals.gif)
 
 They loop, so they start again on their own. The sections below are the same
 screens, still, with the detail the captions cannot carry.
@@ -1775,21 +1782,46 @@ when the card is opened, never carried by the four-second poll.
 Two **goals** are on this canvas, and they are the one thing in the
 drawing that is not the agent's. A goal is your own sentence, its state
 is your verdict, and the rows you cite for it are drawn as the edges
-underneath it. The one marked *met* has citations; the open one has none,
-and says so rather than hiding the count. Nothing derives a goal's state
-from the rows and the model is never told the goals — a green *met* with
-nothing behind it is precisely the claim this whole surface refuses to
-make. Goals are written where their evidence is, in the *Goals* band
-above the Findings list, and answered from either place.
+underneath it. Both were written *before* this campaign started — from
+the form's own `or read the store:` row, which with no run in hand writes
+the engagement's goals — and that order is the point: the campaign's
+brief quotes the goals in scope, so a goal that does not exist yet cannot
+be named by a task. The one marked *met* has a citation and two tasks
+dispatched for it; the open one has a citation and nothing dispatched,
+and says so rather than leaving a blank. Nothing derives a goal's state
+from the rows and no tool can write it — a green *met* with nothing
+behind it is precisely the claim this whole surface refuses to make.
+
+A second kind of edge reaches a goal, and the legend keeps the two apart.
+A `cites` edge is yours, written after the fact: *this row is why I say
+so*. A `served` edge rests on `tasks.goal_id`, which the orchestrator
+wrote the moment it dispatched: *this is what I was working on*. Naming a
+goal buys the campaign nothing — the scope, the risk table and the gate
+decide exactly as they would with no goal set at all — and the model has
+no tool that can answer one.
 
 **This figure comes out of a real run too.**
 `tools/capture_figures.sh canvas` stands up its own stack on ports 18910,
 18911 and 18912, walks `tools/storyboards/agent_graph.json` through the
-campaign form, lets the run finish, writes two goals through the Goals
-band, cites a finding for one of them, marks it met and photographs the
-Graph tab. Its own ports, because the capture script shuts down by
-pattern on the ports it was given and a shared one once shot down a
-parallel session.
+campaign form, writes the two goals through the Goals band *before*
+starting the run, lets the run finish, cites a finding for one of them,
+marks it met and photographs the Graph tab. Its own ports, because the
+capture script shuts down by pattern on the ports it was given and a
+shared one once shot down a parallel session.
+
+**And the order is the part a still cannot show.**
+`tools/capture_figures.sh goals-gif` walks the same campaign as sixteen
+captioned screens — the empty Goals band, the two goals going in before
+any run exists, the gate asking exactly as it would with no goal set, the
+read-back with the dispatched tasks beside the citations, the Path row,
+the legend's two switches, and the two cards that say which record is
+whose:
+
+![The goals reaching the campaign](screenshots/agent_goals.gif)
+
+The frame where `Cites` is switched off is the one worth waiting for: the
+goal two tasks were dispatched for stays lit, and the goal that rests on a
+citation alone greys. Two families, because they are two claims.
 
 ---
 

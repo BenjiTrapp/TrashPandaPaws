@@ -46,6 +46,14 @@ _ADDED_COLUMNS = (
     # loses nothing by having them added empty.
     ("findings", "triage_status", "TEXT"),
     ("findings", "triage_note", "TEXT"),
+    # Which goal the orchestrator said a task was for. Nullable because
+    # most tasks name none -- a campaign with no goals in scope is never
+    # offered one -- and because an older store's tasks were written
+    # before the column existed and must not acquire a goal they never
+    # had. No REFERENCES clause, for the reason schema.sql gives beside
+    # it: a key would make deleting a goal a task had served fail, or
+    # clear the record to let it succeed.
+    ("tasks", "goal_id", "INTEGER"),
 )
 
 

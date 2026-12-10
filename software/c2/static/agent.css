@@ -349,6 +349,14 @@
 .ai-node.k-knock .ai-node-label{color:var(--yellow)}
 .ai-node.k-detection{border-left-color:#cc3333}
 .ai-node.k-detection .ai-node-label{color:#ff6666}
+/* The goal a task was dispatched for. `--blue` because that is what a
+   `served` edge is drawn in on the canvas and what the Goals band's
+   dispatched-task chips wear: one colour for the orchestrator's own
+   record of its work, in all three views, so a reader does not have to
+   learn it twice. Not the olive a citation wears -- that one is the
+   operator's word. */
+.ai-node.k-goal{border-left-color:var(--blue)}
+.ai-node.k-goal .ai-node-kind{color:var(--blue)}
 .ai-node.k-unplaced .ai-node-label{color:var(--text2);font-style:italic}
 
 /* Tables: the run index, the per-call list. They are wide, so each gets
@@ -536,6 +544,12 @@
 .ai-g-e.f-not-taken{stroke:rgba(255,204,0,0.35)}
 .ai-g-e.f-wrote{stroke:rgba(51,255,51,0.32)}
 .ai-g-e.f-cites{stroke:rgba(135,175,106,0.6)}
+/* The orchestrator's own record of what a task was for, which must not
+   read as one of the operator's citations. `--blue` is the page's own
+   fourth-rank accent (#42a5f5), far enough from the olive that the two
+   edge families are told apart by colour alone, and the stroke is
+   dot-dashed as a second signal for a reader who cannot. */
+.ai-g-e.f-served{stroke:rgba(66,165,245,0.55);stroke-dasharray:7 3 2 3}
 .ai-g-e.f-unplaced{stroke:rgba(255,255,255,0.18)}
 
 /* In, out, and fit-all. */
@@ -570,6 +584,7 @@
 .ai-leg-line.f-not-taken{border-top-color:var(--yellow);border-top-style:dashed}
 .ai-leg-line.f-wrote{border-top-color:var(--green-dim);border-top-style:dashed}
 .ai-leg-line.f-cites{border-top-color:var(--olive)}
+.ai-leg-line.f-served{border-top-color:var(--blue);border-top-style:dashed}
 .ai-leg-line.f-unplaced{border-top-style:dotted}
 .ai-leg-name{color:var(--text)}
 .ai-leg-basis{font-family:var(--mono);font-size:9px;color:var(--text2)}
@@ -643,6 +658,24 @@
 /* A citation whose row has left the store. Dashed and said, not dropped. */
 .ai-goal-cite.gone{border-style:dashed;border-color:var(--yellow);
   color:var(--text2)}
+/* The tasks dispatched for a goal, under its citations and never among
+   them. Blue where a citation is olive, because one is the operator's
+   word and the other is the orchestrator's record, and a reader must not
+   have to read a label to tell which row they are looking at. */
+.ai-goal-served{display:flex;flex-wrap:wrap;gap:4px;align-items:baseline;
+  font-size:9px}
+.ai-goal-served>b{color:var(--blue);text-transform:uppercase;
+  letter-spacing:0.06em;font-family:var(--sans);font-weight:400}
+.ai-goal-task{display:inline-flex;align-items:baseline;gap:3px;
+  padding:0 4px;border:1px solid rgba(66,165,245,0.4);border-radius:3px;
+  color:var(--text);font-family:var(--mono)}
+.ai-goal-task b{color:var(--blue);font-family:var(--sans);font-weight:400}
+/* The same distinction in the canvas's detail panel. */
+.ai-g-served{font-size:10px;line-height:1.45;color:var(--text);
+  border-left:2px solid rgba(66,165,245,0.5);padding-left:6px}
+.ai-g-served b{color:var(--blue);text-transform:uppercase;
+  letter-spacing:0.06em;font-size:9px;font-family:var(--sans);
+  font-weight:400}
 .ai-goal-x{background:none;border:none;color:var(--text2);cursor:pointer;
   font-size:11px;line-height:1;padding:0 2px;font-family:var(--sans)}
 .ai-goal-x:hover{color:var(--red)}

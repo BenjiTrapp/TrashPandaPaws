@@ -79,12 +79,16 @@ def _log_discovery(ctx):
 
 
 def _dispatch_task(ctx):
-    async def dispatch_task(task_name, task_description):
+    async def dispatch_task(task_name, task_description, goal_id=None):
         name, description = clean(task_name), clean(task_description)
         if name is None or description is None:
             return {"error": "task_name and task_description must both be "
                              "non-empty text"}
-        return await ctx.dispatch_single(name, description)
+        # `goal_id` goes through untouched. Whether a number names a goal
+        # this run may use is a fact about the run, and the campaign is
+        # where that is known and refused; a shape check here would be a
+        # second copy of half the rule.
+        return await ctx.dispatch_single(name, description, goal_id)
     return dispatch_task
 
 
@@ -103,7 +107,8 @@ def _dispatch_parallel_tasks(ctx):
                 # leave the model believing the whole batch had gone.
                 return {"error": "task %d needs a non-empty name and "
                                  "description; nothing was dispatched" % index}
-            cleaned.append({"name": name, "description": description})
+            cleaned.append({"name": name, "description": description,
+                            "goal_id": task.get("goal_id")})
         return await ctx.dispatch_parallel(cleaned)
     return dispatch_parallel_tasks
 
@@ -181,14 +186,23 @@ def entries():
             ToolSpec(
                 "dispatch_task",
                 "Hand one focused task to an executor and wait for its "
-                "report. Name the targets in the description.",
+                "report. Name the targets in the description. If the "
+                "campaign's brief listed goals, give goal_id for the one "
+                "this task is for.",
                 {"type": "object",
                  "properties": {
                      "task_name": {"type": "string",
                                    "description": "a short name for the task"},
                      "task_description": {"type": "string",
                                           "description": "what to do, against "
-                                                         "which targets"}},
+                                                         "which targets"},
+                     "goal_id": {
+                         "type": "integer",
+                         "description": "the number of the operator's goal "
+                                        "this task is for, from the brief. "
+                                        "It records what the task served "
+                                        "and grants nothing; leave it out "
+                                        "when the task serves none of them."}},
                  "required": ["task_name", "task_description"]}),
             ("orchestrator",), BARE, _dispatch_task),
         Entry(
@@ -203,7 +217,13 @@ def entries():
                                    "type": "object",
                                    "properties": {
                                        "name": {"type": "string"},
-                                       "description": {"type": "string"}},
+                                       "description": {"type": "string"},
+                                       "goal_id": {
+                                           "type": "integer",
+                                           "description": "the operator's "
+                                                          "goal this task is "
+                                                          "for, from the "
+                                                          "brief"}},
                                    "required": ["name", "description"]},
                                "description": "the tasks to run together"}},
                  "required": ["tasks"]}),

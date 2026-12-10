@@ -15,7 +15,19 @@ injected past the seams. What is scripted is only which commands the model
 asks for.
 
     python3 tools/scripted_model.py --port 18600 \
-        --script tools/storyboards/agent_run_script.json
+        --script tools/storyboards/agent_run_script.json \
+        --set BEACON_ID=raccoon-bandit --set GOAL_FTP=null
+
+Both `--set` values are required, because the committed script carries
+both placeholders and `placeholders.fill` refuses an unfilled one -- a
+run against a beacon literally called BEACON_ID would succeed at every
+step and be useless. `GOAL_FTP` is the number the model names as
+`goal_id` when it dispatches, and `null` is the honest value when no goal
+is set: a campaign refuses a goal that is not in its scope, so a number
+naming one that does not exist turns two dispatches into tool errors and
+the run does nothing. `tools/capture_figures.sh` passes `1` for its
+canvas target, which writes two goals before it starts the campaign, and
+`null` for every other target.
 
 Then point the agent at it:
 

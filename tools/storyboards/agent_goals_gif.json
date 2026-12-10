@@ -1,0 +1,295 @@
+[
+  {
+    "note": "Setup, not a frame. The page is served without the operator token and asks for it once; this hands it over the way the prompt does -- into the tab's sessionStorage, never a URL -- and reloads, so the startup requests carry it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "sessionStorage.setItem('raccoon_token', '{{TOKEN}}'); window.__raccoonReloading = true; setTimeout(() => location.reload(), 0); true",
+    "wait": "!window.__raccoonReloading && document.querySelector('#agent-list .agent-card')"
+  },
+  {
+    "note": "Setup, not a frame. Toasts removed, the side panel widened -- the campaign form is long and 420px wraps every line, and the goals band and the views are mounted in the same panel later -- and confirm() stubbed, because Unleash asks for confirmation and headless Chrome would block on the dialog forever.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); const st = document.createElement('style'); st.textContent = '.side-panel{width:66% !important;max-width:66% !important}'; document.head.appendChild(st); window.confirm = () => true; true"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "selectAgent('{{BEACON_ID}}')",
+    "wait": ".ai-btn:not([disabled])"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-sec h4"
+  },
+  {
+    "note": "The way in. The form's own last row reads the store, and with no run in hand the Goals view it opens writes the engagement's goals -- which is what an operator setting an engagement's objectives is doing, before any campaign exists.",
+    "hold": 4.5,
+    "settle": 1.6,
+    "caption": "Before the campaign — the form's own `or read the store:` row opens the goals",
+    "js": "document.querySelector('#ai-form .ai-form-nav .ai-v-buttons[data-run=\"all\"] button[data-view=\"goals\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-add input",
+    "timeout": 60
+  },
+  {
+    "note": "Nothing is set yet, and the band says what a goal is in the same breath. This is the sentence this round moved: it used to end 'and the model is never told them'.",
+    "hold": 6.0,
+    "settle": 0.8,
+    "caption": "No goal set yet — your sentence, your verdict, and no tool can write one",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "#ai-detail .ai-goals .ai-note"
+  },
+  {
+    "note": "The first goal, through the band's own field. The input event matters: the band keeps the typed sentence in the view's state rather than reading it back out of the DOM, so an assignment nothing dispatched would post an empty goal. This is goal 1, the number capture_figures.sh passes the scripted model as GOAL_FTP.",
+    "hold": 5.5,
+    "settle": 2.0,
+    "caption": "One goal, in your own words, with your note for how you will know",
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Prove the public FTP service is exploitable'; f.dispatchEvent(new Event('input', {bubbles: true})); const n = band.querySelector('.ai-goal-note-in'); n.value = 'the 2121 banner names vsftpd 2.3.4'; n.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-served",
+    "timeout": 60
+  },
+  {
+    "note": "The second, left for the campaign to ignore. A goal nobody dispatched for has to read differently from one two tasks served, and the band says so rather than leaving a blank.",
+    "hold": 6.0,
+    "settle": 2.0,
+    "caption": "Two goals, neither answered — and no task names either of them yet",
+    "js": "const band = document.querySelector('#ai-detail .ai-goals'); const f = band.querySelector('.ai-goal-in'); f.value = 'Reach the domain controller'; f.dispatchEvent(new Event('input', {bubbles: true})); [...band.querySelectorAll('button')].find(b => /Add a goal/.test(b.textContent)).click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal:nth-of-type(2)",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Back to the form, which is where a run is started. With no campaign on the surface the one button opens the form, so this is the same click as above.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-tags input",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "const i = document.querySelector('#ai-form .ai-tags input'); i.value = '127.0.0.0/8'; i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); true",
+    "wait": "#ai-form .ai-tag"
+  },
+  {
+    "note": "Phase 5 on, because the knock this walk shows only exists if exploitation is proposed.",
+    "hold": 4.0,
+    "settle": 1.0,
+    "caption": "The authorisation is still the authorisation — scope, phases, the gate",
+    "js": "const row = [...document.querySelectorAll('#ai-form .ai-phase')].find(e => /^5 /.test(e.textContent.trim())); row.querySelector('input').click(); true",
+    "wait": "#ai-form .ai-phase input:checked"
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.5,
+    "js": "const b = [...document.querySelectorAll('#ai-form button')].find(e => /Unleash/.test(e.textContent)); b.click(); true",
+    "wait": ".ai-pane, .ai-drawer",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The form stays open behind the pane and covers the lower half of every frame; closing it is what an operator does next anyway. The pane is grown the way its own grip grows it.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.0,
+    "js": "closePanel(); document.querySelector('.ai-pane').style.setProperty('--ai-pane-h', '560px'); true"
+  },
+  {
+    "note": "The stream, once a task has been dispatched. The brief the orchestrator read quoted both goals; what the stream shows is the work, and the record of which goal it was for is on the task's row rather than in the prose.",
+    "hold": 5.5,
+    "settle": 2.0,
+    "caption": "The campaign runs — the brief it read quoted both goals as yours, not as permission",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": ".ai-line",
+    "timeout": 180
+  },
+  {
+    "note": "Setup. Waiting for the gate rather than for a fixed time: exploitation is tier 2 and is put to the operator.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": ".ai-knock",
+    "timeout": 240
+  },
+  {
+    "note": "A goal text widens nothing: the gate asks exactly as it would with no goal set at all, and the answer is the operator's.",
+    "hold": 5.5,
+    "settle": 0.8,
+    "caption": "A goal buys nothing — the gate still asks, and tier 1 is still refused outright",
+    "wait": ".ai-knock"
+  },
+  {
+    "note": "Setup. Denied, so the campaign finishes. A denied gate also puts both arms of the fork on the canvas later.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 2.0,
+    "js": "document.querySelector('.ai-knock button.deny').click(); true",
+    "wait": "!document.querySelector('.ai-knock')",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. The pane is removed once the campaign has ended and its grace period has passed, so its absence is how this waits for a finished run without reading the service directly.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.5,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); true",
+    "wait": "!document.querySelector('.ai-pane')",
+    "timeout": 300
+  },
+  {
+    "note": "Setup. The status panel, reached from the campaign form's own way out.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('.ai-btn').click(); true",
+    "wait": "#ai-form .ai-form-nav button[data-panel=\"service\"]",
+    "timeout": 60
+  },
+  {
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.6,
+    "js": "document.querySelector('#ai-form .ai-form-nav button[data-panel=\"service\"]').click(); true",
+    "wait": "#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"]",
+    "timeout": 60
+  },
+  {
+    "note": "The finished run's Goals view. The two goals are the ones written before it started; what is new under them is the row of tasks the orchestrator dispatched for each, which is its own record and not a citation -- so it carries no remove button and wears the blue a served edge wears.",
+    "hold": 7.0,
+    "settle": 2.0,
+    "caption": "Read back — two tasks were dispatched for the first goal, none for the second",
+    "js": "document.querySelector('#ai-detail .ai-v-buttons[data-run=\"{{RUN_ID}}\"] button[data-view=\"goals\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-served .ai-goal-task",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Citing the finding being read, through the control on its own row -- the one click the shipped design bought by putting goals beside the evidence.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelector('#ai-detail .ai-tab[data-tab=\"findings\"]').click(); true",
+    "wait": "#ai-detail .ai-f .ai-goal-pick select"
+  },
+  {
+    "note": "With two goals in scope the control is a picker, and the value is the goal's id.",
+    "hold": 5.0,
+    "settle": 2.0,
+    "caption": "Your citation, from the finding you are reading — the other half of the record",
+    "js": "const card = document.querySelector('#ai-detail .ai-f'); const pick = card.querySelector('.ai-goal-pick select'); pick.value = pick.options[1].value; pick.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "wait": ".toast",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Back to the Goals tab to answer the goal.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 0.8,
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('#ai-detail .ai-tab[data-tab=\"goals\"]').click(); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-cite"
+  },
+  {
+    "note": "The verdict, set from the band. The state the control offers is the closed list the store takes, so this cannot submit a value the service refuses -- and nothing but this control writes it.",
+    "hold": 6.0,
+    "settle": 2.2,
+    "caption": "met is your word — the citation is why, the dispatched tasks are not a verdict",
+    "js": "const goal = document.querySelector('#ai-detail .ai-goals .ai-goal'); const sel = goal.querySelector('.ai-goal-controls select'); sel.value = 'met'; sel.dispatchEvent(new Event('change', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-goals .ai-goal-chip.s-met",
+    "timeout": 60
+  },
+  {
+    "note": "The Path tab: the goal a task was dispatched for gets its own row under that task, naming the column it rests on. Its own row rather than a word on the task's line, because a bare 'goal: met' beside a task would read as the operator's verdict on the task.",
+    "hold": 7.0,
+    "settle": 1.8,
+    "caption": "Path — the goal is a row of its own, recorded by `tasks.goal_id`",
+    "js": "document.querySelector('#ai-detail .ai-tab[data-tab=\"path\"]').click(); true",
+    "wait": "#ai-detail .ai-node.k-goal",
+    "timeout": 60
+  },
+  {
+    "note": "The Graph tab, fitted. The legend now carries a tenth family -- Served, on tasks.goal_id -- beside Cites, on goal_citations, and each is its own switch.",
+    "hold": 7.0,
+    "settle": 2.5,
+    "caption": "Graph — Served on `tasks.goal_id` beside Cites on `goal_citations`, two switches",
+    "js": "document.querySelectorAll('.toast').forEach(e => e.remove()); document.querySelector('#ai-detail .ai-tab[data-tab=\"graph\"]').click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-n.k-goal",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. A task the orchestrator named no goal for, opened so the detail panel offers the goals the canvas is drawing. Chosen by the absence of its `dispatched for` line, so the card this cites is one with no record of its own -- which is what makes the next frame's contrast a contrast.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "const svg = document.querySelector('#ai-detail .ai-g-svg'); const task = [...svg.querySelectorAll('.ai-g-n.k-task')].find(n => !/dispatched for/.test(n.textContent)); task.dispatchEvent(new MouseEvent('click', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-g-detail .ai-g-cite button",
+    "timeout": 60
+  },
+  {
+    "note": "The second goal cited from the drawing -- the interactive route. The last button is the second goal; citing re-reads the layout, so the new cites edge and the goal's own count move together. A goal with no run of its own may cite any campaign, which is what makes it the engagement's.",
+    "hold": 6.0,
+    "settle": 1.8,
+    "caption": "Cite a card for the second goal — written from the drawing, by you",
+    "js": "const row = document.querySelector('#ai-detail .ai-g-detail .ai-g-cite'); const buttons = [...row.querySelectorAll('button')]; buttons[buttons.length - 1].click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-e.f-cites",
+    "timeout": 60
+  },
+  {
+    "note": "Cites switched off. The goal two tasks were dispatched for stays lit; the one that rests on a citation alone is greyed -- greyed and not hidden, because a card that vanished would read as a card the store does not hold. That is the point of the two being two families: hiding the operator's citations must not hide what the orchestrator's own record still says.",
+    "hold": 7.0,
+    "settle": 1.6,
+    "caption": "Switch Cites off — the goal two tasks served stays lit; the cited one greys",
+    "js": "const box = [...document.querySelectorAll('#ai-detail .ai-leg-row')].find(r => /Cites/.test(r.textContent)); box.querySelector('input').click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-n.k-goal.dim",
+    "timeout": 60
+  },
+  {
+    "note": "Setup. Cites back on, so the last frames show the whole drawing.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "const box = [...document.querySelectorAll('#ai-detail .ai-leg-row')].find(r => /Cites/.test(r.textContent)); box.querySelector('input').click(); true",
+    "wait": "#ai-detail .ai-g-svg .ai-g-e.f-cites"
+  },
+  {
+    "note": "Setup. A task card opened, and the panel scrolled to what the next frame's caption claims. The stacked layout already shortens the canvas so an opened card is not past the fold, and the caption bar costs the last of that margin -- so the scroll is explicit rather than left to the layout.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.2,
+    "js": "const svg = document.querySelector('#ai-detail .ai-g-svg'); const task = [...svg.querySelectorAll('.ai-g-n.k-task')].find(n => /dispatched for/.test(n.textContent)); task.dispatchEvent(new MouseEvent('click', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-g-detail .ai-g-served",
+    "timeout": 60
+  },
+  {
+    "note": "A task card's detail. It says the goal was recorded at dispatch and carries the one sentence that keeps it from reading as a verdict -- above the cite control, because the next thing the panel offers is citing this card, which is the other claim entirely.",
+    "hold": 7.5,
+    "settle": 1.2,
+    "caption": "A task card — recorded at dispatch, and the sentence that says it is not a verdict",
+    "js": "document.querySelector('#ai-detail .ai-g-detail').scrollIntoView({block: 'end'}); true",
+    "wait": "#ai-detail .ai-g-detail .ai-g-served"
+  },
+  {
+    "note": "Setup. The goal's own card, and the same scroll.",
+    "hold": 0.1,
+    "shoot": false,
+    "settle": 1.4,
+    "js": "const svg = document.querySelector('#ai-detail .ai-g-svg'); const goal = [...svg.querySelectorAll('.ai-g-n.k-goal')].find(n => /met/.test(n.getAttribute('aria-label') || '')) || svg.querySelector('.ai-g-n.k-goal'); goal.dispatchEvent(new MouseEvent('click', {bubbles: true})); true",
+    "wait": "#ai-detail .ai-g-detail .ai-goal-set",
+    "timeout": 60
+  },
+  {
+    "note": "The goal's card: the state buttons, the citation count, and the tasks that named it counted apart from them. A goal met with nothing cited would be drawn as exactly that.",
+    "hold": 7.5,
+    "settle": 1.2,
+    "caption": "The goal card — answered here, with the two records counted apart",
+    "js": "document.querySelector('#ai-detail .ai-g-detail').scrollIntoView({block: 'end'}); true",
+    "wait": "#ai-detail .ai-g-detail .ai-goal-set"
+  }
+]

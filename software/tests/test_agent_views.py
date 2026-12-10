@@ -111,17 +111,24 @@ def _campaign(conn, **campaign):
     2, 4 and 5; one finding from the orchestrator's `remember_finding` and
     two from an executor's `log_discovery`; one tier-2 knock; eighteen
     model calls split between the planning loop and the three executors.
+
+    One task names a goal in `tasks.goal_id`, which is what a run with
+    goals in scope produces: the orchestrator writes it when it
+    dispatches. The other two name none, which is the ordinary case.
     """
     run_id = queries.create_run(conn, "campaign", None, "supervised",
                                 _config_record(**campaign))
     queries.set_run_phase(conn, run_id, 5)
+    goal = queries.create_goal(conn, "Prove the public FTP service",
+                               run_id=run_id)
     tasks = []
-    for name, phase, status, result in (
-            ("host and neighbours", 2, "completed", "Darwin on arm64."),
-            ("version to vulnerability", 4, "completed", "CVE-2011-2523."),
-            ("proposed exploitation", 5, "running", None)):
+    for name, phase, status, result, for_goal in (
+            ("host and neighbours", 2, "completed", "Darwin on arm64.", None),
+            ("version to vulnerability", 4, "completed", "CVE-2011-2523.",
+             goal),
+            ("proposed exploitation", 5, "running", None, None)):
         task_id = queries.create_task(conn, run_id, name, "do it", "agent",
-                                      phase)
+                                      phase, goal_id=for_goal)
         queries.update_task(conn, task_id, status, result)
         tasks.append(task_id)
     findings = [
@@ -148,7 +155,7 @@ def _campaign(conn, **campaign):
         for _ in range(count):
             _llm(conn, run_id, "executor:" + task_name)
     return {"run_id": run_id, "tasks": tasks, "findings": findings,
-            "approval": approval}
+            "approval": approval, "goal": goal}
 
 
 def _conn():
@@ -1426,8 +1433,8 @@ class TestThePathTreeRuns(unittest.TestCase):
     def _rows(self):
         return _run_in_node(
             ["pathRows", "runLine", "taskLine", "knockLine", "fmtRollup",
-             "findingLabel", "evidenceMeta", "fmtTokens", "fmtDuration",
-             "fmtNum"],
+             "findingLabel", "goalServedLabel", "goalServedMeta",
+             "evidenceMeta", "fmtTokens", "fmtDuration", "fmtNum"],
             [], "pathRows(%s)" % json.dumps(self.answer))
 
     def test_the_tree_descends_run_phase_task_calls(self):
@@ -1473,10 +1480,58 @@ class TestThePathTreeRuns(unittest.TestCase):
         self.assertTrue(any("written by a task" in n for n in notes), notes)
         self.assertTrue(any("evidence" in n for n in notes), notes)
 
+    def test_the_goal_a_task_served_is_its_own_row_under_the_task(self):
+        rows = self._rows()
+        goals = [(i, r) for i, r in enumerate(rows) if r["kind"] == "goal"]
+        self.assertEqual(len(goals), 1,
+                         "one task of the fixture names a goal, and the "
+                         "path draws one row for it")
+        index, row = goals[0]
+        self.assertEqual(row["depth"], 3)
+        self.assertEqual(rows[index - 1]["kind"], "task",
+                         "the goal row is not under the task that named it")
+        self.assertIn("version to vulnerability", rows[index - 1]["label"])
+
+    def test_the_goal_row_says_it_was_recorded_and_by_which_column(self):
+        """Recorded provenance, kept apart from a citation of the operator's.
+
+        The path draws no citations at all, so what has to be visible
+        here is the attribution itself: the column, the party and the
+        sentence that denies this is a verdict. A row that said only
+        "goal: met" beside a task would read as the operator's answer.
+        """
+        row = [r for r in self._rows() if r["kind"] == "goal"][0]
+        meta = " ".join(row["meta"])
+        self.assertIn("recorded by tasks.goal_id", meta)
+        self.assertIn(views.GOAL_LINK_NOTE, meta,
+                      "the path does not carry the sentence that keeps this "
+                      "from reading as the operator's verdict")
+        self.assertIn("dispatched for goal", row["label"])
+        self.assertIn("Prove the public FTP service", row["label"])
+
+    def test_a_goal_whose_row_is_gone_is_said_on_the_path(self):
+        answer = json.loads(json.dumps(self.answer))
+        for bucket in answer["phases"]:
+            for task in bucket["tasks"]:
+                if task["goal"]:
+                    task["goal"].update(
+                        {"present": False, "text": None, "state": None,
+                         "scope": None,
+                         "absent_reason": views.GOAL_GONE})
+        rows = _run_in_node(
+            ["pathRows", "runLine", "taskLine", "knockLine", "fmtRollup",
+             "findingLabel", "goalServedLabel", "goalServedMeta",
+             "evidenceMeta", "fmtTokens", "fmtDuration", "fmtNum"],
+            [], "pathRows(%s)" % json.dumps(answer))
+        row = [r for r in rows if r["kind"] == "goal"][0]
+        self.assertIn("no longer in the store", row["label"])
+        self.assertIn("recorded by tasks.goal_id", " ".join(row["meta"]))
+
     def test_an_empty_answer_draws_nothing_rather_than_throwing(self):
         self.assertEqual(
             _run_in_node(["pathRows", "runLine", "taskLine", "knockLine",
-                          "fmtRollup", "findingLabel", "evidenceMeta",
+                          "fmtRollup", "findingLabel", "goalServedLabel",
+                          "goalServedMeta", "evidenceMeta",
                           "fmtTokens", "fmtDuration", "fmtNum"],
                          [], "pathRows(null)"), [])
 

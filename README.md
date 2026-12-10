@@ -9,7 +9,7 @@
   <a href="https://benjitrapp.github.io/trashpandapaws-network-implant/"><img src="https://img.shields.io/badge/write--up-the%20why%20behind%20it-ff8c00?logo=jekyll&logoColor=white" alt="Write-up"></a>
   <img src="https://img.shields.io/badge/platform-Raspberry%20Pi%204%20%7C%20CM4-c51a4a?logo=raspberrypi&logoColor=white" alt="Platform">
   <img src="https://img.shields.io/badge/OS-ParrotOS%20ARM64-00e5ff?logo=linux&logoColor=white" alt="OS">
-  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-44%20stills%20%2B%203%20GIFs-blueviolet" alt="C2 Demo"></a>
+  <a href="docs/C2_DEMO.md"><img src="https://img.shields.io/badge/C2%20Demo-44%20stills%20%2B%204%20GIFs-blueviolet" alt="C2 Demo"></a>
   <img src="https://img.shields.io/badge/transport-HTTPS%20%7C%20DNS%20%7C%20SMB%20%7C%20QUIC%20%7C%20gsocket-blue" alt="Transports">
   <img src="https://img.shields.io/badge/dependencies-stdlib%20only-brightgreen" alt="No Dependencies">
   <img src="https://img.shields.io/badge/license-use%20responsibly-red" alt="License">
@@ -927,6 +927,18 @@ says the tool is absent, and the CI job for that architecture goes red.
   arithmetic that produced it.</sub>
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/agent_goals.gif" alt="Two goals written before the campaign, quoted to it, and read back with the tasks dispatched for each" width="820">
+</p>
+
+<p align="center">
+  <sub>And the goals: written <em>before</em> the run exists, quoted to the campaign as
+  your statement of what it is for and never as permission, then read back with the
+  tasks the orchestrator dispatched for each — kept apart from the rows you cited,
+  because one is its account of its own work and the other is your word.
+  <code>met</code> is still yours, and no tool can write it.</sub>
+</p>
+
 
 An optional LLM-driven mode **inside** the operator GUI. The agent plans and
 runs a campaign against beacons you select, inside a scope you authorise,
@@ -949,7 +961,7 @@ question.
 | **Read it back** | Three views over any campaign in the store, running or finished: the **path** (run → phase → task → model calls), the **findings** (grouped, with their evidence, proof basis and a triage you set, which travels into the report), and the **model** (what it cost, which link of the chain answered, against which budget). Each is a tab beside the stream and a button in the status panel; a finished run can be put back in the pane and stays there. Each attribution says which column carries it, and the four the agent does not record are named rather than guessed from timestamps. |
 | **The canvas** | A tab draws the same campaign as a pannable, zoomable graph: fifteen kinds of card, nine edge families, and every edge labelled with the column it rests on. The legend is the filter, the minimap carries a draggable viewport, and the cap is itself a card that says how many rows are not drawn. Inline SVG, no library, no new asset. |
 | **One door** | An eye in the toolbar answers four questions in one place: which of the seven views is on the surface, how the windows sit (four arrangements, each a wire preview, remembered), the campaign to put there, and the form that starts one. Thumbnails are drawn from answers already in hand -- a view never opened says so rather than showing an invented picture. The *Automated Attack* button is the switch for the surface: hiding it keeps the run, the viewport and the filter, and pauses the poll. |
-| **Goals you set** | A goal is a row *you* write — your sentence, your verdict (`open`, `met`, `missed`, `abandoned`), and citations pointing at findings, tasks, decisions or detections that already exist. Written on their own tab, cited in one click from the finding you are reading or from any citable card on the canvas, carried into the report. Nothing derives a goal's state from the rows and the model is never told the goals: *met* is your word, and a goal met with nothing cited is shown as exactly that. |
+| **Goals you set** | A goal is a row *you* write — your sentence, your verdict (`open`, `met`, `missed`, `abandoned`), and citations pointing at findings, tasks, decisions or detections that already exist. Written on their own tab, cited in one click from the finding you are reading or from any citable card on the canvas, carried into the report. The campaign's brief quotes the goals in scope as your statement of what the run is for — it widens nothing: the scope, the risk table and the gate decide exactly as they would with no goal set — and each task records which goal it was dispatched for, so the report can say what the run worked on. Nothing derives a goal's state from the rows and no tool can write it: *met* is your word, and a goal met with nothing cited is shown as exactly that. |
 | **Providers** | Anthropic, Amazon Bedrock, OpenRouter, OpenCode Zen, or a local server (Ollama, LM Studio, llama.cpp). No vendor SDK is installed. |
 | **Nothing changes without it** | The C2 and the beacon run exactly as they do today with no model configured. A test suite asserts it rather than a sentence promising it. |
 

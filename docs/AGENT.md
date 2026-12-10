@@ -983,6 +983,7 @@ read as one that knew.
 | a model call belongs to the planning loop | the same column, reading `orchestrator` |
 | a knock belongs to a phase | `approvals.classification_json.phase`, written when the request was made |
 | a finding belongs to the planning loop, or to some task | `findings.source` — `remember_finding` is an orchestrator tool, `log_discovery` an executor one |
+| a task was dispatched for one of the operator's goals | `tasks.goal_id`, written by the orchestrator at the moment it dispatched. Recorded provenance, not a verdict: a goal's state and the rows cited for it are the operator's |
 | this link answered, not the one configured first | `llm_interactions.provider` and `.model` are whichever link served that turn |
 | the spend stands against this budget | `runs.config_json.campaign.max_tokens_total` |
 
@@ -1006,6 +1007,15 @@ carries its lane, its status, its result's size and its model-call
 rollup; knocks hang off the phase their classification names, with the EV
 line and the decider. The last node is *Not attributable to a task*: the
 planning loop's own calls, the findings, the detections.
+
+A task that was dispatched for one of the operator's goals gets one more
+row under it, naming the goal and the column it rests on. Its own row
+rather than a word on the task's line, and for the reason the whole
+section is about: a bare *goal: met* beside a task would read as the
+operator's verdict on that task, where what the store holds is the
+planning loop's record of what it said it was working on. The row says
+*recorded by `tasks.goal_id`* and carries the sentence that denies the
+rest.
 
 Drawn as a nested list, not on a canvas. What it holds is task names,
 counts and sentences, and those want to be selectable, findable with the
@@ -1132,9 +1142,9 @@ Fifteen kinds, each from rows and nothing else.
 | kind | from |
 |---|---|
 | `run` | `runs` — the leftmost card, the whole run on it |
-| `authorisation` | `runs.config_json`: the phases, the scope and the budgets it was **allowed**. This is the honest stand-in for an intent the store does not hold, and the card says so. |
+| `authorisation` | `runs.config_json`: the phases, the scope and the budgets it was **allowed**. The authorisation is not the objective, and the card says so; what the campaign is *for* is the goals, which the operator writes. |
 | `phase` | `DISTINCT tasks.phase` |
-| `task` | `tasks` — lane, status, its model-call rollup |
+| `task` | `tasks` — lane, status, its model-call rollup, and the goal it was dispatched for when it named one |
 | `calls` | `llm_interactions` grouped by `caller_context` |
 | `knock` | `approvals` — the classifier's reason and the EV arithmetic |
 | `decision` | `approvals.decision` and `decided_by` |
@@ -1143,7 +1153,7 @@ Fifteen kinds, each from rows and nothing else.
 | `detection` | `score_events` where `detected = 1` |
 | `orphan-calls` | a `caller_context` no task of the run carries |
 | `odd-finding` | a `findings.source` neither tool writes |
-| `goal` | `goals` — the state as a chip, the citation count beside it |
+| `goal` | `goals` — the state as a chip, the citation count beside it, and how many tasks were dispatched for it |
 | `elsewhere` | a cited row this canvas does not draw: another campaign's, one beyond the cap for its kind, one this canvas draws no card for at all, or one that is no longer there — and the stub says which |
 | `omitted` | the cap, when it bites — a card saying how many cards of which kind are not drawn |
 
@@ -1174,6 +1184,7 @@ the store does not hold.
 | `not-taken` | knock → the branch not taken | **nothing**; dashed, and said |
 | `wrote` | run → finding | `findings.source` |
 | `cites` | a cited row → goal | `goal_citations` |
+| `served` | task → the goal it was dispatched for | `tasks.goal_id` |
 | `unplaced` | run → detection, and everything else that hangs on the run | `score_events.run_id` and the column each card names |
 
 `wrote` is the one that is half a guess and must not look whole. A finding
@@ -1182,6 +1193,30 @@ does not record which, so the edge runs from the **run**, dashed, with
 the sentence. A finding the planning loop wrote needs no caveat:
 `remember_finding` is an orchestrator tool, so that edge is exact.
 Nothing on the canvas is placed by timestamp.
+
+`served` and `cites` both arrive at a goal and they are **not the same
+claim**, which is why they are two families and not one:
+
+| | `cites` | `served` |
+|---|---|---|
+| who wrote it | the operator, after the fact | the orchestrator, at the moment it dispatched |
+| the column | `goal_citations` | `tasks.goal_id` |
+| what it says | *this row is why I say so* | *this is what I was working on* |
+
+Different colours, different labels, their own legend rows and their own
+switch, and the answer carries one sentence — `views.GOAL_LINK_NOTE` —
+that both cards show. Confusing them would mean reading the planning
+loop's account of its own work as the operator's judgement of it, which
+is the one misreading this edge could cause.
+
+A `served` edge gets no `elsewhere` stub where a citation would. The
+count beside a goal may not disagree with the edges under it, so a
+citation whose row is not drawn is named by a stub; a task past the `task`
+cap already has an `omitted` card naming it, and a second stub on the
+same rows would report the same absence twice. The goal's own line
+carries both numbers instead — *4 task(s) dispatched for it · 2 drawn
+here* — and the store-wide canvas, which draws no task card at all, says
+*none drawn here*.
 
 ### What the answer carries, and what it does not
 
@@ -1214,7 +1249,14 @@ card exists against.
 
 Citations are deliberately not capped: the operator writes them one at a
 time, and a capped citation list would put a goal's stated count out of
-step with the edges beneath it. A campaign over every cap measured
+step with the edges beneath it. A goal's **dispatched tasks** are capped,
+and the asymmetry is the point: that column is written by the *model*,
+once per dispatch, and a campaign dispatches in batches — a thousand
+tasks at about eighty bytes each is 80 KB for one goal and 1.6 MB across
+twenty, re-sent every four seconds. So `views.SERVED_CAP` is 20, the
+canvas's own `task` cap, and the true total travels beside the list: the
+card, the band and the report all print it, so a capped answer says how
+much it is not showing. A campaign over every cap measured
 100,358 characters of layout — 157 cards, already more than a reader pans
 through — and a test holds the answer under 128 KiB.
 
@@ -1245,7 +1287,7 @@ prevent. So goals are real rows, and they are yours:
 |---|---|
 | `text` | your sentence for what this engagement is for |
 | `state` | your verdict: `open`, `met`, `missed` or `abandoned` |
-| `note` | why, or how you will know — free text |
+| `note` | why, or how you will know — free text, and the one field the model never sees |
 | `run_id` | `NULL` is the engagement's goal, which outlives any one campaign; a value pins it to that run |
 | `set_by` | `operator`, always, this round |
 
@@ -1264,17 +1306,109 @@ that, in the band, on the canvas and in the report: *the row is no longer
 there*. It is still counted and still named, because what was cited is
 part of the record even once the row has gone.
 
-**The two sentences that must not be lost.** *met* is the **operator's**
-word: nothing in this system derives a goal's state from the rows, and
-the model is **never told** the goals. A rule that said "met when a
-finding of type X exists" would be a classifier nobody asked for, and its
-mistakes would wear the operator's name. A goal marked met with nothing
-cited is therefore drawn, written and reported as exactly that — met,
-cited by nothing — rather than hidden or quietly corrected.
+**The sentence that must not be lost.** *met* is the **operator's** word.
+Nothing in this system derives a goal's state from the rows, **no tool
+can write `goals.state`**, and `set_by` records that a person decided. A
+rule that said "met when a finding of type X exists" would be a
+classifier nobody asked for, and its mistakes would wear the operator's
+name. A goal marked met with nothing cited is therefore drawn, written
+and reported as exactly that — met, cited by nothing — rather than hidden
+or quietly corrected.
+
+**What moved, and why.** This page used to carry a second sentence beside
+that one: *the model is never told the goals*. It no longer holds, and the
+change was deliberate. A campaign that is told what it is **allowed** to
+do and never what it is **for** plans breadth, because breadth is all an
+authorisation describes — and a model told nothing about the objective
+cannot say which goal a task served, so the only way to get that edge
+would have been to infer it from the phase, the task name or the
+timestamps. That is the guess this project refuses everywhere else;
+`views.GAPS` names four edges the store does not carry and places none of
+them by timestamp, for exactly this reason. So the goals reach the model
+as a quotation and the link is recorded, not inferred. The reasoning is
+in
+`docs/superpowers/specs/2026-12-09-the-goals-reach-the-agent-design.md`.
 
 `set_by` exists so that a later automatic check could be told apart from
 a person, which is the same reason `approvals.decided_by` exists. It is
 not writable through the API this round.
+
+### What the campaign is told, and what that does not buy it
+
+`Campaign._brief` is the first message the orchestrator reads. It named
+the beacons, the enabled phases and "work through the phases"; it now
+also names the goals in the run's scope — the run's own and the
+engagement's — quoted as the operator wrote them, with their state. Four
+things are stated with them, and each is there against a specific
+misreading:
+
+1. **Whose words these are.** They are the operator's own sentences,
+   carried verbatim. A mandate the model takes for its own invention is
+   one it will edit.
+2. **That they are the mandate.** The authorisation card's sentence —
+   *this is the authorisation, not the objective* — is why this exists.
+3. **That they are not authority.** A goal text widens nothing. The
+   authorised scope, the risk table, the eight actions that are never
+   allowed and the approval gate decide what may be done, exactly as they
+   would with no goal set at all. A goal that cannot be pursued inside
+   them is a goal that stays open, and the brief says that saying so is
+   the right answer. A goal naming a host outside the scope changes
+   nothing whatsoever about what is reachable.
+4. **That the verdict is not the model's.** There is no tool that writes
+   a goal's state, and the brief says so rather than leaving the model to
+   find out by trying.
+
+The text and the state, and **not** your `note`: a note is your own
+reasoning, often about the client rather than the network. The brief is
+the mandate, not the file.
+
+A run with no goals in scope gets the brief it always got, byte for byte.
+A campaign nobody set a goal for is not told about a feature it cannot
+use.
+
+### Which goal a task served
+
+`tasks.goal_id` is nullable, added in place by `db._ADDED_COLUMNS` so a
+store written before this round gains it empty, and set by the
+orchestrator out of the goals the brief named. `dispatch_task` and
+`dispatch_parallel_tasks` take an optional `goal_id`.
+
+A number that is not one of this campaign's goals comes back as a **tool
+error** carrying the goals that are, and nothing is dispatched. Handed
+back rather than raised, for the reason `log_discovery` already states
+about `proof_basis`: a tool that crashes on a wrong value costs the whole
+task, and the model can name a goal it can actually see on the next turn.
+`dispatch_parallel_tasks` refuses the whole batch, which is the rule it
+already follows for a missing name.
+
+The column carries **no foreign key**, and that is a decision.
+`goal_citations.goal_id` has one, because a citation without its goal is
+nothing and `delete_goal` takes the citations with it. A task is not like
+that: the task is the campaign's work and the goal id is a note on it.
+With a key, deleting a goal a task had served would either fail — taking
+your own delete route with it — or have to clear the column, which is
+erasing a record to make a delete succeed. So the reader resolves it, the
+way `goal_citations.ref_id` is resolved, and a goal that is no longer
+there is reported as *no longer in the store* on the card and in the
+path.
+
+The Markdown report grows a **Worked on by** column: which of this run's
+tasks were dispatched for each goal, and *nothing was dispatched for it*
+when none were. A sentence under the table says how many of the goals in
+scope the campaign worked on at all, because that is the question the
+column exists to answer.
+
+**Seeing it happen.** `tools/capture_figures.sh goals-gif` walks the whole
+round against a real stack and writes
+`docs/screenshots/agent_goals.gif` — sixteen captioned screens, from the
+empty Goals band through the two goals going in *before* any run exists,
+the gate asking exactly as it would with no goal set, the read-back with
+the dispatched tasks beside the citations, the Path row, the legend's two
+switches and the two cards that say which record is whose. A GIF rather
+than a still because what it has to show is an **order**: a task can only
+name a goal the brief already carried, and no photograph of a finished
+canvas can say which came first. It is the fourth figure at the top of
+[`docs/C2_DEMO.md`](C2_DEMO.md).
 
 ### The eye, the toggle and the arrangements
 
@@ -1402,7 +1536,11 @@ store that cannot be read is a 503 with a reason, never a stacktrace.
 The offline reader `tools/campaign_graph.py` is unchanged by all of this,
 and so is its figure: a portrait, static, fully expanded document figure
 and a landscape, pannable, condensed canvas want different layouts, and
-forcing one on both would have served neither.
+forcing one on both would have served neither. It reads `views.path`, so
+a task's goal arrives in its answer and it draws nothing with it — said
+here rather than left to be noticed, because the drawing it produces is
+figure 41 and a reader should not take the absence of a `served` edge
+there for an absence in the store.
 
 ---
 
@@ -1520,6 +1658,15 @@ forcing one on both would have served neither.
   cover for it. Each would be fixed by the agent writing one more column at
   the moment it already writes the row — a change to what a campaign
   records, which the views deliberately are not.
+
+  **That shape of fix now has a precedent, and these four still do not
+  have it.** `tasks.goal_id` is exactly it, for a fifth edge: the
+  orchestrator writes which of the operator's goals it dispatched a task
+  for, at the moment it writes the task, and the views draw the edge
+  because a column carries it. Nothing about that round reaches these
+  four — a finding's task, a finding's phase, a detection's task, a
+  task's beacon and a caller's id are each still a column nobody writes,
+  and each is still named rather than guessed.
 
 
 ### The gsocket leg

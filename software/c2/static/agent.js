@@ -2502,6 +2502,11 @@ function graphDetailFill(v){
     box.appendChild(h("p", {class: "ai-note", text: d.note}));
   }
   if(node.gap) box.appendChild(gapNote(v.data, node.gap));
+  // A task card that names a goal says so here, with the sentence that
+  // keeps it from reading as the operator's verdict. Above the cite
+  // control on purpose: the next thing the panel offers is *citing* this
+  // card for a goal, which is the other claim entirely.
+  if(d.served_goal) box.appendChild(graphServedNote(v, d.served_goal));
   if(node.kind === "goal") box.appendChild(graphGoalControls(v, node));
   else box.appendChild(graphCiteControl(v, node));
   if(node.kind === "elsewhere" && d.run_id != null){
@@ -2516,6 +2521,28 @@ function graphDetailFill(v){
   if(v.graph.busy[node.id]){
     slot.appendChild(h("p", {class: "ai-note", text: "reading\u2026"}));
   }
+}
+
+// A task card's goal, drawn as recorded provenance and nothing more.
+//
+// The `b` reads "recorded at dispatch" and not the goal's state, because
+// the state belongs to the goal's own card and to the operator who wrote
+// it. A goal whose row has left the store is named rather than dropped:
+// what the orchestrator said is part of the record even once the goal
+// has gone.
+function graphServedNote(v, goal){
+  const box = h("div", {class: "ai-g-served"},
+    h("b", {text: "recorded at dispatch"}));
+  if(!goal.present){
+    box.appendChild(h("span", {text: " goal #" + goal.goal_id + " \u2014 "
+      + (goal.absent_reason || "no longer in the store")}));
+    return box;
+  }
+  box.appendChild(h("span", {text: " for goal #" + goal.goal_id + " \u00B7 "
+    + (goal.state || "?") + " \u2014 " + (goal.text || "")}));
+  box.appendChild(h("p", {class: "ai-note",
+    text: (goal.basis || "tasks.goal_id") + ". " + servedNote(v)}));
+  return box;
 }
 
 // Answering a goal from the canvas. Writing one is done where its
@@ -2534,10 +2561,28 @@ function graphGoalControls(v, node){
   const box = h("div", {class: "ai-goal-box"}, row);
   box.appendChild(h("p", {class: "ai-note",
     text: "The state is your verdict: nothing derives it from the rows, "
-          + "and the model is never told the goals. " + (d.citation_count
+          + "and no tool can write it. " + (d.citation_count
       ? d.citation_count + " row(s) are cited for it."
       : "No row is cited for it.")}));
+  if(d.served_count){
+    // The other edge that reaches this card, said apart from the
+    // citations. A reader who took the planning loop's own account of
+    // its work for the operator's judgement of it would be reading the
+    // one thing this surface refuses to claim.
+    box.appendChild(h("p", {class: "ai-note"},
+      h("b", {text: "recorded at dispatch"}),
+      h("span", {text: " " + d.served_count + " task(s) name this goal in "
+                       + "tasks.goal_id. " + servedNote(v)})));
+  }
   return box;
+}
+
+// The one sentence that keeps `served` from reading as `cites`. Taken
+// from the answer rather than written here: views.GOAL_LINK_NOTE is the
+// single place it exists, and a copy in this file would be free to
+// drift from the column it describes.
+function servedNote(v){
+  return (v && v.data && v.data.served_note) || "";
 }
 
 async function setGoalState(v, node, state){
@@ -2797,6 +2842,15 @@ function pathRows(data){
       rows.push({depth: 2, kind: "task",
                  label: "task #" + t.id + " \u00B7 " + t.name,
                  meta: taskLine(t), gap: t.beacon_gap || null});
+      // The goal it was dispatched for, as its own row under the task
+      // and labelled with the column it rests on. Its own row rather
+      // than a word on the task's, because what it must not be read as
+      // -- the operator's verdict -- is exactly what a bare "goal: met"
+      // beside a task would read as.
+      if(t.goal){
+        rows.push({depth: 3, kind: "goal", label: goalServedLabel(t.goal),
+                   meta: goalServedMeta(t.goal, data), gap: null});
+      }
       rows.push({depth: 3, kind: "llm", label: fmtRollup(t.llm),
                  meta: t.llm_basis ? ["attributed by " + t.llm_basis] : [],
                  gap: t.llm_gap || null});
@@ -2856,6 +2910,34 @@ function findingLabel(f){
   return (f.finding_type || "finding")
     + (f.proof_basis ? " \u00B7 " + f.proof_basis : " \u00B7 no proof basis")
     + " \u2014 " + (f.host || "(no host)") + " \u2014 " + (f.data || "");
+}
+
+// The goal a task was dispatched for, as the path draws it.
+//
+// "dispatched for", never "met" or "achieved": the state is carried
+// because it is part of the goal's row, and the meta line says in whose
+// hand that state is. The two sentences are the whole reason this is not
+// one word on the task's own line.
+function goalServedLabel(goal){
+  if(!goal.present){
+    return "goal #" + goal.goal_id + " \u2014 "
+           + (goal.absent_reason || "no longer in the store");
+  }
+  return "dispatched for goal #" + goal.goal_id + " \u00B7 "
+         + (goal.state || "?") + " \u2014 " + (goal.text || "");
+}
+
+function goalServedMeta(goal, data){
+  const out = ["recorded by " + (goal.basis || "tasks.goal_id")];
+  if(goal.present){
+    out.push(goal.scope === "engagement" ? "the engagement's goal"
+                                         : "this campaign's goal");
+  }
+  // The sentence comes from the answer, not from this file: the service
+  // holds it once, so a copy here would be free to drift from the column
+  // it describes.
+  if(data && data.served_note) out.push(data.served_note);
+  return out;
 }
 
 // The path draws the shape; the Findings tab is where evidence is read.
@@ -3017,8 +3099,9 @@ function goalsBand(v, host){
   if(!rows.length){
     box.appendChild(h("p", {class: "ai-note",
       text: "No goal is set. A goal is your own sentence and its state is "
-            + "your verdict: nothing derives one from the rows, and the "
-            + "model is never told them."}));
+            + "your verdict: nothing derives one from the rows, and no "
+            + "tool can write one. A campaign started with no goal set "
+            + "is told of none."}));
   } else {
     box.appendChild(h("div", {class: "ai-goals-list"},
       rows.map(function(goal){ return goalRow(v, host, goal); })));
@@ -3077,6 +3160,7 @@ function goalRow(v, host, goal){
                    text: goal.state === "met"
                      ? "met, and cited by nothing"
                      : "no row is cited for it yet"})));
+  row.appendChild(goalServed(v, goal));
   row.appendChild(h("div", {class: "ai-goal-controls"},
     pick([{value: "", label: busy ? "saving\u2026" : "set state\u2026"}]
          .concat(GOAL_STATES.map(function(state){
@@ -3088,6 +3172,51 @@ function goalRow(v, host, goal){
       title: "Remove this goal and its citations", disabled: busy,
       onclick: function(){ goalDelete(v, host, goal).catch(report); }})));
   return row;
+}
+
+// Which tasks were dispatched for a goal, under its citations and never
+// among them. A citation is yours, written after the fact: *this row is
+// why I say so*. A task here named the goal in `tasks.goal_id`, which
+// the orchestrator wrote the moment it dispatched: *this is what I was
+// working on*. The row carries no remove button for that reason -- it is
+// a record of what happened, not an edge you drew.
+function goalServed(v, goal){
+  const served = goal.served_by || [];
+  const total = goal.served_count == null ? served.length : goal.served_count;
+  const answer = v.goals || v.data || {};
+  const box = h("div", {class: "ai-goal-served"},
+    h("b", {text: "dispatched for it"}));
+  if(!total){
+    // Said rather than left blank. A goal the operator set and the
+    // campaign never worked towards is exactly what an empty row hides.
+    box.appendChild(h("span", {class: "ai-note",
+      text: " no task names this goal"}));
+    return box;
+  }
+  served.forEach(function(task){
+    // Which campaign, when the band is reading the whole store: an
+    // engagement goal's tasks reach across them, and a chip that did not
+    // say would read as this campaign's row. The same rule the report's
+    // citation cell follows.
+    const where = (v.rid == null && task.run_id != null)
+      ? " \u00B7 run " + task.run_id : "";
+    box.appendChild(h("span", {class: "ai-goal-task",
+      title: answer.served_note || ""},
+      h("b", {text: "#" + task.id}),
+      h("span", {text: " " + (task.name || "") + " \u00B7 "
+                       + (task.status || "?") + where})));
+  });
+  // The true total, whenever the list is not all of it. A capped list
+  // that did not say so would under-report the work in the one row that
+  // exists to report it.
+  if(total > served.length){
+    box.appendChild(h("span", {class: "ai-note",
+      text: " and " + (total - served.length) + " more, of " + total
+            + " in all"}));
+  }
+  box.appendChild(h("span", {class: "ai-note",
+    text: " " + (answer.served_basis || "tasks.goal_id")}));
+  return box;
 }
 
 function goalAddRow(v, host){

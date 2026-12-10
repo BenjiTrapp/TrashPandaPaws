@@ -103,11 +103,20 @@ def list_unfinished_runs(conn) -> List[Dict[str, Any]]:
 
 # ── Tasks ──
 
-def create_task(conn, run_id, name, description, lane, phase) -> int:
+def create_task(conn, run_id, name, description, lane, phase,
+                goal_id=None) -> int:
+    """One task row. `goal_id` is what the dispatcher said it was for.
+
+    None is the ordinary case and says nothing: a campaign with no goals
+    in scope is never offered one, and a planning loop that named none
+    for a task it dispatched has recorded exactly that. The caller checks
+    that the goal is one this run may name -- the column carries no key,
+    and this function invents no scope rule of its own.
+    """
     cur = conn.execute(
-        "INSERT INTO tasks (run_id, name, description, lane, phase, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (run_id, name, description, lane, phase, _now()),
+        "INSERT INTO tasks (run_id, name, description, lane, phase, goal_id, "
+        "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (run_id, name, description, lane, phase, goal_id, _now()),
     )
     conn.commit()
     return cur.lastrowid
@@ -452,6 +461,75 @@ def remove_citation(conn, goal_id, citation_id) -> bool:
     return cur.rowcount > 0
 
 
+# ── The goals a run may name, and the tasks that named them ──
+#
+# `tasks.goal_id` is the other direction from a citation, and the two are
+# not the same claim. A citation is the operator's, written after the
+# fact: *this row is why I say so*. A `goal_id` is the orchestrator's,
+# written at the moment it dispatched: *this is what I was working on*.
+# Nothing below derives one from the other, and nothing below writes a
+# goal's state.
+
+_GOAL_LINK_FIELDS = ("id", "run_id", "text", "state")
+
+
+def goals_in_scope(conn, run_id) -> List[Dict[str, Any]]:
+    """The goals one run may name: its own first, then the engagement's.
+
+    The light shape -- id, run, text, state -- and no citations. The
+    citations cost one query each and are the operator's own edge, which
+    neither the brief nor a dispatch check has any business reading. The
+    order is `list_goals`'s, so one run's brief, canvas and report name
+    them the same way twice.
+    """
+    return [{key: row[key] for key in _GOAL_LINK_FIELDS}
+            for row in conn.execute(
+                "SELECT %s FROM goals WHERE run_id = ? OR run_id IS NULL "
+                "ORDER BY run_id IS NULL, id" % ", ".join(_GOAL_LINK_FIELDS),
+                (run_id,))]
+
+
+def goal_labels(conn, goal_ids) -> Dict[int, Dict[str, Any]]:
+    """id → {run_id, text, state} for each of those goals still in the store.
+
+    A goal id this cannot resolve is absent from the answer rather than
+    answered with a blank, because "the goal this task names is no longer
+    there" is information and a blank row is not. The column carries no
+    foreign key, so that absence is reachable: an operator may delete a
+    goal a task served.
+    """
+    ids = sorted({value for value in goal_ids
+                  if isinstance(value, int) and not isinstance(value, bool)})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    return {row["id"]: {key: row[key] for key in _GOAL_LINK_FIELDS[1:]}
+            for row in conn.execute(
+                "SELECT %s FROM goals WHERE id IN (%s)"
+                % (", ".join(_GOAL_LINK_FIELDS), marks), ids)}
+
+
+def tasks_by_goal(conn, run_id=None) -> Dict[int, List[Dict[str, Any]]]:
+    """The tasks that name each goal, by goal id; one run's or every run's.
+
+    Only rows whose `goal_id` is set, so a goal nobody dispatched for is
+    absent from the answer and a reader can say "nothing was dispatched
+    for it" rather than printing a zero it had to guess at.
+    """
+    sql = ("SELECT id, run_id, name, status, phase, goal_id FROM tasks "
+           "WHERE goal_id IS NOT NULL")
+    params = []  # type: List[Any]
+    if run_id is not None:
+        sql += " AND run_id = ?"
+        params.append(run_id)
+    out = {}  # type: Dict[int, List[Dict[str, Any]]]
+    for row in conn.execute(sql + " ORDER BY id", params):
+        out.setdefault(row["goal_id"], []).append(
+            {"id": row["id"], "run_id": row["run_id"], "name": row["name"],
+             "status": row["status"], "phase": row["phase"]})
+    return out
+
+
 # ── Read models for the campaign views ──
 #
 # Row readers only: these hand back what the columns hold, and
@@ -465,7 +543,8 @@ def remove_citation(conn, goal_id, citation_id) -> bool:
 # service.py applies to a beacon record.
 _TASK_VIEW_FIELDS = (
     "id", "run_id", "name", "description", "lane", "phase", "status",
-    "result", "beacon_agent_id", "c2_task_id", "created_at", "completed_at")
+    "result", "beacon_agent_id", "c2_task_id", "goal_id", "created_at",
+    "completed_at")
 
 _FINDING_VIEW_FIELDS = (
     "id", "run_id", "host", "finding_type", "data", "source", "evidence",

@@ -26,6 +26,21 @@ CREATE TABLE IF NOT EXISTS tasks (
     result          TEXT,
     beacon_agent_id TEXT,
     c2_task_id      TEXT,
+    -- Which goal the orchestrator said this task was for, out of the
+    -- goals the campaign's brief named. Recorded provenance, not a
+    -- verdict: a goal's state and the rows cited for it are the
+    -- operator's, and nothing here is derived from this column.
+    --
+    -- Deliberately without a REFERENCES clause, where
+    -- `goal_citations.goal_id` has one. A citation without its goal is
+    -- nothing, so `delete_goal` takes the citations with it; a task is
+    -- the campaign's work and this is a note on it. A key would make
+    -- deleting a goal a task had served either fail -- taking the
+    -- operator's own delete route with it -- or clear this column, which
+    -- is erasing a record to make a delete succeed. So the reader
+    -- resolves it, the way `goal_citations.ref_id` is resolved, and a
+    -- goal that is no longer there is reported as that.
+    goal_id         INTEGER,
     created_at      TEXT NOT NULL,
     completed_at    TEXT
 );

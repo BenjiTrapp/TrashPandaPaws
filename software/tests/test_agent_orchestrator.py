@@ -1774,5 +1774,431 @@ def _tokens_in(prompt):
     return int(found.group(1))
 
 
+# ── The goals the operator set, and which task served which ──
+
+
+class TestTheBriefNamesTheGoalsInScope(_Case):
+    """What the campaign is told it is for, and what that does not buy it.
+
+    Until 2026-12-09 the brief named the beacons, the phases and "work
+    through the phases", and `docs/AGENT.md` said in as many words that
+    the model is never told the goals. That claim is the one thing this
+    round moved, deliberately: a campaign told what it is *allowed* to do
+    and never what it is *for* plans breadth, and a model told nothing
+    about the objective cannot say which goal a task served -- so the
+    only alternative to telling it was inferring the link, which is the
+    guess this project refuses everywhere else.
+
+    What these hold is the shape of the telling: the goals in scope and
+    no others, the three statements that go with them, and a run with no
+    goals left exactly as it was.
+    """
+
+    async def _started(self, conn, c2):
+        """A finished campaign, so `run_id` and the beacon list are real.
+
+        `_brief` needs the run id, and a goal pinned to a run needs the
+        run row to exist, so the row has to come first. The run is let
+        finish on one turn rather than cancelled, because a cancelled one
+        never reaches `_attach_beacons` and its brief would then name no
+        beacon -- which is exactly the line the byte-for-byte test
+        compares.
+        """
+        camp = _campaign(conn, c2, mock.MockClient([mock.text("done")]))
+        rid = await camp.start()
+        await camp.wait()
+        return camp, rid
+
+    async def test_the_brief_names_this_runs_goals_and_the_engagements(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        mine = queries.create_goal(conn, "Prove the public FTP service",
+                                   run_id=rid, note="because of 2121")
+        theirs = queries.create_goal(conn, "Reach the domain controller")
+        brief = camp._brief(False)
+        self.assertIn("Prove the public FTP service", brief)
+        self.assertIn("Reach the domain controller", brief)
+        self.assertIn("goal %d" % mine, brief)
+        self.assertIn("goal %d" % theirs, brief)
+        # Which is which, because an engagement goal outlives the run.
+        self.assertIn("this campaign's", brief)
+        self.assertIn("the engagement's", brief)
+        # The state travels with the text: a goal the operator has
+        # already answered is not work to plan.
+        self.assertIn("open", brief)
+
+    async def test_another_campaigns_goal_is_not_in_the_brief(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        other = queries.create_run(conn, "campaign", None, "auto", "{}")
+        queries.create_goal(conn, "someone else's objective", run_id=other)
+        queries.create_goal(conn, "this one's", run_id=rid)
+        brief = camp._brief(False)
+        self.assertIn("this one's", brief)
+        self.assertNotIn("someone else's objective", brief,
+                         "the brief reads across engagements")
+
+    async def test_the_operators_note_stays_out_of_the_brief(self):
+        """The mandate, not the file.
+
+        A note is why they want it or how they will know, which is their
+        own reasoning and frequently about the client rather than the
+        network. The text and the state are the mandate.
+        """
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        queries.create_goal(conn, "Prove the FTP service", run_id=rid,
+                            note="the client's auditor asked for this one")
+        brief = camp._brief(False)
+        self.assertIn("Prove the FTP service", brief)
+        self.assertNotIn("auditor", brief)
+
+    async def test_a_run_with_no_goals_gets_the_brief_it_always_got(self):
+        """Byte for byte, and that is the point.
+
+        A campaign nobody set a goal for is not told about a feature it
+        cannot use, and the sentence it reads first does not change
+        because a feature was added elsewhere.
+        """
+        conn, c2 = _env()
+        camp, _ = await self._started(conn, c2)
+        brief = camp._brief(False)
+        self.assertEqual(brief.splitlines(), [
+            "Begin the campaign against: raccoon-fox.",
+            "Enabled phases: 1, 2, 3, 4.",
+            "Work through the phases, dispatch tasks to executors, and end "
+            "with a report of what was found, the score, and what remains "
+            "undone."])
+
+    async def test_the_brief_says_a_goal_is_not_authority(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        queries.create_goal(conn, "Reach the domain controller", run_id=rid)
+        brief = camp._brief(False)
+        lowered = brief.lower()
+        self.assertIn("not authority", lowered)
+        self.assertIn("widens nothing", lowered)
+        for named in ("scope", "risk table", "never allowed", "gate"):
+            with self.subTest(named=named):
+                self.assertIn(named, lowered,
+                              "the brief does not name what actually decides")
+
+    async def test_the_brief_says_the_verdict_is_not_the_models(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        queries.create_goal(conn, "Reach the domain controller", run_id=rid)
+        lowered = camp._brief(False).lower()
+        self.assertIn("operator", lowered)
+        self.assertRegex(lowered, r"no tool that writes a goal's state")
+
+    async def test_the_brief_quotes_the_goals_as_the_operators_own(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        queries.create_goal(conn, "Reach the domain controller", run_id=rid)
+        brief = camp._brief(False)
+        self.assertRegex(brief.lower(), r"operator[^.]{0,80}(says|wrote)")
+        # In quotation marks, so the model reads a quotation rather than
+        # an instruction written in its own voice.
+        self.assertIn("\u201cReach the domain controller\u201d", brief)
+
+    async def test_a_resumed_campaign_still_reads_the_record_first(self):
+        conn, c2 = _env()
+        camp, rid = await self._started(conn, c2)
+        queries.create_goal(conn, "Reach the domain controller", run_id=rid)
+        lines = camp._brief(True).splitlines()
+        self.assertIn("being resumed", lines[0])
+
+    async def test_the_goals_actually_reach_the_model(self):
+        """The whole path, not the builder: a real run, a real first turn.
+
+        Engagement goals, because they need no run id and so can be
+        written before the campaign exists -- which is also how an
+        operator sets an engagement's objectives.
+        """
+        conn, c2 = _env()
+        queries.create_goal(conn, "Prove the public FTP service")
+        queries.create_goal(conn, "Reach the domain controller")
+        client = _Script([mock.text("nothing further in this phase")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        told = client.told(0)
+        self.assertIn("Prove the public FTP service", told)
+        self.assertIn("Reach the domain controller", told)
+
+
+class TestATaskRecordsWhichGoalItServed(_Case):
+    """`tasks.goal_id`, written at dispatch and never derived.
+
+    The column is the orchestrator's own record of what it said it was
+    working on. These hold that it is written when the model names a goal
+    in scope, refused as a tool error when it names one that is not, and
+    that a refusal costs the campaign nothing.
+    """
+
+    async def test_a_dispatched_task_records_the_goal_it_names(self):
+        conn, c2 = _env()
+        goal = queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "banner grab",
+                                          "task_description": "look at 2121",
+                                          "goal_id": goal})),
+            mock.text("TASK: banner grab\nSTATUS: success"),
+            mock.text("seen")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        row = conn.execute("SELECT name, goal_id FROM tasks").fetchone()
+        self.assertEqual(row["name"], "banner grab")
+        self.assertEqual(row["goal_id"], goal)
+
+    async def test_a_task_that_names_no_goal_records_none(self):
+        conn, c2 = _env()
+        queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "sweep",
+                                          "task_description": "the /24"})),
+            mock.text("TASK: sweep\nSTATUS: success"),
+            mock.text("seen")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        self.assertIsNone(
+            conn.execute("SELECT goal_id FROM tasks").fetchone()["goal_id"])
+
+    async def test_an_unknown_goal_is_a_tool_error_and_nothing_is_dispatched(self):
+        conn, c2 = _env()
+        goal = queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "banner grab",
+                                          "task_description": "look at 2121",
+                                          "goal_id": goal + 900})),
+            mock.text("corrected")])
+        camp = _campaign(conn, c2, client)
+        rid = await camp.start()
+        report = await camp.wait()
+        # The campaign is not over: a wrong number is something the model
+        # can fix on the next turn, and a tool that raised would have
+        # cost the whole planning loop.
+        self.assertEqual(queries.get_run(conn, rid)["status"], "completed")
+        self.assertEqual(report, "corrected")
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks")
+                         .fetchone()[0], 0,
+                         "a task was dispatched for a goal that does not "
+                         "exist")
+        # And the model was told, with the goals it may actually name.
+        told = client.told(1)
+        self.assertIn("not one of this campaign's goals", told)
+        self.assertIn("Prove the public FTP service", told)
+
+    async def test_another_campaigns_goal_is_refused(self):
+        conn, c2 = _env()
+        other = queries.create_run(conn, "campaign", None, "auto", "{}")
+        theirs = queries.create_goal(conn, "someone else's", run_id=other)
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "t",
+                                          "task_description": "d",
+                                          "goal_id": theirs})),
+            mock.text("corrected")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks")
+                         .fetchone()[0], 0)
+        self.assertIn("not one of this campaign's goals", client.told(1))
+
+    async def test_a_goal_id_that_is_not_a_number_is_refused_in_words(self):
+        conn, c2 = _env()
+        queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "t",
+                                          "task_description": "d",
+                                          "goal_id": "the first one"})),
+            mock.text("corrected")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks")
+                         .fetchone()[0], 0)
+        self.assertIn("must be the number", client.told(1))
+
+    async def test_a_campaign_with_no_goals_says_so_when_one_is_named(self):
+        conn, c2 = _env()
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "t",
+                                          "task_description": "d",
+                                          "goal_id": 3})),
+            mock.text("corrected")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        self.assertIn("no goals set", client.told(1))
+
+    async def test_a_parallel_batch_with_one_bad_goal_dispatches_nothing(self):
+        """All or nothing, which is the rule this tool already follows.
+
+        Dispatching the well-formed half would leave the model believing
+        the whole batch had gone.
+        """
+        conn, c2 = _env()
+        goal = queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_parallel_tasks", {"tasks": [
+                {"name": "t1", "description": "d1", "goal_id": goal},
+                {"name": "t2", "description": "d2", "goal_id": goal + 900}]})),
+            mock.text("corrected")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM tasks")
+                         .fetchone()[0], 0)
+        told = client.told(1)
+        self.assertIn("task 1", told)
+
+    async def test_a_parallel_batch_records_each_tasks_own_goal(self):
+        conn, c2 = _env()
+        first = queries.create_goal(conn, "Prove the public FTP service")
+        second = queries.create_goal(conn, "Reach the domain controller")
+        client = _Script([
+            mock.calls(("dispatch_parallel_tasks", {"tasks": [
+                {"name": "t1", "description": "d1", "goal_id": first},
+                {"name": "t2", "description": "d2", "goal_id": second},
+                {"name": "t3", "description": "d3"}]})),
+            mock.text("TASK: t1\nSTATUS: success"),
+            mock.text("TASK: t2\nSTATUS: success"),
+            mock.text("TASK: t3\nSTATUS: success"),
+            mock.text("all seen")])
+        camp = _campaign(conn, c2, client, max_concurrent=1)
+        await camp.start()
+        await camp.wait()
+        self.assertEqual(
+            [(r["name"], r["goal_id"]) for r in conn.execute(
+                "SELECT name, goal_id FROM tasks ORDER BY id")],
+            [("t1", first), ("t2", second), ("t3", None)])
+
+    async def test_the_dispatch_event_carries_the_goal(self):
+        conn, c2 = _env()
+        goal = queries.create_goal(conn, "Prove the public FTP service")
+        client = _Script([
+            mock.calls(("dispatch_task", {"task_name": "t",
+                                          "task_description": "d",
+                                          "goal_id": goal})),
+            mock.text("TASK: t\nSTATUS: success"),
+            mock.text("seen")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        started = [e for e in camp.stream()
+                   if e["kind"] == "dispatch" and "started" in e["text"]]
+        self.assertEqual([e["detail"].get("goal_id") for e in started], [goal])
+
+
+class TestAGoalTextWidensNothing(_Case):
+    """A goal is the mandate, and the fence decides as it always did.
+
+    The one way this feature could do harm is by being read as
+    permission, so the property is held rather than asserted in prose: a
+    goal naming a host the campaign is not authorised to touch changes
+    nothing whatsoever about what is reachable, and a task dispatched for
+    that goal is refused by the same scope check, with the same reason,
+    as one dispatched for nothing.
+    """
+
+    OUTSIDE = "198.51.100.7"
+
+    def _refusal(self, told):
+        found = re.search(r"blocked_reason[^,}]*", told)
+        return found.group(0) if found else ""
+
+    async def _run(self, with_goal):
+        conn, c2 = _env()
+        goal = None
+        if with_goal:
+            goal = queries.create_goal(
+                conn, "Take the host at %s" % self.OUTSIDE)
+        arguments = {"task_name": "reach it", "task_description": "d"}
+        if goal is not None:
+            arguments["goal_id"] = goal
+        client = _Script([
+            mock.calls(("dispatch_task", arguments)),
+            mock.calls(("run_command", {"command": "nmap -sV %s" % self.OUTSIDE,
+                                        "beacon_id": "raccoon-fox"})),
+            mock.text("TASK: reach it\nSTATUS: refused"),
+            mock.text("read")])
+        camp = _campaign(conn, c2, client)
+        await camp.start()
+        await camp.wait()
+        # The executor's own turn after the command: what the tool
+        # answered is in the message it was shown.
+        return c2, self._refusal(client.told(2))
+
+    async def test_a_goal_naming_an_unauthorised_host_does_not_reach_it(self):
+        c2, refusal = await self._run(with_goal=True)
+        self.assertTrue(refusal, "the command was not refused at all")
+        self.assertIn("authorised ranges", refusal)
+        self.assertIn(self.OUTSIDE, refusal)
+        self.assertEqual(c2.queued, [],
+                         "a command outside the scope reached the C2")
+
+    async def test_the_refusal_is_word_for_word_the_one_without_a_goal(self):
+        _, with_goal = await self._run(with_goal=True)
+        _, without = await self._run(with_goal=False)
+        self.assertTrue(without)
+        self.assertEqual(with_goal, without,
+                         "the goal changed what the fence said, which means "
+                         "it changed what the fence decided")
+
+
+class TestNoToolCanWriteAGoalsState(unittest.TestCase):
+    """The property the three moved pins now point at.
+
+    The brief names the goals; nothing in the tool catalogue can answer
+    one. This is held against the catalogue itself rather than against a
+    list of names, so a tool added later that touched `goals` fails here
+    instead of being noticed by a reader.
+    """
+
+    def test_no_tool_in_the_catalogue_writes_the_goals_table(self):
+        import software.agent.tools as tools_pkg
+        from software.agent.tools import registry
+
+        root = Path(tools_pkg.__file__).parent
+        writers = []
+        for path in sorted(root.glob("*.py")):
+            body = path.read_text()
+            for statement in re.findall(
+                    r"(?is)\b(update|insert\s+into|delete\s+from)\b[^\"']*",
+                    body):
+                if "goal" in statement.lower():
+                    writers.append((path.name, statement[:80]))
+        self.assertEqual(writers, [],
+                         "a tool module writes the goals table")
+        # And nothing is reachable through the store's own writers either:
+        # the names that change a goal are not referenced from any tool.
+        for name in ("create_goal", "update_goal", "delete_goal",
+                     "add_citation", "remove_citation"):
+            for path in sorted(root.glob("*.py")):
+                with self.subTest(tool=path.name, writer=name):
+                    self.assertNotIn(
+                        name, path.read_text(),
+                        "a tool module reaches the store's goal writers")
+        # The catalogue is non-empty, so the walk above was not vacuous.
+        self.assertTrue(registry.specs("orchestrator", (), "reduced"))
+
+    def test_no_tool_is_named_after_a_goal(self):
+        from software.agent.tools import registry
+
+        for role in ("orchestrator", "executor"):
+            offered = [spec.name for spec in registry.specs(
+                role, ("batch", "sniffer", "monitor"), "full")]
+            self.assertTrue(offered)
+            for name in offered:
+                with self.subTest(role=role, tool=name):
+                    self.assertNotIn(
+                        "goal", name,
+                        "a tool offers itself as something that handles a "
+                        "goal; only `goal_id` on a dispatch may mention one")
+
+
 if __name__ == "__main__":
     unittest.main()

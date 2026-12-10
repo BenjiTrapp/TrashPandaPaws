@@ -4843,8 +4843,6 @@ class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
         self.assertIn("screenshots/agent_views.gif", self.demo)
         self.assertTrue(
             (root / "docs" / "screenshots" / "agent_views.gif").is_file())
-        self.assertIn("three figures", self.demo,
-                      "the intro still counts two GIFs")
         self.assertIn("views-gif", self.demo)
         board = root / "tools" / "storyboards" / "agent_views_gif.json"
         self.assertTrue(board.is_file())
@@ -4856,6 +4854,76 @@ class TestTheCampaignViewsAreDocumentedAsTheyBehave(unittest.TestCase):
         # Every photographed frame carries a caption: a GIF of this length
         # with silent frames is a GIF nobody can follow.
         self.assertEqual([s for s in shot if not s.get("caption")], [])
+
+    def test_the_intro_counts_the_gifs_the_page_actually_embeds(self):
+        """The heading's own number, against the embeds under it.
+
+        This was `assertIn("three figures", demo)`, and when a fourth GIF
+        arrived it kept passing -- on a sentence 1,700 lines further down
+        that counts the three *stills* of the views section. A pin that
+        can be satisfied by an unrelated sentence is not holding the
+        thing it names, so the count is derived instead.
+        """
+        root = Path(__file__).resolve().parents[2]
+        embedded = re.findall(r"screenshots/([\w-]+\.gif)", self.demo)
+        unique = sorted(set(embedded))
+        self.assertTrue(unique, "the tour embeds no GIF at all")
+        for name in unique:
+            with self.subTest(gif=name):
+                self.assertTrue(
+                    (root / "docs" / "screenshots" / name).is_file(),
+                    "the tour embeds a GIF that is not in the repository")
+        words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five",
+                 6: "six"}
+        heading = [line for line in self.demo.splitlines()
+                   if line.startswith("## The whole thing, in ")]
+        self.assertEqual(len(heading), 1, "the tour has no intro heading")
+        self.assertIn("in %s figures" % words[len(unique)], heading[0],
+                      "the page embeds %d GIFs (%s) and the intro reads %r"
+                      % (len(unique), ", ".join(unique), heading[0].strip()))
+        # And every GIF in the directory is embedded, so one that was shot
+        # and never referenced does not sit there unread.
+        on_disk = sorted(
+            p.name for p in (root / "docs" / "screenshots").glob("*.gif"))
+        self.assertEqual(unique, on_disk,
+                         "a GIF in docs/screenshots is not embedded by the "
+                         "tour, or the tour embeds one that is not there")
+
+    def test_the_goals_gif_is_embedded_and_its_board_walks_the_round(self):
+        """The fourth GIF: the order the round turns on.
+
+        A still of the finished canvas cannot say which came first, and
+        the order is the whole point -- the goals exist before the run, so
+        the brief can quote them and a task can name one. So the board is
+        held on the two things that make it that walk: it writes its goals
+        before it starts the campaign, and every frame it shoots carries a
+        caption.
+        """
+        root = Path(__file__).resolve().parents[2]
+        self.assertIn("screenshots/agent_goals.gif", self.demo)
+        self.assertTrue(
+            (root / "docs" / "screenshots" / "agent_goals.gif").is_file())
+        self.assertIn("goals-gif", self.demo)
+        self.assertIn("goals-gif",
+                      (root / "tools" / "capture_figures.sh").read_text(),
+                      "capture_figures.sh has no target for the goals GIF")
+        board = root / "tools" / "storyboards" / "agent_goals_gif.json"
+        self.assertTrue(board.is_file(),
+                        "the fourth GIF has no storyboard, so nobody can "
+                        "shoot it again")
+        steps = json.loads(board.read_text())
+        shot = [s for s in steps if s.get("shoot", True)]
+        self.assertGreaterEqual(len(shot), 12)
+        self.assertEqual([s for s in shot if not s.get("caption")], [])
+        wrote = [i for i, s in enumerate(steps)
+                 if "Add a goal" in (s.get("js") or "")]
+        started = [i for i, s in enumerate(steps)
+                   if "/Unleash/.test" in (s.get("js") or "")]
+        self.assertEqual(len(wrote), 2)
+        self.assertEqual(len(started), 1)
+        self.assertLess(max(wrote), started[0],
+                        "the board writes a goal after the campaign has "
+                        "started, so no task of it could have named one")
 
 
 class TestTheCampaignGraphDrawsWhatTheRowsSay(unittest.TestCase):
@@ -5173,8 +5241,38 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         section = self._section().lower()
         self.assertIn("operator", section)
         self.assertRegex(section, r"nothing[^.]{0,60}derive")
-        self.assertIn("never told", section)
+        # This pin read "never told" until 2026-12-09. That claim moved --
+        # the brief now quotes the goals -- so it points at the property
+        # that still holds and is the one that was ever load-bearing: no
+        # tool can write a goal's state.
+        self.assertIn("no tool", section)
         self.assertRegex(section, r"met with nothing cited|cited by nothing")
+
+    def test_the_page_says_the_brief_names_the_goals_and_grants_nothing(self):
+        """What replaced "the model is never told the goals".
+
+        The claim is retired rather than deleted: the page still quotes
+        it, as what no longer holds, with the reason beside it. So this
+        pin is on the replacement -- the brief names them, and naming
+        them buys the campaign nothing -- and on the retirement being
+        *said*, because a page that dropped the words silently would
+        leave the next reader unable to tell a change of mind from an
+        omission.
+        """
+        section = self._section()
+        lowered = section.lower()
+        self.assertIn("names the goals", lowered,
+                      "the page does not say that the brief names the goals")
+        for claim in ("campaign._brief", "not authority", "widens nothing",
+                      "tasks.goal_id"):
+            with self.subTest(claim=claim):
+                self.assertIn(claim, lowered, claim)
+        if "never told" in lowered:
+            window = lowered.split("never told", 1)[1][:400]
+            self.assertRegex(
+                window, r"no longer holds|does not hold",
+                "the page repeats a claim it has dropped without saying "
+                "that it has dropped it")
 
     def test_the_page_says_the_citation_count_agrees_with_the_edges(self):
         section = self._section()
@@ -5202,6 +5300,64 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         # and a shared one once shot down a parallel session.
         for port in ("18910", "18911", "18912"):
             self.assertIn(port, script)
+
+    def test_the_canvas_board_writes_its_goals_before_the_campaign(self):
+        """The order the figure depends on, held where it can be read.
+
+        A task can only name a goal the brief carried, and the brief is
+        built when the campaign starts -- so a board that wrote its goals
+        after the run would photograph a canvas with no `served` edge on
+        it, and the failure would look like a feature that does not work.
+        """
+        board = json.loads(
+            (self.root / "tools" / "storyboards" / "agent_graph.json")
+            .read_text())
+        wrote = [i for i, step in enumerate(board)
+                 if "Add a goal" in (step.get("js") or "")]
+        # The step that presses the button, not the earlier one whose note
+        # explains why `confirm()` is stubbed for it.
+        started = [i for i, step in enumerate(board)
+                   if "/Unleash/.test" in (step.get("js") or "")]
+        self.assertEqual(len(wrote), 2,
+                         "the board does not write two goals through the band")
+        self.assertEqual(len(started), 1)
+        self.assertLess(max(wrote), started[0],
+                        "the board writes a goal after the campaign has "
+                        "started, so no task can have named it")
+
+    def test_the_scripted_dispatch_names_a_goal_only_where_one_is_set(self):
+        """`goal_id` is a per-target value, and `null` is the other targets'.
+
+        One script serves five capture targets and only the canvas one
+        writes goals. The campaign refuses a goal that is not in its
+        scope, so a hardcoded number would turn the other four targets'
+        two dispatches into tool errors and their runs would do nothing.
+        """
+        from tools.placeholders import fill
+
+        raw = (self.root / "tools" / "storyboards"
+               / "agent_run_script.json").read_text()
+        self.assertIn('"goal_id": {{GOAL_FTP}}', raw,
+                      "the script hardcodes a goal number, which only one "
+                      "capture target can satisfy")
+        script = (self.root / "tools" / "capture_figures.sh").read_text()
+        self.assertIn("--set \"GOAL_FTP=$GOAL_FTP\"", script)
+        self.assertIn('GOAL_FTP="${GOAL_FTP:-null}"', script,
+                      "a target that sets no goal does not send null")
+        self.assertIn('GOAL_FTP="${GOAL_FTP:-1}"', script,
+                      "the canvas target does not name the first goal")
+        # Both fillings parse, and say what they should.
+        named = json.loads(fill(raw, {"BEACON_ID": "b", "GOAL_FTP": "1"}))
+        plain = json.loads(fill(raw, {"BEACON_ID": "b", "GOAL_FTP": "null"}))
+        def goals(doc):
+            return [call["arguments"].get("goal_id")
+                    for entry in doc["orchestrator"]
+                    for call in entry.get("calls", ())
+                    if call["name"] == "dispatch_task"]
+        self.assertEqual(goals(named), [None, 1, 1],
+                         "the canvas run does not dispatch two tasks for "
+                         "the goal the board writes first")
+        self.assertEqual(goals(plain), [None, None, None])
 
     def test_the_tour_has_a_walk_through_step_for_the_canvas(self):
         body = self.demo.split("### The campaign as a canvas", 1)
@@ -5251,7 +5407,9 @@ class TestTheCanvasAndGoalsAreDocumentedAsTheyBehave(unittest.TestCase):
         self.assertEqual(len(goals), 1, "the README has no goals row")
         for claim in ("legend", "cap", "SVG"):
             self.assertIn(claim, canvas[0], claim)
-        for claim in ("met", "never told", "cited"):
+        # "never told" until 2026-12-09, when the brief began naming the
+        # goals. The row now carries the property that still holds.
+        for claim in ("met", "no tool", "cited"):
             self.assertIn(claim, goals[0], claim)
 
 

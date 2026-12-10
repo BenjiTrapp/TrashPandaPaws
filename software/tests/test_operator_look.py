@@ -1136,7 +1136,8 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
     """
 
     BOARDS = ("c2_tour.json", "agent_run.json", "agent_views.json",
-              "agent_views_gif.json")
+              "agent_views_gif.json", "agent_graph.json",
+              "agent_goals_gif.json")
     # Classes and ids the capture creates or the agent layer owns.
     NOT_THE_PAGES = {"capture-caption", "ai-btn", "ai-form", "ai-tags",
                      "ai-phase", "ai-drawer", "ai-knock", "ai-detail",
@@ -1209,7 +1210,12 @@ class TestTheStoryboardsStillFindWhatTheyReachFor(unittest.TestCase):
                      # firing its change listener, which is a plain
                      # Event. A board that reached for a keyboard event
                      # to do it would be lying about what it does.
-                     "Event", "card", "sel"}
+                     "Event", "card", "sel",
+                     # `MouseEvent`, for the same reason: a card on the
+                     # canvas answers a real click, so the two boards
+                     # that open one dispatch a mouse event rather than
+                     # calling a handler by name.
+                     "MouseEvent"}
         missing = {}
         for name, board in self.boards.items():
             for index, step in enumerate(board, 1):
