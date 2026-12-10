@@ -1,0 +1,184 @@
+# The operator interface's body readers, closed out
+
+**Date:** 2026-12-10
+**Branch:** `fix/c2-body-readers`, on `main` at `9a8ee69`
+**Subject:** the error class `_json_object()` was written for — an
+operator request whose JSON body parses but is not an object, and a route
+that reads *nothing* in the body as *everything* in the fleet
+
+`_json_object()` closed twelve routes. Two things were left over, and they
+are different in kind: one route reads its body through a different reader
+and kept the unguarded `.get` (a crash), and one of the twelve reads an
+empty body as an instruction that reaches every implant (not a crash, and
+therefore a decision). This round closes both and records the three
+operator-shell sites as held by evidence rather than by reading.
+
+## The three named sites, and what each needed
+
+| Site | State before this round | What it needed |
+|---|---|---|
+| `api_create_task`, `/api/agents/<id>/task` | `data = request.json` then `data.get("lane", ...)`. **Every** non-object answered 500 — there is no `or {}` behind this reader, so `[]`, `0`, `""`, `false` and `null` crashed exactly as `[1]` did | the access guarded in place |
+| `api_opshell_open`, `opshell_target()`, `api_opshell_close` | already closed in the tree: the helper, the `isinstance(designation, dict)` guard, and `_named()` on both sources | evidence, per site, by mutation |
+| `api_c2_profile_push`, `/api/server/c2-profile/push` | `body.get("agent_ids", [])` and then `if not agent_ids: list(agents.keys())` — an absent body, `{}`, `[]`, `0`, `""` or `false` queued a `reconfig` on every implant and answered 200 | a decision: what an empty body means there |
+
+## 1. The thirteenth reader keeps its reader
+
+`api_create_task` is **not** one of the twelve and is deliberately still
+not. `request.json` raises on JSON that does not parse; the helper's
+`get_json(silent=True)` answers None and `_json_object` reads that as
+`{}`. Swapping the reader would have turned the framework's 400 for a
+malformed body into a silent empty object — and an empty object here is
+not harmless: it queues a task with an empty `cmd` on the named agent and
+answers 200. So the reader stays and the line after it is guarded:
+
+```python
+data = request.json
+if not isinstance(data, dict):
+    return jsonify({"error": "the request body must be a JSON object"}), 400
+```
+
+Held by `TestHowTheTaskRouteReadsABodyThatIsNotAnObject` in
+`software/tests/test_c2_server.py`: all eight non-object shapes as the
+wire text they arrive as, the three answers the framework gives before the
+route runs (`{not json` → 400, an absent body with a JSON content type →
+400, no content type → 415), and the two status-quo answers the guard must
+not swallow — an object body still queues its task, and a bad `lane` still
+gets the lane refusal.
+
+`TestTheTwelveBodyReadersUseTheHelper` in `test_c2_hardening.py` named
+this route in its docstring as its one open exception. That sentence is
+rewritten: the exception is closed, and the docstring now says why the
+route must not join the twelve.
+
+## 2. The three operator-shell sites were correct, and are now evidenced
+
+Each was read against the code, and each was checked by putting the defect
+back and watching the named test fail:
+
+| Mutation | Test that failed |
+|---|---|
+| `api_opshell_open` reads `request.get_json(silent=True) or {}` itself | `TestOpeningTheChannel.test_a_body_that_is_not_an_object_is_refused_not_a_crash` |
+| `opshell_target()` drops `if not isinstance(designation, dict)` | `TestOpeningTheChannel.test_a_designation_file_that_is_not_an_object_names_nothing` and `..._of_null_or_broken_json_names_nothing` |
+| `api_opshell_close` takes back `(body.get("agent") or opshell_target() or "").strip()` | `TestClosingTheChannel.test_an_agent_field_that_is_not_a_string_names_nothing` and `test_a_whitespace_agent_falls_back_to_the_designation` |
+
+Nothing was changed at these three sites. A fix written over working code
+would have been a second round of the same defect's cost with none of its
+benefit; what was missing was the proof, and that is what the table is.
+
+## 3. The decision: a fleet-wide push names the agents it reaches
+
+**Which of the twelve reach the fleet.** One. Read route by route, this is
+what an empty body means at each, and what the route's effect reaches:
+
+| Route | An empty body means | Reaches |
+|---|---|---|
+| `/api/opshell/open` | the designated device, else 400 *choose a device first* | one device |
+| `/api/opshell/close` | the designated device, then 400 *session is required* | one session |
+| `/api/opshell/keys` | 404 *no such session* | one session |
+| `/api/server/exec` | 400 *no command* | this server |
+| `/api/server/avenum` | 400 *target required* | one named host |
+| `/api/server/rdp` | 400 *target required* | one named host |
+| `/api/server/beacon-gen` | 400 *c2_url required* | an artifact handed back |
+| `/api/server/beacon-gist` | `gh auth status`, then 400 *c2_url required* | an artifact handed back |
+| `/api/server/c2-profile/from-burp` | 400 *Request is empty* | an answer |
+| `/api/server/c2-profile/lint` | 200, three empty lists | an answer |
+| `/api/server/c2-profile/save` | 400 *No profile source provided* | this server's state |
+| `/api/server/c2-profile/push` | **was: every agent in the fleet** | **every implant** |
+
+`/api/agents/<id>/task` has no "all" to read: its agent is in the URL.
+
+**What an empty body means on `push` from now on: it is refused.** The
+scope is named or the request does not act.
+
+* `agent_ids`, a non-empty list of non-empty strings — push to those. A
+  name the fleet does not hold is still skipped, not refused; that is
+  unchanged, and pinned.
+* `all: true` — every agent. Exactly `true`: a `1` or a `"yes"` names
+  nothing, because the one request that reaches every host should not
+  arrive by coercion.
+* Both together — refused, `give agent_ids or all, not both`, which is
+  `api_server_exec`'s existing rule for `argv` and `cmd` and the same
+  reason: a body with two readings would have one guessed, and the guess
+  is about the whole fleet.
+* Anything else, including an empty body, `{}`, `[]`, `0`, `""`, `false`,
+  `{"agent_ids": []}` and a bare string where a list belongs — 400 naming
+  what to send.
+
+**Two side effects worth naming.** `{"agent_ids": [{"a": 1}]}` answered
+500: a dict met `aid not in agents`, which needs a hashable. It is now
+part of the same refusal. And `{"agent_ids": "raccoon-1"}` answered 200
+with a count of 0, having iterated the string into characters that name no
+agent — a push that reads like one that found nobody, where it was a
+request nobody could read.
+
+**The fleet-wide push is kept, not removed.** It is a real operator action
+with a documented button (*Push to All*, `docs/C2_DEMO.md` § 11). Two of
+the interface's three push call sites sent `JSON.stringify({})` to mean
+the fleet; both now send `{all:true}`, and
+`test_every_push_in_the_interface_names_its_scope` reads the page's call
+sites so a body naming no scope cannot come back unnoticed.
+
+**Where the next reader finds this.** Three places, deliberately: the
+`_json_object()` docstring, which is where the falsy-body rule is written
+and now says which single route could not live with it; the comment at
+`push`'s own scope check; and this document.
+
+**What was not changed, and why.** The other eleven readers keep their
+reading of a falsy body as `{}`. Only a *truthy* non-object ever crashed
+there, and each of the eleven refuses an empty body before acting or
+answers an empty answer, so tightening them would be a validation change
+for clients that are valid today — a second defect dressed as a fix. No
+auth or token path, no socket boundary, and no endpoint was touched: the
+beacon socket's own reader (`beacon_handler`) is outside this round by the
+same separation, and it is not an operator route.
+
+## Evidence
+
+* **Unit, locally, Python 3.9.6:** the four modules this round touches —
+  `test_c2_server`, `test_c2_hardening`, `test_c2_agent_support`,
+  `test_operator_shell` — 709 tests, OK.
+* **Whole suite, locally:** `python3 -m unittest discover -s software/tests
+  -t . -v`, result recorded in the branch's merge message.
+* **Linux CI** is the authoritative run, for the reason `ci.yml` gives
+  about itself: two of four defects in an earlier round could not surface
+  on macOS at all.
+* **Mutation, seven in all.** The three in § 2, plus four on this round's
+  own code: the task route's guard removed (eight subtests fail), its
+  reader swapped for the silent one (the three framework answers become
+  200 and a task is queued), `all` read for truthiness instead of `is
+  True` (five subtests), the string check dropped from `agent_ids` (three
+  subtests, one of them the 500), and the profile check moved behind the
+  scope check (two subtests).
+* **A trap worth naming, for the next person who mutates a file here.**
+  The last of those mutations moved two lines without changing the file's
+  byte count, and restoring the file within the same second left its
+  mtime and size both unchanged — so the bytecode cache stayed "fresh"
+  and the suite went on running the *mutant* for a full 6324-test run,
+  reporting two failures against source that was already correct. On
+  macOS that cache is not `__pycache__` beside the file: Apple's Python
+  sets `sys.pycache_prefix` to `~/Library/Caches/com.apple.python`, which
+  is why looking next to the source found nothing. The mutant was
+  identified by unmarshalling the cached code object and reading the order
+  of its string constants. Clear that tree, or `touch` the source, before
+  trusting a run that follows a same-size edit.
+
+## What this round leaves open
+
+* **A structural guard for the thirteenth reader.** The twelve are held by
+  an AST check; `api_create_task` is held only by its behaviour tests —
+  which do catch a swapped reader, by way of the framework's three
+  answers, but would not notice a *new* route written with `request.json`
+  and no guard. A check that every operator route reading a body either
+  calls the helper or guards the type before `.get` is the generalisation,
+  and it was not written here.
+* **`{"agent_ids": ["name", 2]}` is refused whole rather than per item.**
+  A list with one bad item names no agents at all. The alternative —
+  push to the names it can read and report the rest — is a partial action
+  on the fleet, which is the thing this round was about; refusing the
+  request is the narrower reading, and it is written down here because the
+  other reading is equally defensible.
+* **No measurement of how often a scope-less push was intentional.** The
+  claim that an empty body meaning *all* was a hazard rather than a
+  convenience rests on the reading that a fleet-wide reconfiguration
+  deserves a word in the request, not on a count of operator requests.
+  Counting it needs a deployment.
