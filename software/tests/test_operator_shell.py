@@ -1639,6 +1639,185 @@ class TestADesignationFollowsTheDevice(_RouteCase):
                          {"agent": self.AGENT, "id": self.IMPLANT})
 
 
+class TestTheNameCounterRewinds(_RouteCase):
+    """The rewind itself, through `_assign_name` and the register path.
+
+    `TestADesignationFollowsTheDevice` builds each fleet by hand. That
+    holds `opshell_target()` against every shape it can be handed, but it
+    takes the premise on trust: that two different hosts really can be
+    given the same fleet name. Nothing in the suite showed that, and the
+    premise is the whole reason the id is on file.
+
+    It is three facts about `server.py` and no coincidence.
+    `_name_counter` is a module global that comes out of `state.json`;
+    `_save_state` is called on the scan and the result paths and **not**
+    on the register path; and `_assign_name` answers
+    `AGENT_NAMES[_name_counter % len(AGENT_NAMES)]`. So a team server that
+    registers a host and is restarted before a scan or a result lands
+    comes back with the counter it already had, and the next host to
+    register is handed the name the previous one is holding in
+    `opshell-target.json`.
+
+    What was waiting at the end of that: the picker marked the reused name
+    `selected`, the strip named it, and Open took a root shell on a device
+    nobody had pointed the view at -- with nothing anywhere saying it was
+    a different host.
+
+    Modelled, and the limits said out loud. The counter and the fleet come
+    back out of `state.json` as a fresh process would read them, and both
+    hosts arrive through the real register route rather than being written
+    into `agents`. The app object is reused, so the claim store is the same
+    one -- which is what a restart gets anyway, because `Claims.open`
+    saves the ownership record before it answers, and that file survives a
+    restart that `state.json` did not.
+    """
+
+    HOST_A = "implant-host-a"
+    HOST_B = "implant-host-b"
+
+    def register(self, implant):
+        """A host through the register route, and the name it is given.
+
+        Not `self.url(...)`: registration arrives on the agent socket, and
+        `_socket_policy` lets the beacon catch-all through there. Wrapped
+        and unwrapped, because that route speaks the beacon's envelope.
+        """
+        wrapped = self.crypto.wrap({
+            "action": "register", "id": implant, "hostname": implant,
+            "os": "Linux", "arch": "x86_64", "user": "root", "pid": 1,
+            "interval": 300, "caps": ["batch"],
+        })
+        answer = self.client().post("/r", data=json.dumps(wrapped),
+                                    content_type="application/json")
+        self.assertEqual(answer.status_code, 200)
+        body = self.crypto.unwrap(answer.get_json()) or {}
+        self.assertTrue(body.get("success"), body)
+        return body["agent_id"]
+
+    def saved(self):
+        """`_save_state`, which the scan and result paths are the callers of."""
+        self.sm._save_state(self.data_dir)
+
+    def restart(self):
+        """A fresh process over the `state.json` that was last written."""
+        self.sm.agents.clear()
+        self.sm.task_queues.clear()
+        self.sm.history.clear()
+        self.sm._load_state(self.data_dir)
+
+    def state(self):
+        answer = self.get("/api/opshell/state")
+        self.assertEqual(answer.status_code, 200)
+        return answer.get_json()
+
+    def designated_a(self):
+        """Host A registered and designated, with a save behind it and none after.
+
+        The save is the one a scan or a result would have made *before* the
+        registration, which is exactly what makes the rewind possible: it
+        is the newest `state.json` there is, and it never heard of host A.
+        """
+        self.sm.agents.clear()
+        self.sm._name_counter = 0
+        self.saved()
+        name = self.register(self.HOST_A)
+        opened = self.post(self.url("/api/opshell/open"), {"agent": name})
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(
+            json.loads((self.data_dir / "opshell-target.json").read_text()),
+            {"agent": name, "id": self.HOST_A})
+        return name
+
+    # ── the rewind ──
+
+    def test_the_counter_rewinds_and_hands_the_name_to_the_next_host(self):
+        """The premise, measured rather than assumed.
+
+        If this is ever red because a register saves the counter, the two
+        tests below are about a hazard that no longer exists and the id on
+        file is belt beside braces -- which is worth knowing here rather
+        than deducing from a failure in the view.
+        """
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.sm._name_counter, 0,
+                         "the register path saved the counter after all")
+        self.assertEqual(self.sm.agents, {},
+                         "the restart brought host A back from state.json")
+        self.assertEqual(self.register(self.HOST_B), name,
+                         "the second host was not handed the first's name")
+        self.assertEqual(self.sm.agents[name]["id"], self.HOST_B)
+
+    def test_the_reused_name_is_not_in_the_fleet_as_far_as_the_designation_goes(self):
+        # The name is in the fleet -- it is right there in `candidates` --
+        # and the designation is not that device. That is the distinction
+        # the id makes, and without it `target` came back as the name.
+        name = self.designated_a()
+        self.restart()
+        self.register(self.HOST_B)
+        state = self.state()
+        self.assertIn(name, state["candidates"])
+        self.assertIsNone(state["target"],
+                          "the designation resolved onto the other host")
+        # Nothing designated, so the strip has no device and no reason to
+        # report: the "no longer in the fleet" sentence is about a name
+        # nobody holds, and this name is held.
+        self.assertEqual(state["channel"], "closed")
+
+    def test_the_placeholder_is_what_the_operator_gets_after_a_rewind(self):
+        # What `target: null` is worth. The list draws its placeholder and
+        # marks nothing selected, and Open with no name in the body is the
+        # placeholder's own refusal rather than a shell on host B.
+        name = self.designated_a()
+        self.restart()
+        self.register(self.HOST_B)
+        self.sm.task_queues.clear()
+        answer = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(answer.status_code, 400)
+        self.assertEqual(answer.get_json()["error"], "choose a device first")
+        self.assertEqual(self.sm.task_queues, {})
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        # The markup for that state, drawn by the page's own function.
+        html = _picker_markup(self.state())
+        self.assertIn('<option value="">choose a device</option>', html)
+        self.assertNotIn(" selected>", html)
+        self.assertIn('<option value="%s">' % name, html)
+
+    # ── and a designation that still matches is untouched ──
+
+    def test_the_same_host_registering_first_keeps_its_designation(self):
+        # The same rewind, the other registration order: host A comes back
+        # and is handed its own name again, so the id matches and nothing
+        # about this view changes.
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.register(self.HOST_A), name)
+        state = self.state()
+        self.assertEqual(state["target"], name)
+        self.sm.task_queues.clear()
+        answer = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()["target"], name)
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        html = _picker_markup(state)
+        self.assertIn('<option value="%s" selected>' % name, html)
+        self.assertNotIn('<option value="">', html)
+
+    def test_the_designation_follows_its_host_to_the_name_it_gets_instead(self):
+        # Host B took the name, then host A registered and was given the
+        # next one. The designation is host A's, so it follows the device
+        # -- through the real path, where `TestADesignationFollowsTheDevice`
+        # rebuilds the fleet by hand to say the same thing.
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.register(self.HOST_B), name)
+        later = self.register(self.HOST_A)
+        self.assertNotEqual(later, name)
+        self.assertEqual(self.state()["target"], later)
+
+
 class TestClosingTheChannel(_RouteCase):
     def test_close_reports_closing_and_never_closed(self):
         client, session, _ = self.raised_and_up()
@@ -3540,6 +3719,55 @@ STYLE_BLOCK = SERVER_SRC[SERVER_SRC.index("<style>")
                          + len("<style>"):SERVER_SRC.index("</style>")]
 
 
+def _js_function(name):
+    """The named JavaScript function's source, read out of the page.
+
+    Module level rather than only on `_GuiCase`, so a helper that is not a
+    test case can reach the page's own code too -- `_picker_markup` below
+    is the one that needed it. `AssertionError` on a miss, which is what a
+    test case's own `fail` raises anyway.
+    """
+    at = -1
+    for opener in ("async function %s(" % name, "function %s(" % name):
+        at = SERVER_SRC.find(opener)
+        if at >= 0:
+            break
+    if at < 0:
+        raise AssertionError("no function %s in server.py" % name)
+    depth, i, started = 0, SERVER_SRC.index("{", at), False
+    for j in range(i, len(SERVER_SRC)):
+        if SERVER_SRC[j] == "{":
+            depth, started = depth + 1, True
+        elif SERVER_SRC[j] == "}":
+            depth -= 1
+            if started and depth == 0:
+                return SERVER_SRC[at:j + 1]
+    raise AssertionError("unbalanced braces reading %s" % name)
+
+
+def _picker_markup(state):
+    """`opshellPicker(state)`'s markup, from the page's own function.
+
+    A state a route actually answered, drawn by the view that reads it.
+    The picker is a string builder over `esc` and nothing else, so this
+    needs no DOM and none of `_NODE_ENV`.
+
+    It exists because the two halves of this feature are otherwise only
+    ever checked apart -- the routes against their JSON, the view against
+    states written by hand -- and "what the operator is shown after the
+    name counter rewound" is a sentence that spans both.
+    """
+    src = _js_function("esc") + "\n" + _js_function("opshellPicker") + "\n"
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e",
+         src + "console.log(JSON.stringify({html: opshellPicker(%s)}));"
+         % json.dumps(state)],
+        capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise AssertionError("node failed:\n" + out.stderr[-1500:])
+    return json.loads(out.stdout.strip().splitlines()[-1])["html"]
+
+
 def _css_blocks(css):
     """`(selector, body)` for every rule, descending into at-rules.
 
@@ -3607,20 +3835,8 @@ class _GuiCase(unittest.TestCase):
         return SERVER_SRC[start - 200:start + 1200]
 
     def js_function(self, name):
-        for opener in ("async function %s(" % name, "function %s(" % name):
-            at = SERVER_SRC.find(opener)
-            if at >= 0:
-                break
-        self.assertGreaterEqual(at, 0, "no function %s in server.py" % name)
-        depth, i, started = 0, SERVER_SRC.index("{", at), False
-        for j in range(i, len(SERVER_SRC)):
-            if SERVER_SRC[j] == "{":
-                depth, started = depth + 1, True
-            elif SERVER_SRC[j] == "}":
-                depth -= 1
-                if started and depth == 0:
-                    return SERVER_SRC[at:j + 1]
-        self.fail("unbalanced braces reading %s" % name)
+        """One reader, at module level, so `_picker_markup` shares it."""
+        return _js_function(name)
 
     def css_rules(self, name, selector=None):
         """Every stylesheet rule whose own selector is this class or id.
