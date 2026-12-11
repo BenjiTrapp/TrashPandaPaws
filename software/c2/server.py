@@ -14059,7 +14059,35 @@ async function opshellPoll(){
       dock.innerHTML = next;
     }
   }
-  if(!opshellAttached){
+  // The device list, with the operator in it, is left standing. A browser
+  // has no API that says whether a `<select>`'s list is dropped down; what
+  // it does say is which element has focus, and a dropped-down list is
+  // always on the focused element -- so this is the nearest thing to "the
+  // menu is open" the page can read, and it covers the keyboard case too,
+  // where the arrow keys are changing the value of a list nobody can see
+  // redraw.
+  //
+  // What the redraw cost: `body.innerHTML` destroys the `<select>`, so the
+  // browser shuts the list with it. The *value* survives -- it is put back
+  // in the branch below -- but the open menu does not: it fell back to the
+  // state before it was opened, while Open went on acting on a device the
+  // list had been showing. The same argument the dock's guard above makes
+  // about its two buttons, where focus goes back to `<body>` on every write.
+  //
+  // The write is held back and nothing else is: the fetch above and the
+  // reschedule at the end of this function are the claim's heartbeat, and a
+  // poll that stops asking stops holding the channel.
+  const openList = !opshellAttached && document.getElementById("opshell-agent");
+  const inTheMenu = !!openList && document.activeElement === openList
+    // Except on the way into a session, which wins over any menu. The
+    // terminal is drawn into `#opshell-term`, and only the write below puts
+    // that node in the page -- a body held back here would leave
+    // `opshellAttach` with nowhere to draw, so the operator would be
+    // reading the picker over a root shell that is up on the device, with
+    // this very poll holding the claim alive. That is the anti-goal this
+    // feature exists for, and it outranks a lost menu.
+    && !(state.state === "live" && opshellSession);
+  if(!opshellAttached && !inTheMenu){
     // The terminal goes before the node it lives in. `body.innerHTML`
     // replaces `#opshell-term`, so without this `opshellTerm` stayed
     // non-null over a DOM node that no longer existed -- and `dispose()`
@@ -14085,7 +14113,7 @@ async function opshellPoll(){
     if(pick && picked && (state.candidates || []).includes(picked)){
       pick.value = picked;
     }
-  } else {
+  } else if(opshellAttached) {
     // The body is not redrawn under an attached terminal, so everything
     // this view learns -- the channel going `unknown`, a queued shutdown,
     // a device that stopped calling home -- used to be invisible to

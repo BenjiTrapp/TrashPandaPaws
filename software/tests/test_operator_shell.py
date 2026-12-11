@@ -4343,6 +4343,12 @@ const document = {
     return makeNode(null, box);
   },
   body: makeNode('body'),
+  // The focused element, as a browser reports it. There is no focus
+  // machinery here -- nothing in the page calls `focus()` -- so a test
+  // that means "the operator is in this control" assigns the node, which
+  // is the one fact a browser would be telling the page. `null` is a page
+  // nobody is typing into, which is what every other test here is.
+  activeElement: null,
 };
 const window = {listeners: {}, addEventListener(name, fn){
   (this.listeners[name] = this.listeners[name] || []).push(fn); }};
@@ -7807,6 +7813,99 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
             "console.log(JSON.stringify({value: els['opshell-agent'].value}));"
             % (json.dumps(before), json.dumps(after)))
         self.assertEqual(got["value"], "parrot")
+
+    # The device list, with the operator in it. `document.activeElement` is
+    # how a browser says so: there is no API that reports whether a
+    # `<select>`'s list is dropped down, and an open list is always on the
+    # focused element, so this is the nearest thing to "the menu is open"
+    # the page can read.
+    _OPEN_MENU = ("document.activeElement = els['opshell-agent'];\n"
+                  "const writes = () => body.htmlWrites.length;\n")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_poll_does_not_redraw_under_an_open_menu(self):
+        # The pick survived the redraw; the open list did not. A browser
+        # closes a `<select>`'s dropped-down list the moment the element is
+        # destroyed, and `body.innerHTML` destroys it every two seconds --
+        # so the operator reading the list found it shut and back at the
+        # designation, while Open went on acting on whatever the list had
+        # been showing. The write is held back, not the poll.
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender(%s);\n"
+               "const list = els['opshell-agent'];\n"
+               "list.value = 'badger';\n"
+               + self._OPEN_MENU
+               + "const before = writes();\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({rewrites: writes() - before,\n"
+               " same: els['opshell-agent'] === list,\n"
+               " value: els['opshell-agent'].value, beat: scheduled}));")
+            % (json.dumps(idle), json.dumps(idle)))
+        self.assertEqual(got["rewrites"], 0,
+                         "the poll rewrote the body under an open menu")
+        self.assertTrue(got["same"],
+                        "the list in the page is not the one that was open")
+        self.assertEqual(got["value"], "badger")
+        # The heartbeat is the claim's, and it is not what was suppressed:
+        # a poll that stops asking stops holding the channel.
+        self.assertEqual(got["beat"], [2000],
+                         "the poll did not reschedule itself")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_poll_redraws_again_once_the_menu_is_shut(self):
+        # The other half, or "never redraw" would pass the test above. The
+        # same tick with nobody in the list rebuilds the body, and the tick
+        # after the list is left rebuilds it too -- including the state the
+        # suppressed tick did not draw.
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        closing = dict(idle, state="closing", reason="the shutdown is queued")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender(%s);\n"
+               + self._OPEN_MENU
+               + "replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "const held = body.innerHTML;\n"
+               "document.activeElement = null;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({held, after: body.innerHTML}));")
+            % (json.dumps(idle), json.dumps(closing), json.dumps(closing)))
+        self.assertNotIn("the shutdown is queued", got["held"])
+        self.assertIn("the shutdown is queued", got["after"],
+                      "the body never came back after the menu shut")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_live_session_is_drawn_even_under_an_open_menu(self):
+        # The exception, and it is the feature's anti-goal: the terminal is
+        # drawn into `#opshell-term`, which only a redraw puts in the page.
+        # A body held back here would leave `opshellAttach` with nowhere to
+        # draw and the operator reading the picker over a root shell that
+        # is up on the device, with the claim's heartbeat holding it there.
+        live = {"state": "live", "channel": "open", "host": "pi",
+                "user": "root", "root": True,
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender({state:'idle',"
+               " channel:'closed', candidates:%s, target:'parrot'});\n"
+               + self._OPEN_MENU
+               + "const before = writes();\n"
+               "opshellSession = 'mine';\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({rewrites: writes() - before,\n"
+               " term: !!document.getElementById('opshell-term'),\n"
+               " html: body.innerHTML}));")
+            % (json.dumps(self.FLEET), json.dumps(live)))
+        self.assertEqual(got["rewrites"], 1,
+                         "a live session was not drawn: " + got["html"])
+        self.assertIn('id="opshell-term"', got["html"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_a_list_showing_its_placeholder_opens_nothing(self):
