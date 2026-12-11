@@ -274,14 +274,33 @@ and still true; the still count the README badge carries is unchanged.
   | Run | Commit | suite (python 3.9, linux) | end-to-end lab (docker, linux) |
   |---|---|---|---|
   | 48828308596 | `2ae4db3`, the last commit carrying anything but prose | 14m16s, 6344 OK | 3m30s |
-  | 48832202285 | `13e4e91`, the branch tip | 15m21s, 6344 OK | 3m30s |
+  | 48832202285 | `13e4e91`, this document | 15m21s, 6344 OK | 3m30s |
+  | 48835543057 | `7cc0e4d`, the commit that first named these runs | 15m39s, 6344 OK | 3m33s |
 
   The three skips the local run reports are zero there, which is the
-  measurement that made this job authoritative in the first place.
+  measurement that made this job authoritative in the first place. Every
+  push on this branch got its own run and all of them are green; the one
+  for the commit carrying this table is named in the branch's merge
+  message, because a table cannot name the run of the commit that adds
+  it.
 * **Ten tests added, none removed**, and the placeholder test rewritten
   in place.
-* **No new dependency.** Neither requirements file is touched, no route
-  added or removed, and no auth or token path changed.
+* **No new dependency.** Neither requirements file is touched, and the
+  promises this round was not allowed to spend were measured rather than
+  assumed, counted in `server.py` at `d3b205b` and at the branch tip:
+
+  | Counted | Before | After |
+  |---|---|---|
+  | `@app.route` | 51 | 51 |
+  | `@require_auth` | 44 | 44 |
+  | `setTimeout(opshellPoll, 2000)` — the claim's heartbeat, both call sites | 2 | 2 |
+  | `opshell_target(` call sites | 7 | 7 |
+  | `logger.warning(` | 26 | 26 |
+
+  `software/c2/tunnel/keys.py` has no diff at all, so the warning item 1
+  is about is untouched where it stands. The whole branch is four files:
+  `server.py`, two test modules, and one replaced figure, beside this
+  document.
 
 ## What this round leaves open
 
