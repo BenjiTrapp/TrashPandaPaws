@@ -79,6 +79,36 @@ nowhere to draw: the operator reading the picker over a root shell that
 is up on the device, with this very poll holding the claim alive. That is
 the shape of the anti-goal this feature exists for.
 
+**And the `dispose()` in the held-back branch cannot strand a terminal**,
+which is the question a reviewer should not have to re-derive: that
+dispose is the fix for a terminal left non-null over a node that no
+longer exists, and it broke three things when it was missing — the End
+button's refusal went into a detached terminal, a refusal that arrived
+while the card was parked was gone within two seconds, and every
+open-end-open cycle leaked an xterm.
+
+It cannot be stranded because `opshellTerm` is set in one place,
+`opshellAttach`, which needs `#opshell-term`; that node is only in the
+live markup, which carries no picker. **A picker in the page therefore
+means a redraw has already run, and that redraw disposed.**
+`opshellEndSession` clears `opshellAttached` while the live markup is
+still up, so the first tick after a session ends finds no
+`#opshell-agent`, suppresses nothing, and disposes. A render that drew a
+picker beside a terminal would break that, and the comment beside the
+guard says so.
+
+The reachable half of that argument is a test, not prose:
+`test_a_session_that_ended_still_has_its_terminal_disposed` puts the view
+in the state `opshellEndSession` leaves — no session, not attached, the
+terminal still to be taken down, the live markup still up — with the
+operator's focus on the terminal itself. It discriminates: the guard
+written as *hold the write back while anything has focus*, a plausible
+generalisation, passes every other test in this file and fails that one,
+and nothing else in the module catches it. The complement is held five
+times over: a guard that ignores focus and holds the write back whenever
+a list exists fails `..._redraws_again_once_the_menu_is_shut`, both
+put-back tests and the two remnant tests.
+
 ## 3. A pick, and the markup's own selection
 
 The put-back read the list and wrote its value back. A value is a value:
@@ -240,16 +270,18 @@ and still true; the still count the README badge carries is unchanged.
     (`return named or None`) fails two of the rewind tests beside five
     hand-built ones. The premise test and the matching-designation test
     stay green under both, which is what they are for.
-* **Mutation, eight of them, through the repository's own instrument.**
+* **Mutation, ten of them, through the repository's own instrument.**
   `python3 tools/mutation_check.py software/c2/server.py
-  software.tests.test_operator_shell <spec>` — `baseline green (436
-  tests)`, then `8 caught, 0 survived, 0 patterns missing, 0 with no
-  verdict`, then `baseline still green`. One per item where the item has
-  page code to mutate, and four for item 4:
+  software.tests.test_operator_shell <spec>` — `baseline green`, every
+  one `caught`, `0 survived, 0 patterns missing, 0 with no verdict`,
+  `baseline still green`. Eight in one spec over the finished tree and
+  two more for the guard's own shape:
 
   | Mutation | Verdict |
   |---|---|
   | 2 — the idle redraw ignores an open menu | caught |
+  | 2b — the guard holds the write back while **anything** has focus | caught, by `..._a_session_that_ended_still_has_its_terminal_disposed` alone |
+  | 2c — the guard ignores focus and holds the write back whenever a list exists | caught, five times over |
   | 3 — the put-back writes the list's value back whatever it is | caught |
   | 4a — `opshellOpen` also refuses the placeholder's label | caught |
   | 4b — the put-back skips a pick that reads like the placeholder | caught |
@@ -259,31 +291,33 @@ and still true; the still count the README badge carries is unchanged.
   | 5b — a mismatched id keeps the name instead of counting as not in the fleet | caught |
 
 * **Unit, locally, Python 3.9.6.** The whole suite,
-  `python3 -m unittest discover -s software/tests -t . -v` — **6344
-  tests, OK, 3 skipped**. 6334 before this round, +10 for its tests. Each
-  of the three skips is a property of this host and none is new: no
-  `setsid(1)`, and twice no bash-completion.
+  `python3 -m unittest discover -s software/tests -t . -v` — **6345
+  tests, OK, 3 skipped**, run against this branch's tip rather than an
+  earlier tree. 6334 before this round, +11 for its tests. Each of the
+  three skips is a property of this host and none is new: no `setsid(1)`,
+  and twice no bash-completion.
 * **`test_status_quo` green**, inside that run and again on its own — 19
   tests, OK — including the four pre-existing suites it re-runs in one
   process, which is where a round's interference between modules shows.
 * **Linux CI is the authoritative run**, for the reason `ci.yml` gives
   about itself: two of four defects in an earlier round could not surface
-  on macOS at all. Both jobs green on both pushes, with **6344 tests, OK,
-  and nothing skipped** on that host:
+  on macOS at all. Both jobs green on every push, with **nothing
+  skipped** on that host:
 
   | Run | Commit | suite (python 3.9, linux) | end-to-end lab (docker, linux) |
   |---|---|---|---|
-  | 48828308596 | `2ae4db3`, the last commit carrying anything but prose | 14m16s, 6344 OK | 3m30s |
-  | 48832202285 | `13e4e91`, this document | 15m21s, 6344 OK | 3m30s |
-  | 48835543057 | `7cc0e4d`, the commit that first named these runs | 15m39s, 6344 OK | 3m33s |
+  | 48828308596 | `2ae4db3` | 14m16s, 6344 OK | 3m30s |
+  | 48832202285 | `13e4e91` | 15m21s, 6344 OK | 3m30s |
+  | 48835543057 | `7cc0e4d` | 15m39s, 6344 OK | 3m33s |
+  | 48838939505 | `c3ab332` | 14m08s, 6344 OK | 3m27s |
+  | 48847527030 | `ebd0416`, the last commit carrying anything but prose | 16m04s, **6345 OK** | 3m36s |
 
   The three skips the local run reports are zero there, which is the
-  measurement that made this job authoritative in the first place. Every
-  push on this branch got its own run and all of them are green; the one
+  measurement that made this job authoritative in the first place. The run
   for the commit carrying this table is named in the branch's merge
   message, because a table cannot name the run of the commit that adds
   it.
-* **Ten tests added, none removed**, and the placeholder test rewritten
+* **Eleven tests added, none removed**, and the placeholder test rewritten
   in place.
 * **No new dependency.** Neither requirements file is touched, and the
   promises this round was not allowed to spend were measured rather than
