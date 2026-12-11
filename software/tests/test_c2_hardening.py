@@ -3342,5 +3342,282 @@ class TestTheTwelveBodyReadersUseTheHelper(unittest.TestCase):
             self.assertEqual(sum(name in f for f in faults), 2, faults)
 
 
+class TestOnlyOneRouteReachesTheWholeFleet(unittest.TestCase):
+    """Exactly one function both enumerates the fleet and queues work on it.
+
+    The round that closed the body readers had a determination in it, not
+    only a fix: which of the twelve `_json_object()` routes has an effect
+    that reaches every agent, so that an empty body must not be read there
+    as "all". The answer was one -- `api_c2_profile_push` -- and it was
+    reached by reading twelve route bodies by hand, which is exactly the
+    kind of answer that rots. This holds it.
+
+    Why these two properties and not the route list: a route is fleet-wide
+    when it decides *for itself* which agents it acts on by taking all of
+    them, and then acts. `api_create_task` and
+    `api_tunnel_endpoint_action` queue work too, but on an agent the
+    request names; `api_agents`, `opshell_state` and the beacon handlers
+    read the whole fleet but queue nothing. Only the intersection can turn
+    a body that says nothing into an instruction to every implant.
+
+    A second route in that intersection is a second place where "nothing"
+    could come to mean "everything". This check fails when one appears, so
+    the reader who adds it decides that question rather than inheriting a
+    silent default -- and the message says so.
+    """
+
+    SERVER = Path("software") / "c2" / "server.py"
+    # Measured from the source, not assumed. `_load_state` is deliberately
+    # absent: it enumerates the fleet and *creates* each agent's empty
+    # queue, which is not queueing work, and the `.append` test below is
+    # what tells the two apart.
+    FLEET_WIDE = {"api_c2_profile_push"}
+    QUEUEING = {"api_c2_profile_push", "api_create_task",
+                "api_tunnel_endpoint_action"}
+
+    @staticmethod
+    def _reads_the_fleet(node):
+        """`agents.keys()`, `list(agents)`, `for x in agents` and kin.
+
+        Not `x in agents`: a membership test asks about one agent and is
+        what a route naming its agent does.
+        """
+        if (isinstance(node, ast.Attribute)
+                and node.attr in {"keys", "items", "values"}
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "agents"):
+            return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in {"list", "set", "tuple", "sorted"}
+                and node.args and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "agents"):
+            return True
+        return (isinstance(node, ast.For) and isinstance(node.iter, ast.Name)
+                and node.iter.id == "agents")
+
+    @staticmethod
+    def _queues_a_task(node):
+        """`<something naming task_queues>.append(...)`.
+
+        The receiver is dumped rather than matched shape by shape, so
+        `task_queues[x].append`, `task_queues.setdefault(x, []).append`
+        and anything else that reaches the dict all count.
+        """
+        if not (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "append"):
+            return False
+        return "task_queues" in ast.dump(node.func.value)
+
+    def _owners(self, source, predicate):
+        """Each function whose own body matches, by innermost enclosing def.
+
+        `ast.walk` is breadth first, so a route is visited after the
+        `create_app` around it and its name overwrites the outer one. The
+        same trick `TestTheTwelveBodyReadersUseTheHelper` uses, and for
+        the same reason: no reliance on source order.
+        """
+        owner = {}
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for inner in ast.walk(node):
+                    if predicate(inner):
+                        owner[inner] = node.name
+        return set(owner.values())
+
+    def _fleet_wide(self, source):
+        return (self._owners(source, self._reads_the_fleet)
+                & self._owners(source, self._queues_a_task))
+
+    def test_only_the_profile_push_queues_work_on_the_whole_fleet(self):
+        self.assertEqual(
+            self._fleet_wide(self.SERVER.read_text()), self.FLEET_WIDE,
+            "a function other than %s both enumerates `agents` and queues "
+            "a task. That is a route whose effect reaches every implant, "
+            "so decide what an empty body means there before adding it to "
+            "FLEET_WIDE: `_json_object()` hands a falsy body on as `{}`, "
+            "and `push` reads such a body as a refusal rather than as "
+            "every agent. See docs/superpowers/specs/"
+            "2026-12-10-operator-body-readers-rulings.md."
+            % ", ".join(sorted(self.FLEET_WIDE)))
+
+    def test_the_routes_that_queue_any_task_at_all_are_named(self):
+        # The wider set, named so that a *new* queueing route cannot slip
+        # in unclassified: it fails here first, and the reader then says
+        # whether the agent comes from the request or from the fleet.
+        self.assertEqual(
+            self._owners(self.SERVER.read_text(), self._queues_a_task),
+            self.QUEUEING,
+            "the set of functions that queue a task has changed. Add the "
+            "new one to QUEUEING, and to FLEET_WIDE as well if it takes "
+            "its agents from `agents` rather than from the request.")
+
+    def test_loading_state_enumerates_the_fleet_and_queues_nothing(self):
+        # The one function the intersection would catch by accident. It
+        # walks every agent and gives each an empty queue; a `.append`
+        # there would be work nobody asked for, queued at startup.
+        source = self.SERVER.read_text()
+        self.assertIn("_load_state",
+                      self._owners(source, self._reads_the_fleet))
+        self.assertNotIn("_load_state",
+                         self._owners(source, self._queues_a_task))
+
+    def test_the_check_finds_a_second_fleet_wide_queue_when_there_is_one(self):
+        # A guard that cannot fail is not a guard. Three shapes of a
+        # second fleet-wide route, each the way one would really be
+        # written, and one near miss that must stay out: a route that
+        # queues on the agent its caller names.
+        def source(body):
+            return ("def create_app():\n"
+                    "    def api_new_thing():\n" + body)
+        for label, body in (
+                ("keys()", "        for aid in agents.keys():\n"
+                           "            task_queues[aid].append(task)\n"),
+                ("list()", "        for aid in list(agents):\n"
+                           "            task_queues.setdefault(aid, [])"
+                           ".append(task)\n"),
+                ("for over the dict", "        for aid in agents:\n"
+                                      "            task_queues[aid]"
+                                      ".append(task)\n")):
+            with self.subTest(shape=label):
+                self.assertEqual(self._fleet_wide(source(body)),
+                                 {"api_new_thing"}, label)
+        named = source("        if agent_id not in agents:\n"
+                       "            return 404\n"
+                       "        task_queues[agent_id].append(task)\n")
+        self.assertEqual(self._fleet_wide(named), set(),
+                         "a route queueing on the agent the request names "
+                         "is not fleet-wide, and this check must not say "
+                         "it is")
+
+
+class TestEveryOperatorBodyReaderIsGuarded(unittest.TestCase):
+    """Every function that reads a request body checks what it got.
+
+    The error class this round closed was one line long and came in two
+    forms: `request.get_json(silent=True) or {}` followed by `.get`, and
+    `request.json` followed by `.get`. Twelve routes were converted to
+    `_json_object()` and the thirteenth was guarded where it stands. What
+    none of that prevents is a *fourteenth* reader, written next year, with
+    neither -- which is the same defect arriving the same way.
+
+    So: a function that reads a body either hands it to `_json_object()`
+    or calls `isinstance` on what it got. Coarse on purpose, and it is
+    worth saying what it does not prove -- that the guard is the *right*
+    one, in the right place, on the right value. That is what the route
+    tests are for, in `test_c2_server.py` and `test_operator_shell.py`.
+    What this proves is that a new reader cannot be written with no check
+    at all and go unnoticed.
+
+    One exemption, by name and with its reason, because an exemption
+    nobody has to justify is a hole: `beacon_handler` is the beacon
+    socket, not the operator interface. Its body is an encrypted envelope
+    and its `except Exception` answers every malformed shape with the
+    cover reply -- pinned by
+    `TestProtocolEdgeCases.test_a_body_that_is_not_an_object_is_the_cover
+    _reply`, so this exemption rests on a measurement rather than on this
+    sentence.
+    """
+
+    SERVER = Path("software") / "c2" / "server.py"
+    EXEMPT = {
+        "beacon_handler": "the beacon socket, not the operator interface: "
+                          "the body is an encrypted envelope and the "
+                          "handler's own `except Exception` answers a "
+                          "malformed one with the cover reply",
+    }
+
+    @staticmethod
+    def _reads_a_body(node):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get_json"):
+            return True
+        return (isinstance(node, ast.Attribute) and node.attr == "json"
+                and isinstance(node.value, ast.Name)
+                and node.value.id == "request")
+
+    @staticmethod
+    def _checks_a_type(node):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            return False
+        return node.func.id in {"isinstance", "_json_object"}
+
+    def _innermost(self, source, predicate):
+        """Each function whose own body matches, by innermost enclosing def.
+
+        Innermost matters more here than anywhere: every route lives
+        inside `create_app`, so attributing outwards would credit one
+        route's `isinstance` to another route's missing one.
+        """
+        owner = {}
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for inner in ast.walk(node):
+                    if predicate(inner):
+                        owner[inner] = node.name
+        return set(owner.values())
+
+    def _unguarded(self, source):
+        readers = self._innermost(source, self._reads_a_body)
+        checked = self._innermost(source, self._checks_a_type)
+        return sorted(readers - checked - set(self.EXEMPT))
+
+    def test_every_body_reader_checks_what_it_got(self):
+        self.assertEqual(
+            self._unguarded(self.SERVER.read_text()), [],
+            "a function reads a request body and never checks its type. "
+            "`get_json(silent=True)` only turns unparseable JSON into "
+            "None; `[1]`, `\"x\"` and `7` parse and meet `.get`, which is "
+            "a 500 for a request that is merely malformed. Read the body "
+            "through `_json_object()`, or guard the access where it "
+            "stands if the route needs `request.json` to keep raising -- "
+            "`api_create_task` is the worked example, and "
+            "docs/superpowers/specs/"
+            "2026-12-10-operator-body-readers-rulings.md says why.")
+
+    def test_the_readers_this_file_knows_about_are_the_ones_in_it(self):
+        # Named, so that a new reader is a decision rather than a silent
+        # addition -- and so that this check cannot quietly end up
+        # guarding nothing if the readers are refactored away.
+        self.assertEqual(
+            self._innermost(self.SERVER.read_text(), self._reads_a_body),
+            {"_json_object", "api_create_task", "api_scan_save",
+             "api_listener_create", "api_tunnel_create", "beacon_handler"},
+            "the set of functions reading a request body has changed. A "
+            "new one belongs in this set, and must either call "
+            "`_json_object()` or check the type it got.")
+
+    def test_each_exemption_carries_a_reason(self):
+        for name, reason in self.EXEMPT.items():
+            with self.subTest(exempt=name):
+                self.assertTrue(reason.strip(),
+                                "%s is exempt with no reason given" % name)
+                self.assertGreater(len(reason), 40, name)
+
+    def test_the_check_finds_an_unguarded_reader_when_there_is_one(self):
+        # A guard that cannot fail is not a guard. Both shapes of the
+        # defect, and the two ways out of it, on source the check has
+        # never seen.
+        def route(body):
+            return "def create_app():\n    def api_new_thing():\n" + body
+        for label, body in (
+                ("get_json", "        body = request.get_json(silent=True)"
+                             " or {}\n        return body.get('x')\n"),
+                ("request.json", "        body = request.json\n"
+                                 "        return body.get('x')\n")):
+            with self.subTest(shape=label):
+                self.assertEqual(self._unguarded(route(body)),
+                                 ["api_new_thing"], label)
+        for label, body in (
+                ("the helper", "        body = _json_object()\n"
+                               "        return body.get('x')\n"),
+                ("a guard in place", "        body = request.json\n"
+                                     "        if not isinstance(body, dict):"
+                                     "\n            return 400\n"
+                                     "        return body.get('x')\n")):
+            with self.subTest(shape=label):
+                self.assertEqual(self._unguarded(route(body)), [], label)
+
+
 if __name__ == "__main__":
     unittest.main()

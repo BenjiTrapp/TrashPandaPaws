@@ -46,6 +46,7 @@ repository rather than taken on trust. `NOT_AN_OBJECT` is
 | `api_c2_profile_push` | `NOT_AN_OBJECT` | 400 before acting, and `task_queues == {}` asserted after the loop over every route | `TestHowNineRoutesReadABodyThatIsNotAnObject.test_each_route_answers_400_and_logs_no_traceback` |
 | `api_c2_profile_push` | `agent_ids` as `[]`, `"raccoon-1"`, `{"raccoon-1": true}`, `7`, `[{"a": 1}]`, `["raccoon-1", 2]`, `["raccoon-1", ""]` | 400, nothing queued, no traceback — two of those answered 500 and one answered 200 with a count of 0 | `…test_an_empty_or_misshapen_agent_ids_reaches_no_agent` |
 | `api_c2_profile_push` | `all: true`; `all: true` with `agent_ids`; `all` as `"yes"`, `"true"`, `"false"`, `1`, `[1]`, `{}`; `agent_ids` naming one agent and one stranger; an empty fleet; no saved profile | the fleet; the *not both* refusal; a refusal for each loose value; only the named agent; 200 with a count of 0; the profile refusal first | the remaining seven tests of `TestTheFleetWidePushNamesItsScope` |
+| `beacon_handler`, the other socket | `[1]`, `"x"`, `7`, `[]`, `0`, `""`, `false`, `null` | 200 and the cover reply, unchanged — the measurement the guard's one exemption rests on | `TestProtocolEdgeCases.test_a_body_that_is_not_an_object_is_the_cover_reply` |
 
 ## 1. The thirteenth reader keeps its reader
 
@@ -94,7 +95,9 @@ benefit; what was missing was the proof, and that is what the table is.
 ## 3. The decision: a fleet-wide push names the agents it reaches
 
 **Which of the twelve reach the fleet.** One. Read route by route, this is
-what an empty body means at each, and what the route's effect reaches:
+what an empty body means at each, and what the route's effect reaches —
+and the reading is held by a test rather than by this table alone
+(`TestOnlyOneRouteReachesTheWholeFleet`, below):
 
 | Route | An empty body means | Reaches |
 |---|---|---|
@@ -150,10 +153,22 @@ the fleet; both now send `{all:true}`, and
 `test_every_push_in_the_interface_names_its_scope` reads the page's call
 sites so a body naming no scope cannot come back unnoticed.
 
-**Where the next reader finds this.** Three places, deliberately: the
+**Where the next reader finds this.** Four places, deliberately: the
 `_json_object()` docstring, which is where the falsy-body rule is written
 and now says which single route could not live with it; the comment at
-`push`'s own scope check; and this document.
+`push`'s own scope check; this document; and — because the route-by-route
+reading above is the kind of answer that rots —
+`TestOnlyOneRouteReachesTheWholeFleet` in `test_c2_hardening.py`, which
+holds the determination itself: the only function in `server.py` that
+both enumerates `agents` and appends to a `task_queues` entry is
+`api_c2_profile_push`. A second one fails that check with a message
+naming the decision to make, so "nothing means everything" cannot come
+back by default in a route nobody classified. `_load_state` is the near
+miss the check has to exclude and does: it enumerates the fleet and
+creates each agent's empty queue, which is not queueing work.
+`api_create_task` and `api_tunnel_endpoint_action` queue work on an agent
+the *request* names, and are named in the wider set so that a new
+queueing route is red until someone says which kind it is.
 
 **What was not changed, and why.** The other eleven readers keep their
 reading of a falsy body as `{}`. Only a *truthy* non-object ever crashed
@@ -170,40 +185,51 @@ not an operator route.
 
 * **Unit, locally, Python 3.9.6:** the four modules this round touches —
   `test_c2_server`, `test_c2_hardening`, `test_c2_agent_support`,
-  `test_operator_shell` — 710 tests, OK. The first commit's state was run
+  `test_operator_shell` — 719 tests, OK. The first commit's state was run
   on its own as well: 273 tests, OK, so each commit on the branch stands
   green by itself.
 * **Whole suite, locally:** `python3 -m unittest discover -s software/tests
-  -t . -v` — 6325 tests, OK, 3 skipped, each for a property of this host
+  -t . -v` — 6334 tests, OK, 3 skipped, each for a property of this host
   (no `setsid(1)`, no bash-completion) and none of them new. 6310 before
-  this round, +15 for this round's tests.
-* **Linux CI, the authoritative run** for the reason `ci.yml` gives about
-  itself — two of four defects in an earlier round could not surface on
-  macOS at all: run **48613624967** on **168cf41**, both jobs green,
-  *suite (python 3.9, linux)* **6325 tests, OK, nothing skipped** and
-  *end-to-end lab (docker, linux)* green. `168cf41` is the last commit
-  carrying code; anything after it on this branch is prose. The three
-  code commits before it were each pushed and each got a green CI run of
-  their own — 48603468344 on `4d8af71`, 48607153558 on `4e47fc1`.
+  this round, +24 for this round's tests.
+* **Linux CI is the authoritative run**, for the reason `ci.yml` gives
+  about itself: two of four defects in an earlier round could not surface
+  on macOS at all. Every commit on this branch was pushed and measured,
+  not one of them — 48603468344 on `4d8af71`, 48607153558 on `4e47fc1`,
+  48613624967 on `168cf41` (6325 tests, OK, **nothing skipped** on that
+  host), 48626721174 on `a004379`, each with both jobs green: *suite
+  (python 3.9, linux)* and *end-to-end lab (docker, linux)*. The run for
+  this branch's last commit is named in the commit that adds it.
 * **`test_status_quo` green**, including the four pre-existing suites it
   re-runs in one process, which is where this round's only real failure
   surfaced — see the trap below.
 * **No new dependency.** Neither requirements file is touched, and no
   endpoint was added or removed.
-* **Mutation, nine in all, and every one re-run against the branch's
+* **Mutation, ten in all, and every one re-run against the branch's
   final tree.** The three in § 2 — the helper reverted in
   `api_opshell_open`, the `isinstance` guard dropped from
   `opshell_target()`, the old `(… or "").strip()` line taken back in
-  `api_opshell_close` — and six on this round's own code: the task
+  `api_opshell_close` — and seven on this round's own code: the task
   route's guard removed (eight subtests fail), its reader swapped for the
   silent one (the three framework answers become 200 and a task is
   queued), the push's `if not agent_ids: list(agents.keys())` put back
   (eight subtests), `all` read for truthiness instead of `is True` (five
   subtests), the string check dropped from `agent_ids` (three subtests,
   one of them the 500), the profile check moved behind the scope check
-  (two subtests), and the *not both* refusal widened to any `all` at all
-  (four subtests). Each failure is the test the row above says should
-  catch it, and no other.
+  (two subtests), the *not both* refusal widened to any `all` at all
+  (four subtests), and a second fleet-wide route — `/api/server/
+  sleep-all`, queueing a `sleep` over `agents.keys()` — added to
+  `server.py`, which turns the determination check red by name and tells
+  the reader what to decide. Each failure is the test the row above says
+  should catch it, and no other.
+* **Two more mutations, for the two guards written after the fix:** the
+  `isinstance(data, list)` check taken out of `api_scan_save`, which
+  `TestEveryOperatorBodyReaderIsGuarded` then names as an unguarded
+  reader; and `beacon_handler`'s `except Exception` narrowed to
+  `except ValueError`, after which the beacon socket's cover-reply test
+  errors with exactly the `AttributeError: 'list' object has no attribute
+  'values'` and `TypeError: argument of type 'int' is not iterable` that
+  the exemption's reason says that clause absorbs. Twelve in all.
 * **A trap worth naming, for the next person who mutates a file here.**
   One of those mutations — the profile check moved behind the scope check
   — moved two lines without changing the file's byte count, and restoring
@@ -220,13 +246,6 @@ not an operator route.
 
 ## What this round leaves open
 
-* **A structural guard for the thirteenth reader.** The twelve are held by
-  an AST check; `api_create_task` is held only by its behaviour tests —
-  which do catch a swapped reader, by way of the framework's three
-  answers, but would not notice a *new* route written with `request.json`
-  and no guard. A check that every operator route reading a body either
-  calls the helper or guards the type before `.get` is the generalisation,
-  and it was not written here.
 * **`{"agent_ids": ["name", 2]}` is refused whole rather than per item.**
   A list with one bad item names no agents at all. The alternative —
   push to the names it can read and report the rest — is a partial action
@@ -238,3 +257,13 @@ not an operator route.
   convenience rests on the reading that a fleet-wide reconfiguration
   deserves a word in the request, not on a count of operator requests.
   Counting it needs a deployment.
+* **Closed, where an earlier version of this document left it open:** the
+  structural guard for readers outside the twelve.
+  `TestEveryOperatorBodyReaderIsGuarded` now holds every function in
+  `server.py` that reads a request body to one of two things — the helper,
+  or an `isinstance` on what it got — with the six readers named and one
+  exemption, `beacon_handler`, whose reason is itself pinned by a route
+  test rather than by a sentence. It is coarse by design and says so: it
+  proves a check exists, not that the check is right, which is what the
+  route tests are for. A fourteenth reader written with neither is red
+  before it is reviewed, and that was the gap.

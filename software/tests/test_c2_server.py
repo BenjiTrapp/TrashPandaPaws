@@ -439,6 +439,25 @@ class TestProtocolEdgeCases(ServerTestBase):
         r = self.client.post("/any/path", data="{}", content_type="application/json")
         self.assertEqual(r.status_code, 200)
 
+    def test_a_body_that_is_not_an_object_is_the_cover_reply(self):
+        # The other socket's half of the error class that closed the
+        # operator interface's twelve readers, pinned here because
+        # `TestEveryOperatorBodyReaderIsGuarded` in `test_c2_hardening.py`
+        # exempts `beacon_handler` from the guard it applies to the rest,
+        # and an exemption has to rest on something that is measured.
+        #
+        # Nothing about this socket changes, and that is the point: the
+        # handler's own `except Exception` is what makes it safe --
+        # `crypto.unwrap` meets `[1]` with `.values()` and `7` with `in`
+        # -- and both land in the cover reply an unauthenticated scanner
+        # gets. The falsy five never reach `unwrap` at all.
+        for data in ("[1]", '"x"', "7", "[]", "0", '""', "false", "null"):
+            with self.subTest(data=data):
+                r = self.client.post("/beacon", data=data,
+                                     content_type="application/json")
+                self.assertEqual(r.status_code, 200, data)
+                self.assertEqual(r.get_json()["status"], "ok", data)
+
     def test_deep_evasive_url(self):
         _reset_server_state()
         resp = self._beacon_post("/api/v2/telemetry/events/submit?_t=123&sid=999", {
