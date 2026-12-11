@@ -197,9 +197,10 @@ not an operator route.
   on macOS at all. Every commit on this branch was pushed and measured,
   not one of them — 48603468344 on `4d8af71`, 48607153558 on `4e47fc1`,
   48613624967 on `168cf41` (6325 tests, OK, **nothing skipped** on that
-  host), 48626721174 on `a004379`, each with both jobs green: *suite
-  (python 3.9, linux)* and *end-to-end lab (docker, linux)*. The run for
-  this branch's last commit is named in the commit that adds it.
+  host), 48626721174 on `a004379`, and **48784682922 on `236874c`** —
+  6334 tests, OK, nothing skipped — each with both jobs green: *suite
+  (python 3.9, linux)* and *end-to-end lab (docker, linux)*. `236874c` is
+  the branch's last commit carrying anything but prose.
 * **`test_status_quo` green**, including the four pre-existing suites it
   re-runs in one process, which is where this round's only real failure
   surfaced — see the trap below.
