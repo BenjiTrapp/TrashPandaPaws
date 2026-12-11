@@ -13425,6 +13425,22 @@ let opshellSeen = null;
 // unconditionally, so a stale value would not be drawn empty -- the
 // resets keep the invariant and nothing observable depends on them yet.
 let opshellDockHtml = "";
+// `state.target` as the render that drew the list now in the page had it.
+// The put-back in `opshellPoll` has to tell an operator's pick from the
+// markup's own preselection, and reading the list cannot: both are just a
+// value. This is the one difference between them -- a value that is still
+// what the last render selected was put there by that render, not by
+// anyone -- so the put-back is made conditional on it. Without it a tab
+// nobody had touched held the designation it had been drawn with on every
+// tick, while the strip beside the list, which is drawn fresh, named the
+// one another tab had since made: one view naming two devices, with Open
+// acting on the list.
+//
+// Written only beside the write it describes, so a tick whose redraw was
+// suppressed leaves it naming what is still in the page. `""` and not
+// null, because that is what the list's value is when the placeholder is
+// the selected option, and the two are compared.
+let opshellDrawnTarget = "";
 // Where this tab remembers the session it is holding, so a reload can put
 // the card back instead of leaving a live root shell on the device with
 // nothing on screen. `sessionStorage` and not `localStorage`: it is per
@@ -14106,12 +14122,20 @@ async function opshellPoll(){
     // the designation and Open acted on a device nobody had just named.
     // Put back after the write rather than drawn into it, so the markup
     // stays what `opshellRender` says it is.
+    //
+    // A *pick*, which is why the value is weighed against what the last
+    // render selected rather than put back whatever it is: a value equal
+    // to that is one the markup chose, nobody picked it, and putting it
+    // back held a designation another tab had already changed -- against
+    // a strip, drawn fresh on the same tick, that named the new one.
     const was = document.getElementById("opshell-agent");
     const picked = was ? was.value : "";
+    const chosen = picked && picked !== opshellDrawnTarget ? picked : "";
     body.innerHTML = opshellRender(state);
+    opshellDrawnTarget = state.target || "";
     const pick = document.getElementById("opshell-agent");
-    if(pick && picked && (state.candidates || []).includes(picked)){
-      pick.value = picked;
+    if(pick && chosen && (state.candidates || []).includes(chosen)){
+      pick.value = chosen;
     }
   } else if(opshellAttached) {
     // The body is not redrawn under an attached terminal, so everything

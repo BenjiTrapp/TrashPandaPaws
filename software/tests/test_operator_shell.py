@@ -7814,6 +7814,65 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
             % (json.dumps(before), json.dumps(after)))
         self.assertEqual(got["value"], "parrot")
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_designation_made_in_another_tab_is_not_held_off_by_the_markup(self):
+        # The narrow return of the strip/selection contradiction the pick's
+        # own test was written against. The put-back could not tell an
+        # operator's pick from the markup's own preselection: it read the
+        # list and wrote it back whatever it was, so a tab nobody had
+        # touched held the designation it was drawn with on every tick --
+        # while the strip, which is drawn fresh, named the new one. The
+        # operator then read one device in the strip and another in the
+        # list, and Open acted on the list.
+        before = {"state": "idle", "channel": "closed",
+                  "candidates": self.FLEET, "target": "parrot"}
+        after = dict(before, target="badger")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "const drawn = els['opshell-agent'].value;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({drawn,"
+               " value: els['opshell-agent'].value,"
+               " html: body.innerHTML}));")
+            % (json.dumps(before), json.dumps(after)))
+        # The first tick draws the old designation and nobody touches it.
+        self.assertEqual(got["drawn"], "parrot")
+        self.assertEqual(got["value"], "badger",
+                         "the tick held the designation it was drawn with")
+        # And the two halves of the view agree about which device that is.
+        self.assertIn('<option value="badger" selected>', got["html"])
+        self.assertIn('<span class="opshell-who">badger</span>', got["html"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_pick_outlives_a_designation_made_in_another_tab(self):
+        # The boundary of the line above: narrowing the put-back to a value
+        # that is *not* the last render's designation must not narrow it to
+        # nothing. The operator picked a third device, and neither the old
+        # designation nor the new one may take that back.
+        before = {"state": "idle", "channel": "closed",
+                  "candidates": self.FLEET, "target": "parrot"}
+        after = dict(before, target="badger")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "els['opshell-agent'].value = 'clumsy-raccoon';\n"
+               "await opshellPoll();\n"
+               "const kept = els['opshell-agent'].value;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({kept,"
+               " value: els['opshell-agent'].value}));")
+            % (json.dumps(before), json.dumps(after), json.dumps(after)))
+        self.assertEqual(got["kept"], "clumsy-raccoon",
+                         "the pick was taken back by the new designation")
+        self.assertEqual(got["value"], "clumsy-raccoon",
+                         "the pick was taken back on the tick after")
+
     # The device list, with the operator in it. `document.activeElement` is
     # how a browser says so: there is no API that reports whether a
     # `<select>`'s list is dropped down, and an open list is always on the
