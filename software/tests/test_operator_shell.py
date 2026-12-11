@@ -7743,13 +7743,62 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_placeholder_is_told_by_its_empty_value_not_its_label(self):
-        # Names are the server's own `raccoon-<word>` (`_assign_name`), not
-        # hostnames, so only a hand-edited `state.json` holds this one --
-        # which is why the placeholder is told by its value, not its label.
-        html = self.render(state="idle", channel="closed",
-                           candidates=["choose a device"])
-        self.assertEqual(html.count('<option value="">'), 1, html)
-        self.assertIn('<option value="choose a device">', html)
+        """A device whose name is the placeholder's words is still a device.
+
+        Names are the server's own `raccoon-<word>` (`_assign_name`), not
+        hostnames, so only a hand-edited `state.json` puts this one in the
+        fleet -- and that is exactly why the two places that read the list
+        must weigh its *value*. The markup half of this (one empty value,
+        and the device drawn with its own) was all this test held, and it
+        was a duplicate: `..._offers_nothing_to_open` and
+        `..._is_selected_and_gets_no_placeholder` fail on every mutation of
+        the picker that this one did, except a hand-written label
+        comparison in code that has none.
+
+        So it reaches the two readers instead. Both tell "nothing chosen"
+        from "a device" by the emptiness of the value, and both could have
+        been spelled with the label the operator can see -- measured
+        against the whole module, those two spellings survived it:
+
+          `opshellOpen`  `if(pick && (!agent || agent === "choose a
+                         device"))` -- the device is refused and nothing
+                         is posted
+          `opshellPoll`  `picked !== "choose a device" && picked !==
+                         opshellDrawnTarget` -- the pick is dropped and
+                         the list falls back to the placeholder
+        """
+        fleet = ["choose a device", "parrot"]
+        idle = {"state": "idle", "channel": "closed", "candidates": fleet}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("els['opshell-refused'] = el('opshell-refused');\n"
+               "body.innerHTML = opshellRender(%s);\n"
+               "const html = body.innerHTML;\n"
+               # The operator picks the device, and a tick goes by.
+               "els['opshell-agent'].value = 'choose a device';\n"
+               "replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:{session:'s'}}];\n"
+               "await opshellPoll();\n"
+               "const kept = els['opshell-agent'].value;\n"
+               "const opened = await opshellOpen();\n"
+               "console.log(JSON.stringify({html, kept, opened,"
+               " posted: posted.filter(p => p.method === 'POST')"
+               ".map(p => p.body),"
+               " refused: els['opshell-refused'].innerHTML}));")
+            % (json.dumps(idle), json.dumps(idle)))
+        # The markup: one empty value, and the device drawn with its own.
+        self.assertEqual(got["html"].count('<option value="">'), 1,
+                         got["html"])
+        self.assertIn('<option value="choose a device">', got["html"])
+        # The poll keeps it, rather than reading it as nothing chosen.
+        self.assertEqual(got["kept"], "choose a device",
+                         "the tick read the pick as the placeholder")
+        # And Open acts on it, naming it, rather than refusing.
+        self.assertTrue(got["opened"], got["refused"])
+        self.assertEqual(got["posted"],
+                         [json.dumps({"agent": "choose a device"},
+                                     separators=(",", ":"))])
+        self.assertEqual(got["refused"], "")
 
     # What a browser does with a `<select>` drawn into `#opshell-body`: the
     # write destroys the old one, and the new one holds the value the markup
