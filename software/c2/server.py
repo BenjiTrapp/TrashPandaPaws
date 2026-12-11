@@ -14093,6 +14093,17 @@ async function opshellPoll(){
   // The write is held back and nothing else is: the fetch above and the
   // reschedule at the end of this function are the claim's heartbeat, and a
   // poll that stops asking stops holding the channel.
+  //
+  // The `dispose()` below is inside the held-back branch, and that cannot
+  // strand a terminal over a detached node -- the defect that dispose was
+  // added for. `opshellTerm` is set in one place, `opshellAttach`, which
+  // needs `#opshell-term`; that node is only in the live markup, which
+  // carries no picker. So a picker in the page means a redraw has already
+  // run, and that redraw disposed. `opshellEndSession` clears
+  // `opshellAttached` while the live markup is still up, so the first tick
+  // after a session ends finds no `#opshell-agent`, suppresses nothing and
+  // disposes. A future render that drew a picker beside a terminal would
+  // break that, which is the one thing to check before writing one.
   const openList = !opshellAttached && document.getElementById("opshell-agent");
   const inTheMenu = !!openList && document.activeElement === openList
     // Except on the way into a session, which wins over any menu. The

@@ -8232,6 +8232,54 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
         self.assertIn('id="opshell-term"', got["html"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_session_that_ended_still_has_its_terminal_disposed(self):
+        """The one thing the held-back write could have stranded.
+
+        `dispose()` sits inside the branch the open-menu guard holds back,
+        and it is the fix for a terminal left non-null over a node that no
+        longer exists -- which broke the End button's refusal, a refusal
+        that arrived while parked, and leaked an xterm per open-end-open
+        cycle. It cannot be stranded, because `opshellTerm` is set only by
+        `opshellAttach`, which needs `#opshell-term`, and that node is only
+        in the live markup, which carries no picker: a picker in the page
+        means a redraw already ran and disposed.
+
+        This is the reachable half of that argument. `opshellEndSession`
+        clears `opshellAttached` while the live markup is still up, so the
+        next tick finds no `#opshell-agent` whatever the operator's hands
+        were on -- the terminal itself, here. A guard written as "do not
+        redraw while anything has focus" passes every other test in this
+        file and fails this one.
+        """
+        live = {"state": "live", "channel": "open", "host": "pi",
+                "candidates": self.FLEET, "target": "parrot"}
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("opshellSession = 'mine';\n"
+               "body.innerHTML = opshellRender(%s);\n"
+               # What `opshellEndSession` leaves behind: no session, not
+               # attached, and the terminal still to be taken down.
+               "opshellSession = null;\n"
+               "opshellAttached = false;\n"
+               "const term = fakeTerm();\n"
+               "opshellTerm = term;\n"
+               "document.activeElement = el('opshell-term');\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({disposed: !!term.disposed,\n"
+               " cleared: opshellTerm === null,\n"
+               " picker: !!document.getElementById('opshell-agent'),\n"
+               " html: body.innerHTML}));")
+            % (json.dumps(live), json.dumps(idle)))
+        self.assertTrue(got["disposed"],
+                        "the terminal was left alive over a detached node")
+        self.assertTrue(got["cleared"], "`opshellTerm` still points at it")
+        self.assertTrue(got["picker"],
+                        "the body was not redrawn: " + got["html"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_a_list_showing_its_placeholder_opens_nothing(self):
         # Posting `{}` from the placeholder let the server fall back to
         # whatever designation existed by then -- one another tab could
