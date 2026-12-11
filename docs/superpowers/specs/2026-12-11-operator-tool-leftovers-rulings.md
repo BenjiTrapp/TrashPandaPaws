@@ -263,12 +263,21 @@ and still true; the still count the README badge carries is unchanged.
   tests, OK, 3 skipped**. 6334 before this round, +10 for its tests. Each
   of the three skips is a property of this host and none is new: no
   `setsid(1)`, and twice no bash-completion.
-* **`test_status_quo` green**, inside that run and again on its own,
-  including the four pre-existing suites it re-runs in one process.
+* **`test_status_quo` green**, inside that run and again on its own — 19
+  tests, OK — including the four pre-existing suites it re-runs in one
+  process, which is where a round's interference between modules shows.
 * **Linux CI is the authoritative run**, for the reason `ci.yml` gives
   about itself: two of four defects in an earlier round could not surface
-  on macOS at all. The branch was pushed and measured there rather than
-  taken on trust — see the run ids in the branch's merge message.
+  on macOS at all. Both jobs green on both pushes, with **6344 tests, OK,
+  and nothing skipped** on that host:
+
+  | Run | Commit | suite (python 3.9, linux) | end-to-end lab (docker, linux) |
+  |---|---|---|---|
+  | 48828308596 | `2ae4db3`, the last commit carrying anything but prose | 14m16s, 6344 OK | 3m30s |
+  | 48832202285 | `13e4e91`, the branch tip | 15m21s, 6344 OK | 3m30s |
+
+  The three skips the local run reports are zero there, which is the
+  measurement that made this job authoritative in the first place.
 * **Ten tests added, none removed**, and the placeholder test rewritten
   in place.
 * **No new dependency.** Neither requirements file is touched, no route
