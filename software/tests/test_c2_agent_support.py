@@ -198,7 +198,10 @@ class TestTaskLanes(ServerTestBase):
     def test_c2_profile_push_task_is_an_operator_task(self):
         self._register_agent()
         with mock.patch.object(srv, "_active_c2_profile", {"mode": "x"}):
-            self._operator_post("/api/server/c2-profile/push", {})
+            # `{"all": True}`, not `{}`: the route refuses a body that
+            # names no scope, so the fleet-wide push says the word. See
+            # `TestTheFleetWidePushNamesItsScope` in test_c2_server.py.
+            self._operator_post("/api/server/c2-profile/push", {"all": True})
         self.assertEqual(task_queues[self.aid][0]["lane"], "operator")
 
     def test_task_without_lane_key_cannot_break_checkin(self):

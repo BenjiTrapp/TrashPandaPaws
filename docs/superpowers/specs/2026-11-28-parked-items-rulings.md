@@ -508,6 +508,16 @@ Section 9 ruled the parked items. Six deferred minors remained:
   mutation: `_json_object` refusing a falsy body instead of reading it as
   empty fails all ten routes, forty subtests, the four new ones among
   them.
+
+  **Amended 2026-12-10:** the reason given for `push` no longer holds,
+  because the behaviour behind it was changed on purpose. An empty body
+  there is refused rather than read as the whole fleet, and `push` stays
+  out of *this* test for a different reason: the equivalence only exists
+  with a profile saved, and this class saves none, so every shape would be
+  equal at the profile check without reaching the scope one. The five
+  shapes are tested against a saved profile in
+  `TestTheFleetWidePushNamesItsScope`. See
+  [`2026-12-10-operator-body-readers-rulings.md`](2026-12-10-operator-body-readers-rulings.md).
 - **Ruled: `test_operator_shell.py` imports helpers from
   `test_c2_server`**, coupling two modules' import side effects. Cost if
   wrong: a change to one module's import-time behaviour breaks the other
