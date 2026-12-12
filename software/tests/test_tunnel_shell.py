@@ -436,6 +436,20 @@ class ShellFrontTestCase(unittest.TestCase):
         self.root = tmp.name
         self.state_path = os.path.join(self.root, "state", "tunnel_ports.json")
         self.keys_path = os.path.join(self.root, "keys", "tunnel_keys.json")
+        # Minting a key store says so at WARNING, and this `setUp` mints a
+        # fresh one per test: 49 copies of a five-line warning in one
+        # module's output, measured. The line is right where it stands --
+        # a store that went missing strands every deployed build, and that
+        # claim is held by `test_tunnel_keys`, which asserts the warning
+        # and that a reopen does not repeat it. What is wrong is reading it
+        # 49 times here, because a warning repeated that often is a warning
+        # nobody reads, and the next real one arrives into the same noise.
+        # Silenced for this module only and put back per test, the shape
+        # `test_listeners` already uses for werkzeug's request log.
+        quiet = logging.getLogger("raccoon.tunnel.keys")
+        previous_level = quiet.level
+        quiet.setLevel(logging.ERROR)
+        self.addCleanup(quiet.setLevel, previous_level)
         self.store = KeyStore(self.keys_path)
         self.identity = "build-alpha"
         self.psk = os.urandom(32)

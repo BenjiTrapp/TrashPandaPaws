@@ -13425,6 +13425,22 @@ let opshellSeen = null;
 // unconditionally, so a stale value would not be drawn empty -- the
 // resets keep the invariant and nothing observable depends on them yet.
 let opshellDockHtml = "";
+// `state.target` as the render that drew the list now in the page had it.
+// The put-back in `opshellPoll` has to tell an operator's pick from the
+// markup's own preselection, and reading the list cannot: both are just a
+// value. This is the one difference between them -- a value that is still
+// what the last render selected was put there by that render, not by
+// anyone -- so the put-back is made conditional on it. Without it a tab
+// nobody had touched held the designation it had been drawn with on every
+// tick, while the strip beside the list, which is drawn fresh, named the
+// one another tab had since made: one view naming two devices, with Open
+// acting on the list.
+//
+// Written only beside the write it describes, so a tick whose redraw was
+// suppressed leaves it naming what is still in the page. `""` and not
+// null, because that is what the list's value is when the placeholder is
+// the selected option, and the two are compared.
+let opshellDrawnTarget = "";
 // Where this tab remembers the session it is holding, so a reload can put
 // the card back instead of leaving a live root shell on the device with
 // nothing on screen. `sessionStorage` and not `localStorage`: it is per
@@ -14059,7 +14075,46 @@ async function opshellPoll(){
       dock.innerHTML = next;
     }
   }
-  if(!opshellAttached){
+  // The device list, with the operator in it, is left standing. A browser
+  // has no API that says whether a `<select>`'s list is dropped down; what
+  // it does say is which element has focus, and a dropped-down list is
+  // always on the focused element -- so this is the nearest thing to "the
+  // menu is open" the page can read, and it covers the keyboard case too,
+  // where the arrow keys are changing the value of a list nobody can see
+  // redraw.
+  //
+  // What the redraw cost: `body.innerHTML` destroys the `<select>`, so the
+  // browser shuts the list with it. The *value* survives -- it is put back
+  // in the branch below -- but the open menu does not: it fell back to the
+  // state before it was opened, while Open went on acting on a device the
+  // list had been showing. The same argument the dock's guard above makes
+  // about its two buttons, where focus goes back to `<body>` on every write.
+  //
+  // The write is held back and nothing else is: the fetch above and the
+  // reschedule at the end of this function are the claim's heartbeat, and a
+  // poll that stops asking stops holding the channel.
+  //
+  // The `dispose()` below is inside the held-back branch, and that cannot
+  // strand a terminal over a detached node -- the defect that dispose was
+  // added for. `opshellTerm` is set in one place, `opshellAttach`, which
+  // needs `#opshell-term`; that node is only in the live markup, which
+  // carries no picker. So a picker in the page means a redraw has already
+  // run, and that redraw disposed. `opshellEndSession` clears
+  // `opshellAttached` while the live markup is still up, so the first tick
+  // after a session ends finds no `#opshell-agent`, suppresses nothing and
+  // disposes. A future render that drew a picker beside a terminal would
+  // break that, which is the one thing to check before writing one.
+  const openList = !opshellAttached && document.getElementById("opshell-agent");
+  const inTheMenu = !!openList && document.activeElement === openList
+    // Except on the way into a session, which wins over any menu. The
+    // terminal is drawn into `#opshell-term`, and only the write below puts
+    // that node in the page -- a body held back here would leave
+    // `opshellAttach` with nowhere to draw, so the operator would be
+    // reading the picker over a root shell that is up on the device, with
+    // this very poll holding the claim alive. That is the anti-goal this
+    // feature exists for, and it outranks a lost menu.
+    && !(state.state === "live" && opshellSession);
+  if(!opshellAttached && !inTheMenu){
     // The terminal goes before the node it lives in. `body.innerHTML`
     // replaces `#opshell-term`, so without this `opshellTerm` stayed
     // non-null over a DOM node that no longer existed -- and `dispose()`
@@ -14078,14 +14133,22 @@ async function opshellPoll(){
     // the designation and Open acted on a device nobody had just named.
     // Put back after the write rather than drawn into it, so the markup
     // stays what `opshellRender` says it is.
+    //
+    // A *pick*, which is why the value is weighed against what the last
+    // render selected rather than put back whatever it is: a value equal
+    // to that is one the markup chose, nobody picked it, and putting it
+    // back held a designation another tab had already changed -- against
+    // a strip, drawn fresh on the same tick, that named the new one.
     const was = document.getElementById("opshell-agent");
     const picked = was ? was.value : "";
+    const chosen = picked && picked !== opshellDrawnTarget ? picked : "";
     body.innerHTML = opshellRender(state);
+    opshellDrawnTarget = state.target || "";
     const pick = document.getElementById("opshell-agent");
-    if(pick && picked && (state.candidates || []).includes(picked)){
-      pick.value = picked;
+    if(pick && chosen && (state.candidates || []).includes(chosen)){
+      pick.value = chosen;
     }
-  } else {
+  } else if(opshellAttached) {
     // The body is not redrawn under an attached terminal, so everything
     // this view learns -- the channel going `unknown`, a queued shutdown,
     // a device that stopped calling home -- used to be invisible to

@@ -1639,6 +1639,185 @@ class TestADesignationFollowsTheDevice(_RouteCase):
                          {"agent": self.AGENT, "id": self.IMPLANT})
 
 
+class TestTheNameCounterRewinds(_RouteCase):
+    """The rewind itself, through `_assign_name` and the register path.
+
+    `TestADesignationFollowsTheDevice` builds each fleet by hand. That
+    holds `opshell_target()` against every shape it can be handed, but it
+    takes the premise on trust: that two different hosts really can be
+    given the same fleet name. Nothing in the suite showed that, and the
+    premise is the whole reason the id is on file.
+
+    It is three facts about `server.py` and no coincidence.
+    `_name_counter` is a module global that comes out of `state.json`;
+    `_save_state` is called on the scan and the result paths and **not**
+    on the register path; and `_assign_name` answers
+    `AGENT_NAMES[_name_counter % len(AGENT_NAMES)]`. So a team server that
+    registers a host and is restarted before a scan or a result lands
+    comes back with the counter it already had, and the next host to
+    register is handed the name the previous one is holding in
+    `opshell-target.json`.
+
+    What was waiting at the end of that: the picker marked the reused name
+    `selected`, the strip named it, and Open took a root shell on a device
+    nobody had pointed the view at -- with nothing anywhere saying it was
+    a different host.
+
+    Modelled, and the limits said out loud. The counter and the fleet come
+    back out of `state.json` as a fresh process would read them, and both
+    hosts arrive through the real register route rather than being written
+    into `agents`. The app object is reused, so the claim store is the same
+    one -- which is what a restart gets anyway, because `Claims.open`
+    saves the ownership record before it answers, and that file survives a
+    restart that `state.json` did not.
+    """
+
+    HOST_A = "implant-host-a"
+    HOST_B = "implant-host-b"
+
+    def register(self, implant):
+        """A host through the register route, and the name it is given.
+
+        Not `self.url(...)`: registration arrives on the agent socket, and
+        `_socket_policy` lets the beacon catch-all through there. Wrapped
+        and unwrapped, because that route speaks the beacon's envelope.
+        """
+        wrapped = self.crypto.wrap({
+            "action": "register", "id": implant, "hostname": implant,
+            "os": "Linux", "arch": "x86_64", "user": "root", "pid": 1,
+            "interval": 300, "caps": ["batch"],
+        })
+        answer = self.client().post("/r", data=json.dumps(wrapped),
+                                    content_type="application/json")
+        self.assertEqual(answer.status_code, 200)
+        body = self.crypto.unwrap(answer.get_json()) or {}
+        self.assertTrue(body.get("success"), body)
+        return body["agent_id"]
+
+    def saved(self):
+        """`_save_state`, which the scan and result paths are the callers of."""
+        self.sm._save_state(self.data_dir)
+
+    def restart(self):
+        """A fresh process over the `state.json` that was last written."""
+        self.sm.agents.clear()
+        self.sm.task_queues.clear()
+        self.sm.history.clear()
+        self.sm._load_state(self.data_dir)
+
+    def state(self):
+        answer = self.get("/api/opshell/state")
+        self.assertEqual(answer.status_code, 200)
+        return answer.get_json()
+
+    def designated_a(self):
+        """Host A registered and designated, with a save behind it and none after.
+
+        The save is the one a scan or a result would have made *before* the
+        registration, which is exactly what makes the rewind possible: it
+        is the newest `state.json` there is, and it never heard of host A.
+        """
+        self.sm.agents.clear()
+        self.sm._name_counter = 0
+        self.saved()
+        name = self.register(self.HOST_A)
+        opened = self.post(self.url("/api/opshell/open"), {"agent": name})
+        self.assertEqual(opened.status_code, 200)
+        self.assertEqual(
+            json.loads((self.data_dir / "opshell-target.json").read_text()),
+            {"agent": name, "id": self.HOST_A})
+        return name
+
+    # ── the rewind ──
+
+    def test_the_counter_rewinds_and_hands_the_name_to_the_next_host(self):
+        """The premise, measured rather than assumed.
+
+        If this is ever red because a register saves the counter, the two
+        tests below are about a hazard that no longer exists and the id on
+        file is belt beside braces -- which is worth knowing here rather
+        than deducing from a failure in the view.
+        """
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.sm._name_counter, 0,
+                         "the register path saved the counter after all")
+        self.assertEqual(self.sm.agents, {},
+                         "the restart brought host A back from state.json")
+        self.assertEqual(self.register(self.HOST_B), name,
+                         "the second host was not handed the first's name")
+        self.assertEqual(self.sm.agents[name]["id"], self.HOST_B)
+
+    def test_the_reused_name_is_not_in_the_fleet_as_far_as_the_designation_goes(self):
+        # The name is in the fleet -- it is right there in `candidates` --
+        # and the designation is not that device. That is the distinction
+        # the id makes, and without it `target` came back as the name.
+        name = self.designated_a()
+        self.restart()
+        self.register(self.HOST_B)
+        state = self.state()
+        self.assertIn(name, state["candidates"])
+        self.assertIsNone(state["target"],
+                          "the designation resolved onto the other host")
+        # Nothing designated, so the strip has no device and no reason to
+        # report: the "no longer in the fleet" sentence is about a name
+        # nobody holds, and this name is held.
+        self.assertEqual(state["channel"], "closed")
+
+    def test_the_placeholder_is_what_the_operator_gets_after_a_rewind(self):
+        # What `target: null` is worth. The list draws its placeholder and
+        # marks nothing selected, and Open with no name in the body is the
+        # placeholder's own refusal rather than a shell on host B.
+        name = self.designated_a()
+        self.restart()
+        self.register(self.HOST_B)
+        self.sm.task_queues.clear()
+        answer = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(answer.status_code, 400)
+        self.assertEqual(answer.get_json()["error"], "choose a device first")
+        self.assertEqual(self.sm.task_queues, {})
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        # The markup for that state, drawn by the page's own function.
+        html = _picker_markup(self.state())
+        self.assertIn('<option value="">choose a device</option>', html)
+        self.assertNotIn(" selected>", html)
+        self.assertIn('<option value="%s">' % name, html)
+
+    # ── and a designation that still matches is untouched ──
+
+    def test_the_same_host_registering_first_keeps_its_designation(self):
+        # The same rewind, the other registration order: host A comes back
+        # and is handed its own name again, so the id matches and nothing
+        # about this view changes.
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.register(self.HOST_A), name)
+        state = self.state()
+        self.assertEqual(state["target"], name)
+        self.sm.task_queues.clear()
+        answer = self.post(self.url("/api/opshell/open"), {})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.get_json()["target"], name)
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        html = _picker_markup(state)
+        self.assertIn('<option value="%s" selected>' % name, html)
+        self.assertNotIn('<option value="">', html)
+
+    def test_the_designation_follows_its_host_to_the_name_it_gets_instead(self):
+        # Host B took the name, then host A registered and was given the
+        # next one. The designation is host A's, so it follows the device
+        # -- through the real path, where `TestADesignationFollowsTheDevice`
+        # rebuilds the fleet by hand to say the same thing.
+        name = self.designated_a()
+        self.restart()
+        self.assertEqual(self.register(self.HOST_B), name)
+        later = self.register(self.HOST_A)
+        self.assertNotEqual(later, name)
+        self.assertEqual(self.state()["target"], later)
+
+
 class TestClosingTheChannel(_RouteCase):
     def test_close_reports_closing_and_never_closed(self):
         client, session, _ = self.raised_and_up()
@@ -3540,6 +3719,55 @@ STYLE_BLOCK = SERVER_SRC[SERVER_SRC.index("<style>")
                          + len("<style>"):SERVER_SRC.index("</style>")]
 
 
+def _js_function(name):
+    """The named JavaScript function's source, read out of the page.
+
+    Module level rather than only on `_GuiCase`, so a helper that is not a
+    test case can reach the page's own code too -- `_picker_markup` below
+    is the one that needed it. `AssertionError` on a miss, which is what a
+    test case's own `fail` raises anyway.
+    """
+    at = -1
+    for opener in ("async function %s(" % name, "function %s(" % name):
+        at = SERVER_SRC.find(opener)
+        if at >= 0:
+            break
+    if at < 0:
+        raise AssertionError("no function %s in server.py" % name)
+    depth, i, started = 0, SERVER_SRC.index("{", at), False
+    for j in range(i, len(SERVER_SRC)):
+        if SERVER_SRC[j] == "{":
+            depth, started = depth + 1, True
+        elif SERVER_SRC[j] == "}":
+            depth -= 1
+            if started and depth == 0:
+                return SERVER_SRC[at:j + 1]
+    raise AssertionError("unbalanced braces reading %s" % name)
+
+
+def _picker_markup(state):
+    """`opshellPicker(state)`'s markup, from the page's own function.
+
+    A state a route actually answered, drawn by the view that reads it.
+    The picker is a string builder over `esc` and nothing else, so this
+    needs no DOM and none of `_NODE_ENV`.
+
+    It exists because the two halves of this feature are otherwise only
+    ever checked apart -- the routes against their JSON, the view against
+    states written by hand -- and "what the operator is shown after the
+    name counter rewound" is a sentence that spans both.
+    """
+    src = _js_function("esc") + "\n" + _js_function("opshellPicker") + "\n"
+    out = subprocess.run(
+        ["node", "--input-type=module", "-e",
+         src + "console.log(JSON.stringify({html: opshellPicker(%s)}));"
+         % json.dumps(state)],
+        capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise AssertionError("node failed:\n" + out.stderr[-1500:])
+    return json.loads(out.stdout.strip().splitlines()[-1])["html"]
+
+
 def _css_blocks(css):
     """`(selector, body)` for every rule, descending into at-rules.
 
@@ -3607,20 +3835,8 @@ class _GuiCase(unittest.TestCase):
         return SERVER_SRC[start - 200:start + 1200]
 
     def js_function(self, name):
-        for opener in ("async function %s(" % name, "function %s(" % name):
-            at = SERVER_SRC.find(opener)
-            if at >= 0:
-                break
-        self.assertGreaterEqual(at, 0, "no function %s in server.py" % name)
-        depth, i, started = 0, SERVER_SRC.index("{", at), False
-        for j in range(i, len(SERVER_SRC)):
-            if SERVER_SRC[j] == "{":
-                depth, started = depth + 1, True
-            elif SERVER_SRC[j] == "}":
-                depth -= 1
-                if started and depth == 0:
-                    return SERVER_SRC[at:j + 1]
-        self.fail("unbalanced braces reading %s" % name)
+        """One reader, at module level, so `_picker_markup` shares it."""
+        return _js_function(name)
 
     def css_rules(self, name, selector=None):
         """Every stylesheet rule whose own selector is this class or id.
@@ -4343,6 +4559,12 @@ const document = {
     return makeNode(null, box);
   },
   body: makeNode('body'),
+  // The focused element, as a browser reports it. There is no focus
+  // machinery here -- nothing in the page calls `focus()` -- so a test
+  // that means "the operator is in this control" assigns the node, which
+  // is the one fact a browser would be telling the page. `null` is a page
+  // nobody is typing into, which is what every other test here is.
+  activeElement: null,
 };
 const window = {listeners: {}, addEventListener(name, fn){
   (this.listeners[name] = this.listeners[name] || []).push(fn); }};
@@ -7737,13 +7959,62 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_placeholder_is_told_by_its_empty_value_not_its_label(self):
-        # Names are the server's own `raccoon-<word>` (`_assign_name`), not
-        # hostnames, so only a hand-edited `state.json` holds this one --
-        # which is why the placeholder is told by its value, not its label.
-        html = self.render(state="idle", channel="closed",
-                           candidates=["choose a device"])
-        self.assertEqual(html.count('<option value="">'), 1, html)
-        self.assertIn('<option value="choose a device">', html)
+        """A device whose name is the placeholder's words is still a device.
+
+        Names are the server's own `raccoon-<word>` (`_assign_name`), not
+        hostnames, so only a hand-edited `state.json` puts this one in the
+        fleet -- and that is exactly why the two places that read the list
+        must weigh its *value*. The markup half of this (one empty value,
+        and the device drawn with its own) was all this test held, and it
+        was a duplicate: `..._offers_nothing_to_open` and
+        `..._is_selected_and_gets_no_placeholder` fail on every mutation of
+        the picker that this one did, except a hand-written label
+        comparison in code that has none.
+
+        So it reaches the two readers instead. Both tell "nothing chosen"
+        from "a device" by the emptiness of the value, and both could have
+        been spelled with the label the operator can see -- measured
+        against the whole module, those two spellings survived it:
+
+          `opshellOpen`  `if(pick && (!agent || agent === "choose a
+                         device"))` -- the device is refused and nothing
+                         is posted
+          `opshellPoll`  `picked !== "choose a device" && picked !==
+                         opshellDrawnTarget` -- the pick is dropped and
+                         the list falls back to the placeholder
+        """
+        fleet = ["choose a device", "parrot"]
+        idle = {"state": "idle", "channel": "closed", "candidates": fleet}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("els['opshell-refused'] = el('opshell-refused');\n"
+               "body.innerHTML = opshellRender(%s);\n"
+               "const html = body.innerHTML;\n"
+               # The operator picks the device, and a tick goes by.
+               "els['opshell-agent'].value = 'choose a device';\n"
+               "replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:{session:'s'}}];\n"
+               "await opshellPoll();\n"
+               "const kept = els['opshell-agent'].value;\n"
+               "const opened = await opshellOpen();\n"
+               "console.log(JSON.stringify({html, kept, opened,"
+               " posted: posted.filter(p => p.method === 'POST')"
+               ".map(p => p.body),"
+               " refused: els['opshell-refused'].innerHTML}));")
+            % (json.dumps(idle), json.dumps(idle)))
+        # The markup: one empty value, and the device drawn with its own.
+        self.assertEqual(got["html"].count('<option value="">'), 1,
+                         got["html"])
+        self.assertIn('<option value="choose a device">', got["html"])
+        # The poll keeps it, rather than reading it as nothing chosen.
+        self.assertEqual(got["kept"], "choose a device",
+                         "the tick read the pick as the placeholder")
+        # And Open acts on it, naming it, rather than refusing.
+        self.assertTrue(got["opened"], got["refused"])
+        self.assertEqual(got["posted"],
+                         [json.dumps({"agent": "choose a device"},
+                                     separators=(",", ":"))])
+        self.assertEqual(got["refused"], "")
 
     # What a browser does with a `<select>` drawn into `#opshell-body`: the
     # write destroys the old one, and the new one holds the value the markup
@@ -7807,6 +8078,206 @@ class TestTheViewRunsAndIsNotJustRead(_GuiCase):
             "console.log(JSON.stringify({value: els['opshell-agent'].value}));"
             % (json.dumps(before), json.dumps(after)))
         self.assertEqual(got["value"], "parrot")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_designation_made_in_another_tab_is_not_held_off_by_the_markup(self):
+        # The narrow return of the strip/selection contradiction the pick's
+        # own test was written against. The put-back could not tell an
+        # operator's pick from the markup's own preselection: it read the
+        # list and wrote it back whatever it was, so a tab nobody had
+        # touched held the designation it was drawn with on every tick --
+        # while the strip, which is drawn fresh, named the new one. The
+        # operator then read one device in the strip and another in the
+        # list, and Open acted on the list.
+        before = {"state": "idle", "channel": "closed",
+                  "candidates": self.FLEET, "target": "parrot"}
+        after = dict(before, target="badger")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "const drawn = els['opshell-agent'].value;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({drawn,"
+               " value: els['opshell-agent'].value,"
+               " html: body.innerHTML}));")
+            % (json.dumps(before), json.dumps(after)))
+        # The first tick draws the old designation and nobody touches it.
+        self.assertEqual(got["drawn"], "parrot")
+        self.assertEqual(got["value"], "badger",
+                         "the tick held the designation it was drawn with")
+        # And the two halves of the view agree about which device that is.
+        self.assertIn('<option value="badger" selected>', got["html"])
+        self.assertIn('<span class="opshell-who">badger</span>', got["html"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_pick_outlives_a_designation_made_in_another_tab(self):
+        # The boundary of the line above: narrowing the put-back to a value
+        # that is *not* the last render's designation must not narrow it to
+        # nothing. The operator picked a third device, and neither the old
+        # designation nor the new one may take that back.
+        before = {"state": "idle", "channel": "closed",
+                  "candidates": self.FLEET, "target": "parrot"}
+        after = dict(before, target="badger")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "els['opshell-agent'].value = 'clumsy-raccoon';\n"
+               "await opshellPoll();\n"
+               "const kept = els['opshell-agent'].value;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({kept,"
+               " value: els['opshell-agent'].value}));")
+            % (json.dumps(before), json.dumps(after), json.dumps(after)))
+        self.assertEqual(got["kept"], "clumsy-raccoon",
+                         "the pick was taken back by the new designation")
+        self.assertEqual(got["value"], "clumsy-raccoon",
+                         "the pick was taken back on the tick after")
+
+    # The device list, with the operator in it. `document.activeElement` is
+    # how a browser says so: there is no API that reports whether a
+    # `<select>`'s list is dropped down, and an open list is always on the
+    # focused element, so this is the nearest thing to "the menu is open"
+    # the page can read.
+    _OPEN_MENU = ("document.activeElement = els['opshell-agent'];\n"
+                  "const writes = () => body.htmlWrites.length;\n")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_poll_does_not_redraw_under_an_open_menu(self):
+        # The pick survived the redraw; the open list did not. A browser
+        # closes a `<select>`'s dropped-down list the moment the element is
+        # destroyed, and `body.innerHTML` destroys it every two seconds --
+        # so the operator reading the list found it shut and back at the
+        # designation, while Open went on acting on whatever the list had
+        # been showing. The write is held back, not the poll.
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender(%s);\n"
+               "const list = els['opshell-agent'];\n"
+               "list.value = 'badger';\n"
+               + self._OPEN_MENU
+               + "const before = writes();\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({rewrites: writes() - before,\n"
+               " same: els['opshell-agent'] === list,\n"
+               " value: els['opshell-agent'].value, beat: scheduled}));")
+            % (json.dumps(idle), json.dumps(idle)))
+        self.assertEqual(got["rewrites"], 0,
+                         "the poll rewrote the body under an open menu")
+        self.assertTrue(got["same"],
+                        "the list in the page is not the one that was open")
+        self.assertEqual(got["value"], "badger")
+        # The heartbeat is the claim's, and it is not what was suppressed:
+        # a poll that stops asking stops holding the channel.
+        self.assertEqual(got["beat"], [2000],
+                         "the poll did not reschedule itself")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_poll_redraws_again_once_the_menu_is_shut(self):
+        # The other half, or "never redraw" would pass the test above. The
+        # same tick with nobody in the list rebuilds the body, and the tick
+        # after the list is left rebuilds it too -- including the state the
+        # suppressed tick did not draw.
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        closing = dict(idle, state="closing", reason="the shutdown is queued")
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender(%s);\n"
+               + self._OPEN_MENU
+               + "replies = [{ok:true, status:200, body:%s},"
+               " {ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "const held = body.innerHTML;\n"
+               "document.activeElement = null;\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({held, after: body.innerHTML}));")
+            % (json.dumps(idle), json.dumps(closing), json.dumps(closing)))
+        self.assertNotIn("the shutdown is queued", got["held"])
+        self.assertIn("the shutdown is queued", got["after"],
+                      "the body never came back after the menu shut")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_live_session_is_drawn_even_under_an_open_menu(self):
+        # The exception, and it is the feature's anti-goal: the terminal is
+        # drawn into `#opshell-term`, which only a redraw puts in the page.
+        # A body held back here would leave `opshellAttach` with nowhere to
+        # draw and the operator reading the picker over a root shell that
+        # is up on the device, with the claim's heartbeat holding it there.
+        live = {"state": "live", "channel": "open", "host": "pi",
+                "user": "root", "root": True,
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("body.innerHTML = opshellRender({state:'idle',"
+               " channel:'closed', candidates:%s, target:'parrot'});\n"
+               + self._OPEN_MENU
+               + "const before = writes();\n"
+               "opshellSession = 'mine';\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({rewrites: writes() - before,\n"
+               " term: !!document.getElementById('opshell-term'),\n"
+               " html: body.innerHTML}));")
+            % (json.dumps(self.FLEET), json.dumps(live)))
+        self.assertEqual(got["rewrites"], 1,
+                         "a live session was not drawn: " + got["html"])
+        self.assertIn('id="opshell-term"', got["html"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_session_that_ended_still_has_its_terminal_disposed(self):
+        """The one thing the held-back write could have stranded.
+
+        `dispose()` sits inside the branch the open-menu guard holds back,
+        and it is the fix for a terminal left non-null over a node that no
+        longer exists -- which broke the End button's refusal, a refusal
+        that arrived while parked, and leaked an xterm per open-end-open
+        cycle. It cannot be stranded, because `opshellTerm` is set only by
+        `opshellAttach`, which needs `#opshell-term`, and that node is only
+        in the live markup, which carries no picker: a picker in the page
+        means a redraw already ran and disposed.
+
+        This is the reachable half of that argument. `opshellEndSession`
+        clears `opshellAttached` while the live markup is still up, so the
+        next tick finds no `#opshell-agent` whatever the operator's hands
+        were on -- the terminal itself, here. A guard written as "do not
+        redraw while anything has focus" passes every other test in this
+        file and fails this one.
+        """
+        live = {"state": "live", "channel": "open", "host": "pi",
+                "candidates": self.FLEET, "target": "parrot"}
+        idle = {"state": "idle", "channel": "closed",
+                "candidates": self.FLEET, "target": "parrot"}
+        got = self._node(
+            self._REDRAWN_PICKER
+            + ("opshellSession = 'mine';\n"
+               "body.innerHTML = opshellRender(%s);\n"
+               # What `opshellEndSession` leaves behind: no session, not
+               # attached, and the terminal still to be taken down.
+               "opshellSession = null;\n"
+               "opshellAttached = false;\n"
+               "const term = fakeTerm();\n"
+               "opshellTerm = term;\n"
+               "document.activeElement = el('opshell-term');\n"
+               "replies = [{ok:true, status:200, body:%s}];\n"
+               "await opshellPoll();\n"
+               "console.log(JSON.stringify({disposed: !!term.disposed,\n"
+               " cleared: opshellTerm === null,\n"
+               " picker: !!document.getElementById('opshell-agent'),\n"
+               " html: body.innerHTML}));")
+            % (json.dumps(live), json.dumps(idle)))
+        self.assertTrue(got["disposed"],
+                        "the terminal was left alive over a detached node")
+        self.assertTrue(got["cleared"], "`opshellTerm` still points at it")
+        self.assertTrue(got["picker"],
+                        "the body was not redrawn: " + got["html"])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_a_list_showing_its_placeholder_opens_nothing(self):
