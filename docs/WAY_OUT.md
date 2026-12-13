@@ -33,6 +33,15 @@ exactly as it does today.
 Four rungs, in order of what each costs you if it is noticed. **Rung 1 has no
 verb at all**: what it produces is the target a louder rung aims at.
 
+![The four rungs in cost order, each with its success and detection
+probability and the hour at which the expected-value gate opens
+it](figures/way_out_ladder.svg)
+
+The hours in that figure are not written there: `tools/make_way_out_figures.py`
+evaluates the inequality against the shipped defaults and
+`software/tests/test_way_out_figures.py` fails when the figure and the code
+disagree. Change `risk_coefficient` and the picture changes with it.
+
 ### 1. Observe — no verb, no risk-table row
 
 A second process, the **scout** (`software/scout/`, started by
@@ -531,6 +540,10 @@ it behind. The cost when there is nothing to sweep is one `ip rule show`.
 
 ### 4. Take an identity — once per deployment
 
+![Rung 4's six rules by chain and direction, and the reconciler that
+asks the kernel every ten seconds whether they are still
+there](figures/way_out_rung4.svg)
+
 > **This rung has not been run on real hardware.** Everything below was
 > measured — on real kernels, with real `ebtables`, `arptables`,
 > `iproute2` and a real `isc-dhcp-server`, on real bridges with real
@@ -732,6 +745,55 @@ the state directory and `software/main.py` polls it.
   makes it idempotent — a process that restarts into a
   half-configured device converges instead of accumulating.
 
+  **And it repairs both halves, which cost one round to learn.** The
+  first form put back only the inbound rules, and re-installed the four
+  rewrite rules at exactly one place: the re-key, and only when the
+  bridge's MAC had changed. So anything that flushed `ebtables -t nat
+  POSTROUTING` or `arptables OUTPUT` left this implant originating
+  under the **bridge's own** MAC — a second source address on the
+  authenticated port, which is what a port-security violation is, and
+  it takes the host down with the implant. Measured: the table flushed,
+  nothing put back for the life of the device, the bridge's MAC in a
+  capture at the router, and `intact` reading **true** because one
+  total count could not tell which chain the rules were in — two spare
+  inbound rules paid for two missing source rewrites.
+  `software/setup/nac_bypass.sh`, which ships on the same image,
+  flushes that table in both of its own paths. The count is per chain
+  now, and a chain missing any of its four is emptied of this rung's
+  rules and given all four back.
+
+  **Deleting needs attribution; reporting needs only suspicion.** A
+  process that never climbed has no `victim_mac` — `main.py` holds such
+  an object on every shutdown — so the identity is read off the rules
+  themselves. Read from one chain and acted on, that was a blanket:
+  measured on a shutdown of a sequence that had discovered no host and
+  installed nothing, which is this component's own documented common
+  case, it took an **operator's** MAC from an operator's own rule and
+  deleted all three of their rules, with the residue list empty and the
+  journal asserting the MAC was this device's. So the sweep answers only
+  on the whole fingerprint — both source rewrites, on the port and on
+  the bridge, **and** both ARP manglings — because this rung installs
+  all four in one call and removes all four in one call, so any proper
+  subset is somebody else's. The residue report asks the weaker
+  question and names every candidate it finds in any chain, because
+  naming a MAC that turns out not to be this rung's costs a sentence
+  and missing one costs the promise.
+
+  **A reading that failed is not an answer.** `ip -4 -o addr show dev
+  br0` exits non-zero for a device that is not there, and the empty
+  list that was read from it is also what a bridge holding nothing
+  answers — so the reconciler read "the bridge exists and has no
+  address" from a kernel that had no bridge, and **deleted the inbound
+  rules on that reading**, with a sentence saying the address had gone.
+  `watchdog.restart_bridge` passes through exactly that state between
+  its `ip link del` and its `ip link add`. Unknown is unknown now: that
+  pass repairs nothing and says so.
+
+  **And the default route is adopted before it is replaced**, which the
+  three other `ip route replace default` in this component already did.
+  This one is a timer, so without it one route would have been
+  destroyed every ten seconds with no record of any of them.
+
   `status` reports that reading rather than a memory: the address this
   implant holds, which addresses are covered, which are **not**, how
   many of this rung's rules are in the chains, any chain that could not
@@ -881,6 +943,12 @@ the state directory and `software/main.py` polls it.
   ends this implant's connectivity **for good**.
 
 ---
+
+## Two processes, one directory
+
+![The scout and the beacon as separate processes meeting over files in
+one 0700 state directory, with the implant's main process polling the
+rung-4 request](figures/way_out_stages.svg)
 
 ## The arithmetic you cannot invert
 

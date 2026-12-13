@@ -240,6 +240,37 @@ def _sysctl_value(name: str) -> Optional[str]:
     return value if done.returncode == 0 and value else None
 
 
+def _pid_file_names_a_client(path: str) -> bool:
+    """Whether `path` holds the pid of a running dhclient.
+
+    **Because `dhclient -r -pf <file>` ends whatever that file names.**
+    The private pid file was introduced so that this rung's release
+    could not end the radio rung's client, which the shared default did
+    -- and a file left behind by a client the kernel killed, plus pid
+    reuse, re-opens it against any process at all. Measured on a real
+    kernel: a `-pf` naming an unrelated `sleep` was killed, and the
+    release exited 0.
+
+    A missing file is False: there is nothing to release. An unreadable
+    `/proc` entry is False as well, which is the conservative direction
+    -- a lease left to expire costs an address in a pool, and killing
+    the wrong process costs whatever that process was doing.
+    """
+    try:
+        with open(path, "r") as handle:
+            pid = int((handle.read() or "").split()[0])
+    except (OSError, ValueError, IndexError) as exc:
+        logger.debug("%s names no pid: %s", path, exc)
+        return False
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as handle:
+            argv = handle.read().decode("utf-8", "replace")
+    except OSError as exc:
+        logger.debug("pid %d is not running: %s", pid, exc)
+        return False
+    return "dhclient" in argv.split("\x00")[0].rsplit("/", 1)[-1]
+
+
 def _run_quiet(cmd: str, timeout: Optional[int] = None) -> bool:
     """One command, swallowing its exit status. Never raises.
 
@@ -585,6 +616,8 @@ class NACBypass:
         self._covered = []            # addresses with an inbound pair
         self._uncovered = []          # addresses on the bridge without one
         self._rules_seen = 0          # of this rung's rules, in the chains
+        self._chains_seen = {}        # ... and how many in each chain
+        self._route_present = False   # was the default route there?
         self._rekeyed = 0             # times the bridge's MAC moved under them
         self._reconciled_at = None    # when the kernel was last asked
         self._drift = []              # what the last pass had to change
@@ -1535,8 +1568,15 @@ class NACBypass:
         # `apply_rewrite_rules` installed one pair per address the
         # bridge already held; this one did not exist then. See
         # `_inbound_rules`.
-        for rule in self._inbound_rules([address.split("/")[0]]):
-            _run_quiet("%s -A %s" % rule)
+        # **Only if it is not already there.** `apply_rewrite_rules`
+        # installs one pair per address the bridge *already holds*, and
+        # the bridge can already hold this one: a non-graceful restart,
+        # or a `stop()` whose `ip addr del` was refused and kept as
+        # residue. Measured, one sequence run then produced two
+        # identical pairs -- the footprint `_rule_sweeps` exists to
+        # prevent, and enough to inflate the rule count until `intact`
+        # read true over a rung whose outbound half was gone.
+        self._install_missing_pairs([address.split("/")[0]])
         return True
 
     # ── Lifecycle ──
@@ -1774,12 +1814,28 @@ class NACBypass:
                 for device in (self.upstream, self.bridge)]
 
     def _bridge_addresses(self):
-        """Every IPv4 address the bridge holds, without its prefix."""
+        """Every IPv4 address the bridge holds, or None if unreadable.
+
+        **None and not `[]`, which is the ruling every other reader in
+        this file follows.** `ip -4 -o addr show dev br0` exits non-zero
+        for a device that is not there, and the empty list it used to
+        answer is also the answer for a bridge that holds nothing -- so
+        `reconcile` read "the bridge exists and has no address" from a
+        kernel that had no bridge, and *deleted the inbound rules on
+        that reading*, with a sentence saying the address had gone.
+        `watchdog.restart_bridge` produces exactly that state between
+        its `ip link del` and `ip link add`.
+        """
         try:
             r = _run("ip -4 -o addr show dev %s" % self.bridge, check=False)
         except (OSError, subprocess.SubprocessError) as exc:   # pragma: no cover
             logger.debug("the bridge's addresses could not be read: %s", exc)
-            return []
+            return None
+        if r is None or r.returncode != 0:
+            logger.debug("%s could not be read for its addresses: %s",
+                         self.bridge,
+                         (r.stderr or "").strip() if r is not None else "-")
+            return None
         found = []
         # `\binet ` is the whole anchor: `ip -o addr show` prints the
         # broadcast address as `brd <addr>`, which this cannot reach, so
@@ -1826,7 +1882,10 @@ class NACBypass:
         if not self.victim_mac or not self._rewrite_from:
             return []
         if addresses is None:
-            addresses = self._bridge_addresses()
+            # A bridge whose addresses cannot be read gets no pair:
+            # see `_bridge_addresses`, which answers None for that and
+            # `[]` for a bridge that genuinely holds nothing.
+            addresses = self._bridge_addresses() or []
         rules = []
         for address in addresses:
             for match in ("-p IPv4 --ip-dst %s" % address,
@@ -1839,57 +1898,110 @@ class NACBypass:
                         self._rewrite_from)))
         return rules
 
-    def _rewritten_identity(self):
-        """The host's MAC as this rung's own rules state it, or None.
+    # The wildcard `_identity_candidates` puts where a MAC goes, so that
+    # one shape description serves both readers. Two existed, and they
+    # differed: the identity reader accepted a `POSTROUTING snat` with
+    # no `-s` match where the sweep required one, which made a rule
+    # acceptable as *the identity* and then not sweepable.
+    _ANY_MAC = "<any-mac>"
 
-        **So that a process which never climbed can still find them.**
+    def _identity_candidates(self):
+        """Every MAC a rule of this rung's *shape* rewrites to, by chain.
+
+        `{mac: {chain name: how many}}`, read from all three chains with
+        the same shape test the sweep uses, with the MAC itself as the
+        wildcard. A MAC that appears here is one **something** on this
+        device is borrowing; whose it is, is a separate question, and
+        the two have separate answers:
+
+          * `_identity_rules_left` **reports** every one of them, because
+            reporting what is on the device is always safe and because
+            deriving from `POSTROUTING` alone was blind in exactly the
+            state this rung produces when its outbound half is flushed
+            -- measured, four live rules under the host's MAC and a
+            teardown that answered `torn-down` over them;
+          * `_rewritten_identity` **deletes** only on the full
+            fingerprint below, because deleting what this rung did not
+            install is the harm its whole delete path exists to avoid.
+        """
+        seen = {}
+        for read, _delete, name, needs_all, needs_any in self._rule_sweeps(
+                mac=self._ANY_MAC):
+            try:
+                r = _run(read, check=False)
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.debug("%s could not be run: %s", read, exc)
+                continue
+            if r is None or r.returncode != 0:
+                continue
+            for line in (r.stdout or "").splitlines():
+                low = line.strip().lower()
+                if not low.startswith("-"):
+                    continue
+                if not all(token in low for token in needs_all
+                           if self._ANY_MAC not in token):
+                    continue
+                if needs_any and not any(token in low for token in needs_any):
+                    continue
+                found = re.search(
+                    r"--(?:to-src|to-source|mangle-mac-s) "
+                    r"([0-9a-f]{2}(?::[0-9a-f]{2}){5})", low)
+                if found:
+                    seen.setdefault(found.group(1), {})
+                    seen[found.group(1)][name] = (
+                        seen[found.group(1)].get(name, 0) + 1)
+        return seen
+
+    def _rewritten_identity(self):
+        """The MAC *this rung's own* rules rewrite to, or None.
+
+        **So that a process which never climbed can still delete them.**
         `main.py` holds a fresh `NACBypass` on every shutdown of an
         enabled build, and the rung-4 restore builds one at every boot:
-        measured, such an object could neither sweep nor report,
-        because both are keyed on `victim_mac` and only
-        `discover_hosts` sets it. Two `dnat` rules under an
-        authenticated workstation's MAC stayed live in the kernel while
-        `_stop_the_sequence` answered `torn-down`.
+        measured, such an object could neither sweep nor report, because
+        both are keyed on `victim_mac` and only `discover_hosts` sets
+        it. Two `dnat` rules under an authenticated workstation's MAC
+        stayed live in the kernel while `_stop_the_sequence` answered
+        `torn-down`.
 
-        The rules state the identity themselves. A `POSTROUTING` rule
-        that rewrites a source MAC to another one, on this bridge or its
-        switch-facing port, is this rung's -- `--to-src` is the address
-        it borrowed. Nothing else in this project writes `ebtables -t
-        nat` except `software/setup/nac_bypass.sh`, which is this same
-        rung done by hand; sweeping that script's rules is the right
-        answer too, because this component is then the thing holding
-        the identity.
+        **And it answers only on the whole fingerprint, which is the
+        correction.** The first form took the first `POSTROUTING snat`
+        on this bridge and called its `--to-src` "the MAC this device's
+        rules rewrite to". Measured on a shutdown of a sequence that
+        installed **nothing** -- `nac_bypass`'s own documented common
+        case, reached through `main.py`'s `_stop_each` regardless of
+        what the sequence did: it derived an **operator's** MAC from an
+        operator's own rule and deleted all three of their rules, with
+        `_teardown_left` empty and the journal asserting the MAC was
+        this device's. That is the harm `_sweep_own_rules` exists to
+        avoid, under a narrower name.
+
+        The fingerprint is what one MAC cannot be borrowed by accident:
+        **both** source rewrites, on the switch-facing port *and* on the
+        bridge, **and** both ARP manglings, request and reply. This rung
+        installs all four in one call and the sweep removes all four in
+        one call, so any proper subset is somebody else's rule or a
+        state this object may not attribute to itself. `software/setup/
+        nac_bypass.sh` -- the same rung done by hand, and a co-resident
+        writer of these chains -- writes the two source rewrites and no
+        ARP mangling, so it does not match, and its rules are left for
+        whoever ran it.
 
         Read only when `victim_mac` is unknown, so the ordinary path
         keeps the narrower key.
         """
-        try:
-            r = _run("ebtables -t nat -L POSTROUTING", check=False)
-        except (OSError, subprocess.SubprocessError) as exc:
-            logger.debug("the POSTROUTING chain could not be read: %s", exc)
-            return None
-        if r is None or r.returncode != 0:
-            return None
-        for line in (r.stdout or "").splitlines():
-            low = line.strip().lower()
-            if not low.startswith("-") or "-j snat" not in low:
-                continue
-            if not ("-o %s " % self.upstream in low
-                    or "-o %s " % self.bridge in low):
-                continue
-            found = re.search(r"--to-src ([0-9a-f]{2}(?::[0-9a-f]{2}){5})",
-                              low)
-            if found:
+        for mac, chains in sorted(self._identity_candidates().items()):
+            if (chains.get("ebtables nat POSTROUTING", 0) >= 2
+                    and chains.get("arptables OUTPUT", 0) >= 2):
                 logger.info(
                     "nac_bypass: this object never took an identity, and "
-                    "%s names %s -- that is the MAC this device's rules "
-                    "rewrite to, and what the sweep and the residue "
-                    "report are keyed on",
-                    "ebtables nat POSTROUTING", found.group(1))
-                return found.group(1)
+                    "every one of this rung's four rewrite rules is in the "
+                    "chains under %s -- that is the identity this device "
+                    "borrowed, and what the sweep is keyed on", mac)
+                return mac
         return None
 
-    def _rule_sweeps(self):
+    def _rule_sweeps(self, mac=None):
         """How to find this rung's own rules in each of the three chains.
 
         `(read command, delete command, chain, every token such a rule
@@ -1923,14 +2035,15 @@ class NACBypass:
         not found in `-o br01` -- the same "a device is a device and not
         text" ruling `_route_through` makes.
         """
-        mac = (self.victim_mac or "").lower()
-        if not mac:
-            # **Asked of the rules themselves**, which is what lets a
-            # process that never climbed delete a previous one's: see
-            # `_rewritten_identity`. A sweep for the string "None"
-            # would delete by accident what it cannot name, so an
-            # unanswerable chain still yields nothing.
-            mac = (self._rewritten_identity() or "").lower()
+        if mac is None:
+            mac = (self.victim_mac or "").lower()
+            if not mac:
+                # **Asked of the rules themselves**, which is what lets
+                # a process that never climbed delete a previous one's:
+                # see `_rewritten_identity`. A sweep for the string
+                # "None" would delete by accident what it cannot name,
+                # so an unanswerable chain still yields nothing.
+                mac = (self._rewritten_identity() or "").lower()
         if not mac:
             return []
         return [
@@ -2014,6 +2127,53 @@ class NACBypass:
                     continue
                 found.append((delete, line.strip(), name))
         return found, blind
+
+    @staticmethod
+    def _addresses_covered(found):
+        """`{address: [(delete, line, chain)]}` from a chain reading.
+
+        One reader, because the expression existed twice -- in
+        `reconcile`'s fourth step and in the pair installer -- and two
+        copies of a regular expression over kernel output is the
+        drift `_own_rules_in_chains` was written against.
+        """
+        covered = {}
+        for delete, line, name in found:
+            for match in re.findall(
+                    r"--(?:arp-)?ip-dst (\d{1,3}(?:\.\d{1,3}){3})",
+                    line.lower()):
+                covered.setdefault(match, []).append((delete, line, name))
+        return covered
+
+    def _install_missing_pairs(self, addresses, found=None):
+        """Add the inbound pair for each address that has none yet.
+
+        The one writer of those rules, read by `configure_network` and
+        by `reconcile`'s fourth step: two call sites added them without
+        asking, and an address the bridge already held got two
+        identical pairs. Answers `(added, refused)`.
+
+        `found` is a chain reading the caller already has; without one
+        this reads the chains itself.
+        """
+        if found is None:
+            found, _blind = self._own_rules_in_chains()
+        have = self._addresses_covered(found)
+        added, refused = [], []
+        for address in addresses:
+            if address in have:
+                continue
+            pair = self._inbound_rules([address])
+            # **And the adds' answer is read**, which is available here
+            # where a `-D`'s is not: `ebtables -A` fails only when it
+            # really failed. An address reported as covered when its
+            # rule was refused is the silence the reconciler exists to
+            # end.
+            if pair and all(_run_quiet("%s -A %s" % rule) for rule in pair):
+                added.append(address)
+            else:
+                refused.append(address)
+        return added, refused
 
     def _sweep_own_rules(self):
         """Delete this rung's rules from all three chains. Never raises.
@@ -2146,11 +2306,28 @@ class NACBypass:
     def _reconcile_once(self):
         """One reconcile pass, holding `_teardown_lock`. See `reconcile`."""
         did = []
+        found, self._sweep_blind = self._own_rules_in_chains()
 
         # ── 1. The key: does the bridge still wear the MAC the rules
         #       rewrite from? ──
         mac = self._bridge_mac()
-        if mac and mac == self.victim_mac:
+        if mac is None:
+            # **Unknown is not absent**, and this is the one state the
+            # fault this method was written for passes through:
+            # `watchdog.restart_bridge` deletes the bridge and re-adds
+            # it, so between those two commands there is no device to
+            # read. Nothing below can be decided from a kernel that has
+            # no bridge -- an address is not "gone from the bridge",
+            # the bridge is gone -- so this pass says so and waits.
+            self._reconciled_at = time.time()
+            self._drift = did = [
+                "%s does not exist, so nothing about this rung can be "
+                "read or repaired this pass" % self.bridge]
+            self._rules_seen = len(found)
+            logger.warning("nac_bypass: %s does not exist, so this pass "
+                           "repaired nothing", self.bridge)
+            return did
+        if mac == self.victim_mac:
             # Something outside this rung put the host's MAC on the
             # bridge -- the state `apply_rewrite_rules` refuses, because
             # the kernel then delivers every frame for the host locally
@@ -2161,7 +2338,7 @@ class NACBypass:
                 "the bridge wears the host's own MAC (%s), which is not "
                 "something this rung can rewrite from: its rules are "
                 "left as they are" % mac)
-        elif mac and mac != self._rewrite_from:
+        elif mac != self._rewrite_from:
             # The sweep finds the old rules by the host's MAC and their
             # shape, which is exactly why it is not keyed on the
             # bridge's: this is the boot-to-boot case happening live.
@@ -2169,6 +2346,7 @@ class NACBypass:
             was, self._rewrite_from = self._rewrite_from, mac
             for rule in self._outbound_rules() + self._arp_mangle_rules():
                 _run_quiet("%s -A %s" % rule)
+            found, self._sweep_blind = self._own_rules_in_chains()
             self._rekeyed += 1
             did.append(
                 "the bridge's MAC is %s where this rung's rules rewrote "
@@ -2179,6 +2357,50 @@ class NACBypass:
                 "this rung's rules -- %d stale rule(s) removed and the "
                 "rewrite re-keyed. Nothing could leave under the host's "
                 "identity in between", was, mac, len(swept))
+        else:
+            # ── 1b. Are the four rewrite rules still there at all? ──
+            #
+            # **The half this method did not repair, and it is the
+            # irreversible one.** Only the re-key above re-installed
+            # them, and only when the bridge's MAC had changed -- so
+            # anything that flushed `POSTROUTING` or `arptables OUTPUT`
+            # left this implant originating under the *bridge's* own
+            # MAC: a second source address on an 802.1X port, which is
+            # what a port-security violation is, and it takes the
+            # authenticated host down with this implant. Measured:
+            # `POSTROUTING` flushed, `drift: []`, nothing put back for
+            # the life of the device, and the frames leaving under the
+            # bridge's MAC in a capture at the router.
+            # `software/setup/nac_bypass.sh` flushes that table in both
+            # of its own paths, and it ships on the same image.
+            want = {"ebtables nat POSTROUTING": 2, "arptables OUTPUT": 2}
+            short = {name: count for name, count in want.items()
+                     if sum(1 for _d, _l, n in found if n == name) != count
+                     and name not in self._sweep_blind}
+            if short:
+                # Delete what is there of those two groups by its own
+                # printed form and add all four, so a chain holding one
+                # of a pair does not end up holding three.
+                for delete, line, name in found:
+                    if name in short:
+                        spec = self._delete_spec(line)
+                        if spec:
+                            _run_quiet("%s %s" % (delete, spec))
+                for rule in self._outbound_rules() + self._arp_mangle_rules():
+                    _run_quiet("%s -A %s" % rule)
+                found, self._sweep_blind = self._own_rules_in_chains()
+                did.append(
+                    "this rung's four rewrite rules were not all in the "
+                    "chains (%s), so they were put back: without them "
+                    "this implant originates under the bridge's own MAC, "
+                    "a second address on the port"
+                    % ", ".join(sorted(short)))
+                logger.warning(
+                    "nac_bypass: %s did not hold this rung's rewrite "
+                    "rules; all four have been put back. Until this pass "
+                    "this implant's frames left under %s instead of %s",
+                    ", ".join(sorted(short)), self._rewrite_from,
+                    self.victim_mac)
 
         # ── 2. The lease: has the client renewed onto another address? ──
         if self._lease_taken:
@@ -2215,6 +2437,7 @@ class NACBypass:
                         "would not take it, so %s is still the address "
                         "this rung uses" % (leased, held))
                 if router and router != self._route_taken:
+                    self._adopt_displaced("reconcile")
                     if _run_quiet("ip route replace default via %s dev %s"
                                   % (router, self.bridge)):
                         self._route_taken = router
@@ -2226,11 +2449,26 @@ class NACBypass:
 
         # ── 3. The address and the route, which a bridge bounce takes ──
         addresses = self._bridge_addresses()
+        if addresses is None:
+            # The device is there and its addresses could not be read.
+            # Same ruling as above: nothing below is decidable.
+            self._reconciled_at = time.time()
+            did.append(
+                "%s's addresses could not be read, so no inbound rule "
+                "was added or removed this pass" % self.bridge)
+            self._drift = did
+            self._rules_seen = len(found)
+            return did
         held = (self._address_taken or "").split("/")[0]
         if held and held not in addresses:
             if _run_quiet("ip addr replace %s dev %s"
                           % (self._address_taken, self.bridge)):
-                addresses = self._bridge_addresses()
+                reread = self._bridge_addresses()
+                # **Re-read**, because step 4 deletes the pair of every
+                # address the bridge does not hold: on a stale reading
+                # it would delete the pair for the address this step
+                # just put back.
+                addresses = addresses if reread is None else reread
                 did.append(
                     "%s -- this rung's own lease -- was not on %s any "
                     "more and has been put back"
@@ -2246,10 +2484,23 @@ class NACBypass:
                     "%s is not on %s and this bridge would not take it "
                     "back, so nothing can leave under this rung"
                     % (self._address_taken, self.bridge))
-        if self._route_taken and not self._routes_a_default_through(
-                self._route_taken):
+        # **Adopted before it is replaced**, which is the ruling the
+        # three other `ip route replace default` sites in this file
+        # already follow: `replace` deletes whatever default the main
+        # table holds -- which can be an operator's own -- silently, and
+        # a teardown that put back only the route it recorded left the
+        # device with none. This is a timer, so it would have destroyed
+        # one route every ten seconds with no record of any of them;
+        # `replace` is idempotent, so after one pass the test below is
+        # satisfied and it stops.
+        self._route_present = (
+            bool(self._route_taken)
+            and self._routes_a_default_through(self._route_taken))
+        if self._route_taken and not self._route_present:
+            self._adopt_displaced("reconcile")
             if _run_quiet("ip route replace default via %s dev %s"
                           % (self._route_taken, self.bridge)):
+                self._route_present = True
                 did.append("the default route via %s was gone and has "
                            "been put back" % self._route_taken)
             else:
@@ -2259,34 +2510,20 @@ class NACBypass:
 
         # ── 4. One inbound pair per address the bridge holds, asked of
         #       the chain rather than remembered ──
-        found, self._sweep_blind = self._own_rules_in_chains()
-        covered = {}
-        for delete, line, name in found:
-            for match in re.findall(
-                    r"--(?:arp-)?ip-dst (\d{1,3}(?:\.\d{1,3}){3})",
-                    line.lower()):
-                covered.setdefault(match, []).append((delete, line, name))
-        for address in addresses:
-            if address in covered:
-                continue
-            pair = self._inbound_rules([address])
-            # **And the adds' answer is read**, which is available here
-            # where a `-D`'s is not: `ebtables -A` fails only when it
-            # really failed. An address reported as covered when its
-            # rule was refused is the silence this whole method exists
-            # to end.
-            if pair and all(_run_quiet("%s -A %s" % rule) for rule in pair):
-                covered[address] = []
-                did.append(
-                    "%s is on %s with no inbound rule, so a pair was "
-                    "added: without it everything the router sends to "
-                    "that address goes to the authenticated host's NIC"
-                    % (address, self.bridge))
-            else:
-                did.append(
-                    "%s is on %s and its inbound pair could not be "
-                    "added, so traffic for it goes to the authenticated "
-                    "host's NIC" % (address, self.bridge))
+        covered = self._addresses_covered(found)
+        added, refused = self._install_missing_pairs(addresses, found)
+        for address in added:
+            covered[address] = []
+            did.append(
+                "%s is on %s with no inbound rule, so a pair was added: "
+                "without it everything the router sends to that address "
+                "goes to the authenticated host's NIC"
+                % (address, self.bridge))
+        for address in refused:
+            did.append(
+                "%s is on %s and its inbound pair could not be added, "
+                "so traffic for it goes to the authenticated host's NIC"
+                % (address, self.bridge))
         for address, lines in sorted(covered.items()):
             if address in addresses:
                 continue
@@ -2302,6 +2539,9 @@ class NACBypass:
         self._covered = sorted(a for a in addresses if a in covered)
         self._uncovered = [a for a in addresses if a not in self._covered]
         self._rules_seen = len(found)
+        self._chains_seen = {
+            name: sum(1 for _d, _l, n in found if n == name)
+            for _r, _d, name, _na, _ny in self._rule_sweeps()}
         self._reconciled_at = time.time()
         self._drift = did
         if did:
@@ -2381,12 +2621,28 @@ class NACBypass:
         # under an authenticated workstation's MAC live in the kernel
         # while this answered `[]` and the operator's record said the
         # device was clean.
-        marks = {"mac": (self.victim_mac or "").lower()
-                 or (self._rewritten_identity() or "").lower()}
+        # **Every candidate, not one derived from a single chain.**
+        # `_rewritten_identity` answers only on the whole fingerprint,
+        # because it decides a *delete*; this decides a *report*, where
+        # naming a MAC that turns out to be somebody else's costs a
+        # sentence and missing one costs the promise. Measured: with
+        # this rung's outbound half flushed, the fingerprint is gone and
+        # the single-chain derivation answered None over four live rules
+        # under the host's MAC -- `torn-down`, with nothing named.
+        # **Every candidate, not one derived from a single chain.**
+        # `_rewritten_identity` answers only on the whole fingerprint,
+        # because it decides a *delete*; this decides a *report*, where
+        # naming a MAC that turns out to be somebody else's costs a
+        # sentence and missing one costs the promise. Measured: with
+        # this rung's outbound half flushed the fingerprint is gone, and
+        # the single-chain derivation answered None over four live rules
+        # under the host's MAC -- `torn-down`, with nothing named.
+        marks = [mark for mark in [(self.victim_mac or "").lower()] if mark]
+        if not marks:
+            marks = sorted(self._identity_candidates())
         left = []
-        for command, kind, name in self._RULE_CHAINS:
-            mark = marks[kind]
-            if not mark:
+        for command, _kind, name in self._RULE_CHAINS:
+            if not marks:
                 # Nothing was written under an identity this object does
                 # not have, and searching for the string "None" would
                 # match a chain that merely mentions it.
@@ -2409,10 +2665,12 @@ class NACBypass:
                     % (name, (r.stderr or "").strip() if r is not None
                        else "no answer"))
                 continue
-            if mark in (r.stdout or ""):
-                left.append(
-                    "%s still names %s, so this device is still rewriting "
-                    "traffic under the host's identity" % (name, mark))
+            for mark in marks:
+                if mark in (r.stdout or ""):
+                    left.append(
+                        "%s still names %s, so this device is still "
+                        "rewriting traffic under the host's identity"
+                        % (name, mark))
         return left
 
     def stop(self):
@@ -2482,6 +2740,15 @@ class NACBypass:
         # rule was absent or could not be removed -- so the question is
         # put to the chains instead. See `_identity_rules_left`.
         self._teardown_left.extend(self._identity_rules_left())
+        # **And a chain the sweep could not read reaches the answer,
+        # not only `status`.** `main.py` turns a non-empty list into
+        # `"failed"`; `status["blind"]` has no production reader at
+        # all, so an unreadable chain was a teardown that answered
+        # clean over rules it had not been able to look for.
+        for name in self._sweep_blind:
+            self._teardown_left.append(
+                "%s could not be read, so this teardown could not look "
+                "for its own rules in it" % name)
 
         # ── The other half of the identity: the address ──
         #
@@ -2516,7 +2783,23 @@ class NACBypass:
             # did not, so a wedged release blocked the teardown past
             # the unit's `TimeoutStopSec` and systemd killed it in the
             # middle.
-            if _run_quiet(
+            # **And whose pid that file names is checked first.** The
+            # private `-pf` exists so this cannot end the radio rung's
+            # client, which the shared default did; a *stale* file plus
+            # pid reuse re-opens exactly that, and `/run` survives a
+            # unit restart. Measured: `dhclient -r -pf <file>` naming an
+            # unrelated `sleep` killed it and exited 0.
+            if not _pid_file_names_a_client(_NAC_DHCP_PID):
+                logger.warning(
+                    "nac_bypass: %s does not name a running dhclient, so "
+                    "no release was asked for -- a lease this rung holds "
+                    "may stay allocated until it expires, and killing "
+                    "whatever else now owns that pid is the worse of the "
+                    "two", _NAC_DHCP_PID)
+                self._teardown_left.append(
+                    "the DHCP lease taken as the host was not released: "
+                    "%s no longer names a dhclient" % _NAC_DHCP_PID)
+            elif _run_quiet(
                 f"dhclient -r -cf /dev/null -sf /bin/true "
                 f"-pf {_NAC_DHCP_PID} "
                 f"-lf {_NAC_DHCP_LEASE} {self.bridge}",
@@ -2839,6 +3122,7 @@ class NACBypass:
             "covered": list(self._covered),
             "uncovered": list(self._uncovered),
             "rules": self._rules_seen,
+            "chains": dict(self._chains_seen),
             # Named rather than folded into `intact`, where it was
             # redundant: a chain that could not be read contributes no
             # rules, so the count already falls short of what this rung
@@ -2867,11 +3151,13 @@ class NACBypass:
         """
         if self._reconciled_at is None:
             return None
-        want = 4 + 2 * len(self._covered)
+        chains = self._chains_seen or {}
         return bool(
-            self._rules_seen >= want
+            chains.get("ebtables nat POSTROUTING") == 2
+            and chains.get("arptables OUTPUT") == 2
+            and chains.get("ebtables nat PREROUTING")
+            == 2 * len(self._covered)
             and not self._uncovered
             and self._address_taken
             and self._address_taken.split("/")[0] in self._covered
-            and self._route_taken
-            and self._routes_a_default_through(self._route_taken))
+            and self._route_present)

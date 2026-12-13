@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 430" width="900" height="430" role="img" aria-labelledby="t d">
+  <title id="t">The way out's four stages</title>
+  <desc id="d">Two processes meeting over files in one state directory.</desc>
+
+  <style>
+    .bg   { fill: #ffffff; }
+    .box  { fill: #f6f8fa; stroke: #d0d7de; }
+    .box2 { fill: #ffffff; stroke: #d0d7de; }
+    .hot  { fill: #fff8c5; stroke: #d4a72c; }
+    .t    { fill: #1f2328; font-family: system-ui, sans-serif; }
+    .m    { fill: #656d76; font-family: system-ui, sans-serif; }
+    .c    { fill: #1f2328; font-family: ui-monospace, monospace; }
+    .line { stroke: #8c959f; fill: none; }
+    .bar  { fill: #0969da; }
+    .bar2 { fill: #bf3989; }
+    @media (prefers-color-scheme: dark) {
+      .bg   { fill: #0d1117; }
+      .box  { fill: #161b22; stroke: #30363d; }
+      .box2 { fill: #0d1117; stroke: #30363d; }
+      .hot  { fill: #272115; stroke: #9e6a03; }
+      .t    { fill: #e6edf3; }
+      .m    { fill: #8b949e; }
+      .c    { fill: #e6edf3; }
+      .line { stroke: #6e7681; }
+      .bar  { fill: #4493f8; }
+      .bar2 { fill: #db61a2; }
+    }
+  </style>
+  <rect class="bg" width="900" height="430" rx="6"/>
+  <text class="t" x="24" y="34" font-size="17" font-weight="600" text-anchor="start">Four stages, two processes, one directory</text>
+  <rect class="box" x="24" y="56" width="410" height="150" rx="5"/>
+  <text class="t" x="44" y="80" font-size="14" font-weight="600" text-anchor="start">The scout &#8212; its own process</text>
+  <text class="m" x="44" y="104" font-size="12" font-weight="normal" text-anchor="start">taps the bridge, reads what the HOST proves</text>
+  <text class="c" x="44" y="126" font-size="12" font-weight="normal" text-anchor="start">dot1x_seen &#183; portal_answered &#183; proxy &#183; SSIDs</text>
+  <text class="m" x="44" y="150" font-size="12" font-weight="normal" text-anchor="start">publishes a document, refreshed every cycle</text>
+  <text class="m" x="44" y="172" font-size="12" font-weight="normal" text-anchor="start">older than 900 s &#8594; ignored, never trusted</text>
+  <text class="m" x="44" y="194" font-size="12" font-weight="normal" text-anchor="start">stage 4: a local model, off by default</text>
+  <rect class="box" x="466" y="56" width="410" height="150" rx="5"/>
+  <text class="t" x="486" y="80" font-size="14" font-weight="600" text-anchor="start">The beacon &#8212; the implant's own process</text>
+  <text class="m" x="486" y="104" font-size="12" font-weight="normal" text-anchor="start">walks the ladder when the channel is gone</text>
+  <text class="m" x="486" y="126" font-size="12" font-weight="normal" text-anchor="start">prices each rung, writes the trail</text>
+  <text class="m" x="486" y="150" font-size="12" font-weight="normal" text-anchor="start">rung 4 writes a request and waits</text>
+  <text class="m" x="486" y="172" font-size="12" font-weight="normal" text-anchor="start">stdlib only, served to a target as source</text>
+  <text class="m" x="486" y="194" font-size="12" font-weight="normal" text-anchor="start">no repository import, Python 3.9</text>
+  <rect class="box2" x="24" y="232" width="852" height="86" rx="5"/>
+  <text class="t" x="44" y="258" font-size="14" font-weight="600" text-anchor="start">The state directory &#8212; 0700, every file 0600</text>
+  <text class="c" x="44" y="282" font-size="12" font-weight="normal" text-anchor="start">scout document &#183; borrow file &#183; stuck window &#183; rung-4 request &#183; trail &#183; displaced route &#183; dhclient lease</text>
+  <text class="m" x="44" y="304" font-size="12" font-weight="normal" text-anchor="start">no socket between them: one writes, the other reads, and a missing file is a decision</text>
+  <path class="line" d="M229 206 L229 232"/>
+  <path class="line" d="M671 206 L671 232"/>
+  <rect class="hot" x="24" y="344" width="852" height="62" rx="5"/>
+  <text class="t" x="44" y="370" font-size="14" font-weight="600" text-anchor="start">The implant's main process</text>
+  <text class="m" x="44" y="392" font-size="12" font-weight="normal" text-anchor="start">polls the rung-4 request and starts nac_bypass &#8212; a different process from the one that decided</text>
+  <path class="line" d="M450 318 L450 344"/>
+</svg>
