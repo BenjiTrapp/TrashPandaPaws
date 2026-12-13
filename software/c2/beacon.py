@@ -1887,6 +1887,19 @@ def _rescue_class_of(exc: BaseException) -> int:
 #   rung 3, own radio   radio
 #   rung 4, identity    identity
 #
+# **The DNS arm of rung 2 is not built**, and this tuple is where that
+# has to be said: an earlier draft of the design put "DNS over HTTPS
+# through a resolver that answered" on this rung, and every
+# implementable version of it changes a leg's URL or its resolution
+# path at runtime, which this project forbids -- what is baked into a
+# build stays baked. The resolver evidence the scout collects is still
+# collected and nothing acts on it, so a network that blocks plain DNS
+# to the host's resolver but allows DoH is not helped here.
+# `docs/WAY_OUT.md` withdraws the claim by name for the operator; this
+# is the same withdrawal for whoever reads the file, which is the only
+# artefact a target receives. Rung 3's unbuilt time box is declared the
+# same way, at `_radio_*`.
+#
 # Naming a verb is not reaching it: `_WAY_OUT_RUNG_OF` below prices each
 # one, and the loud rungs are reachable only through that arithmetic.
 EGRESS_VERBS = ("proxy", "rediscover", "gsocket", "credential", "portal",
@@ -2669,6 +2682,23 @@ _WAY_OUT_DEFAULTS = {
     "dot1x_detect": 0.15,
     "portal_detect": -0.10,
 }
+# `scout/scout.py`'s `_CAPTURE_SLICE`, **copied** -- `beacon.py` is
+# served to a target as source text and may import nothing from this
+# repository, the same reason `_RESCUE_CLASSES` and `_WAY_OUT_ROWS` are
+# copies. A comparison test in `test_way_out_handoff` holds the two
+# together. It is read here to bound `model.timeout_seconds`: the
+# scout's cycle spends this many seconds capturing before it asks.
+_WAY_OUT_CAPTURE_SLICE = 15
+
+# The smallest deadline an **enabled** model can be given and still be
+# expected to answer. Measured, not chosen: a real `qwen2.5:0.5b` in an
+# arm64 container with this design's own CPU and memory limits answered
+# in **0.49 s to 3.34 s** over twelve asks, which the design's
+# `## Measurements` records. Ten seconds is three times that worst case
+# -- headroom for a larger model or a busier device, and still far
+# enough below the shipped 120 to leave the ordinary case untouched.
+_WAY_OUT_MODEL_FLOOR = 10
+
 _WAY_OUT_MODEL_DEFAULTS = {
     "enabled": False,
     # Loopback, and the reader refuses anything else by name. The model
@@ -2808,7 +2838,8 @@ def _way_out_policy(block) -> dict:
         policy["points_max"])
     for key in _WAY_OUT_FRACTIONS:
         policy[key] = _way_out_fraction(key, block.get(key, policy[key]))
-    policy["model"] = _way_out_model(block.get("model"))
+    policy["model"] = _way_out_model(
+        block.get("model"), policy["document_max_age_seconds"])
     _way_out_keeps_a_ladder(policy)
     return policy
 
@@ -2910,10 +2941,20 @@ def _way_out_keeps_the_rungs_apart(policy: dict, reach: float) -> None:
     `_way_out_keeps_it_reachable` was written for in the other
     direction.
 
-    So the property is stated: each priced rung must cross **strictly
-    later** than the one below it. That is what "the ladder" means, it
-    is what the page's crossing table says, and it is computed from
-    `_WAY_OUT_ROWS` so it cannot drift when the table moves.
+    So the property is stated: each priced rung that the curve reaches
+    at all must cross **strictly later** than the one below it. That is
+    what "the ladder" means, it is what the page's crossing table says,
+    and it is computed from `_WAY_OUT_ROWS` so it cannot drift when the
+    table moves.
+
+    "That the curve reaches at all" is the one exception, and it is
+    `_way_out_keeps_it_reachable`'s finding rather than this one's: two
+    rungs a ceiling puts out of reach together are not a collapsed
+    ladder, and the rule that names the setting to change for them is
+    the other one. A *quieter* rung out of reach while a louder one is
+    not is still caught here, because then only one of the two is
+    `inf`. The summary above claimed the property unconditionally while
+    the loop below had always had the exception.
     """
     crossings = []
     for rung in sorted(_WAY_OUT_ROW_OF):
@@ -3250,10 +3291,30 @@ def _way_out_fraction(key: str, raw) -> float:
     return value
 
 
-def _way_out_model(raw) -> dict:
-    """The scout's model client. Read here so a typo is refused once."""
+def _way_out_model(raw, document_max_age: int) -> dict:
+    """The scout's model client. Read here so a typo is refused once.
+
+    `document_max_age` is passed in because the model's deadline has to
+    be bounded by it: the scout asks on its **publishing thread**, and
+    it publishes every `document_max_age_seconds / 2` (`scout/scout.py`'s
+    `main`, not `__main__.py`, which an earlier version of this
+    docstring cited and which has eight lines and no such call). A
+    `timeout_seconds` above that silently stops the thing the scout
+    exists for -- the beacon's document goes stale, the freshness window
+    ignores it, and the ladder quietly drops to the five lines of
+    evidence the decider already had, with nothing saying why. The
+    setting had a floor of 1 and no ceiling at all.
+    """
     if raw is None:
-        return dict(_WAY_OUT_MODEL_DEFAULTS)
+        # **Through the same bound as a written block.** This early
+        # return handed back the defaults unchecked, so the one
+        # construction that carries no `model` mapping at all kept a
+        # 120 s deadline on a window that leaves 15 -- the bound
+        # enforced on one path and not its sibling, which is this
+        # review's commonest species. `_way_out_model(None, ...)` is
+        # what a file with no `model:` key produces, which is most
+        # files.
+        raw = {}
     if not isinstance(raw, dict):
         raise ValueError(
             "c2.way_out.model is %r, which is not a mapping of %s"
@@ -3286,9 +3347,104 @@ def _way_out_model(raw) -> dict:
         raise ValueError("c2.way_out.model.name is %r, which is not a model "
                          "name" % (name,))
     model["name"] = name
+    asked_for = raw.get("timeout_seconds")
     model["timeout_seconds"] = _way_out_whole(
-        "model.timeout_seconds", raw.get("timeout_seconds",
-                                         model["timeout_seconds"]), 1)
+        "model.timeout_seconds",
+        model["timeout_seconds"] if asked_for is None else asked_for, 1)
+    # **And bounded above by the time the publishing cycle has for it.**
+    # The scout's cycle is `capture_slice()` then `publish_once()` --
+    # which is where the model is asked -- then
+    # `sleep(max(1, interval - _CAPTURE_SLICE))`, with `interval` half
+    # the freshness window (`scout/scout.py`'s `main`). So the period is
+    # `interval + ask`, and the document stays inside its own window
+    # only while `ask` leaves the slice's worth of room: at the window's
+    # exact half the period equals `document_max_age_seconds` and the
+    # first jitter makes every document stale. One capture slice of
+    # margin is the smallest honest bound.
+    # **And what kind of bound it is.** `timeout_seconds` reaches
+    # urllib as a *socket inactivity* deadline, not a bound on the whole
+    # question: a model that trickles bytes never trips it. So this
+    # ceiling is necessary and not sufficient, and `scout/model.py`
+    # measures the wall clock and says so when a cycle is overrun. A
+    # refusal on the strength of a bound that does not exist would be
+    # this file claiming more than it knows.
+    ceiling = max(1, int(document_max_age // 2) - _WAY_OUT_CAPTURE_SLICE)
+    if not model["enabled"]:
+        # **A deadline for a question nobody asks cannot be a reason to
+        # refuse anything.** The shipped `configs/raccoon.yaml` writes
+        # `timeout_seconds: 120` *explicitly*, inside a `model:` mapping
+        # that ships `enabled: false` -- and so does the copy-paste
+        # block on the operator page. So every real deployment was on
+        # the refuse path below, not the clamp path the fix was measured
+        # against, and `read_way_out_policy` turns that refusal into
+        # `_way_out_disabled()`: measured, any
+        # `document_max_age_seconds` under 270 switched off all four
+        # rungs, the handoff, the trail and the rung-4 poller, over one
+        # log line on a device nobody can reach.
+        #
+        # The previous round's Major was "the operator never wrote the
+        # number they were blamed for". They do write it -- because the
+        # repository wrote it for them -- and the setting still has no
+        # effect while the stage is off. Clamped for tidiness, refused
+        # for nothing.
+        if model["timeout_seconds"] > ceiling:
+            model["timeout_seconds"] = ceiling
+        return model
+    if ceiling < _WAY_OUT_MODEL_FLOOR:
+        # **An enabled model needs a deadline it can answer inside.**
+        # Measured on a real `qwen2.5:0.5b` in an arm64 container with
+        # the design's own limits: **0.49 s to 3.34 s** per question
+        # over twelve asks (the design's `## Measurements`). A ceiling
+        # below `_WAY_OUT_MODEL_FLOOR` is a configuration that reports
+        # itself working and times out on every cycle -- at
+        # `document_max_age_seconds: 30` the clamp produced a **one
+        # second** deadline and said so at `INFO`, which is a feature
+        # switched off by arithmetic with no operator told.
+        #
+        # Refused by name, because both numbers are the operator's and
+        # either one fixes it.
+        raise ValueError(
+            "c2.way_out.model is enabled and document_max_age_seconds is "
+            "%d, which leaves the question %d second(s) -- the scout "
+            "publishes every %d and the capture slice takes %d of that. A "
+            "real small model answered in 0.49-3.34 s when this was "
+            "measured, so anything under %d is a model that times out on "
+            "every cycle: raise document_max_age_seconds, or switch the "
+            "model off"
+            % (document_max_age, ceiling, int(document_max_age // 2),
+               _WAY_OUT_CAPTURE_SLICE, _WAY_OUT_MODEL_FLOOR))
+    if asked_for is None:
+        # **The default is clamped, not refused.** A `ValueError` here
+        # becomes `_way_out_disabled()` in `read_way_out_policy`, so
+        # bounding the *default* turned the whole way out off -- all
+        # four rungs, the handoff and the trail -- for any
+        # `document_max_age_seconds` between 30 and 239 as soon as the
+        # file carried any `model` mapping at all, including the
+        # shipped spelling `model: {enabled: false}`. Measured. The
+        # operator never wrote the number they were blamed for, and the
+        # feature that exists for an implant with no channel was the
+        # thing switched off. A default that does not fit is a default
+        # to lower.
+        if model["timeout_seconds"] > ceiling:
+            logger.info(
+                "c2.way_out.model.timeout_seconds was not set and its "
+                "default of %ds does not fit the scout's publishing cycle "
+                "(document_max_age_seconds = %d leaves %ds), so it is %ds "
+                "here", model["timeout_seconds"], document_max_age,
+                ceiling, ceiling)
+            model["timeout_seconds"] = ceiling
+    elif model["timeout_seconds"] > ceiling:
+        raise ValueError(
+            "c2.way_out.model.timeout_seconds is %d and the scout's "
+            "publishing cycle leaves %d seconds for the question "
+            "(document_max_age_seconds = %d, so it publishes every %d and "
+            "the capture slice takes %d of that). The model is asked on "
+            "the publishing thread, so a longer deadline stops the scout "
+            "publishing at all and the beacon's document goes stale with "
+            "nothing saying why: lower it, or raise "
+            "document_max_age_seconds"
+            % (model["timeout_seconds"], ceiling, document_max_age,
+               int(document_max_age // 2), _WAY_OUT_CAPTURE_SLICE))
     if model["enabled"] and not model["name"]:
         raise ValueError(
             "c2.way_out.model is enabled and names no model, so the scout "
@@ -3307,13 +3463,52 @@ def _way_out_is_loopback(endpoint: str) -> bool:
     text = (endpoint or "").strip().lower()
     for scheme in ("http://", "https://"):
         if text.startswith(scheme):
-            host = text[len(scheme):].split("/", 1)[0]
-            host = host.rsplit("@", 1)[-1]
+            # **The authority ends where `urlsplit` ends it**, which
+            # is at `/`, `?` **or** `#`. This read stopped at `/`
+            # alone, so `http://evil.lan:11434?@127.0.0.1` had an
+            # "authority" of `evil.lan:11434?@127.0.0.1`, whose last
+            # `@`-segment is `127.0.0.1` -- and the guard said loopback
+            # while urllib sent the request to `evil.lan`. Measured end
+            # to end with an off-host listener: the prompt left the
+            # device in cleartext and the answer that came back put a
+            # `p_success` of 0.99 on **rung 4**, the one irreversible
+            # move. `#` is the same hole.
+            #
+            # And **userinfo is refused rather than stripped**, which is
+            # what `_way_out_on_this_network` has always done for rung
+            # 2's target and says why: an authority with a `@` in it is
+            # a URL somebody is being clever with, no Ollama endpoint
+            # carries one, and its presence is the answer. That removes
+            # the `rsplit("@")` whose only purpose was to accept
+            # `http://evil.com@127.0.0.1/` -- which nobody needs and
+            # which is the shape this whole family of tricks is built
+            # from. `evidence._netloc` already reads an authority this
+            # way, with the same comment.
+            host = text[len(scheme):]
+            for stop in ("/", "?", "#"):
+                host = host.split(stop, 1)[0]
+            if "@" in host:
+                return False
             if host.startswith("["):
                 host = host[1:].split("]", 1)[0]
             else:
                 host = host.split(":", 1)[0]
-            return host in ("127.0.0.1", "localhost", "::1")
+            # **Literals only.** This set held `"localhost"`, and the
+            # docstring above gives the reason it must not: "a name
+            # that resolves to 127.0.0.1 today is a name somebody
+            # else's DNS can move tomorrow". Measured in a container
+            # with `172.17.0.3 localhost` in `/etc/hosts` --
+            # `gethostbyname("localhost")` answered `172.17.0.3`, the
+            # prompt left the host, and a third party answered with a
+            # recommendation for rung 4.
+            #
+            # And `_way_out_on_this_network`, three hundred lines up,
+            # already **refuses** `localhost` for rung 2's borrow
+            # target with that same reasoning. The two guards disagreed
+            # about the same string, in the direction that matters. The
+            # shipped endpoint is `http://127.0.0.1:11434`, so this
+            # costs nothing.
+            return host in ("127.0.0.1", "::1")
     return False
 
 
@@ -11584,10 +11779,21 @@ class Beacon:
         self._proxy_session = session
         session.proxies = {"http": url, "https": url}
         session.headers["Proxy-Authorization"] = "Basic " + token
-        return ("Credential borrowed: this implant now posts through %s as "
-                "%s (%s, seen by the scout on the tapped port). Not a test "
-                "of it: the next check-in through that proxy is"
-                % (chosen["where"], chosen["user"], chosen["kind"]))
+        # **The account is not named**, which is this file's own rule
+        # three screens down: "There is no length at which printing
+        # untrusted text is safe; the fix is not to print it." A user
+        # name is shaped by a third party's traffic, and `_egress_act`
+        # writes this answer onto the append-only trail as `outcome` --
+        # the artefact nothing removes and the operator page says to
+        # read first. Measured before: one `Proxy-Authorization` header
+        # off the wire gave a 40,185-character trail line naming the
+        # account verbatim. The kind and the proxy are what an operator
+        # acts on, and the proxy is what this implant dials.
+        return ("Credential borrowed: this implant now posts through %s "
+                "(%s, seen by the scout on the tapped port; the account is "
+                "in the borrow file and not on this line). Not a test of "
+                "it: the next check-in through that proxy is"
+                % (chosen["where"], chosen["kind"]))
 
     def _egress_portal(self) -> str:
         """Answer a captive portal the way the host answered it.
@@ -11602,10 +11808,84 @@ class Beacon:
             return refusal
         portal = self._replayable_portal(borrow)
         if portal is None:
+            # **The shape, never the body.** `borrow["portal"]["body"]`
+            # is the host's captive-portal login form **verbatim** --
+            # the username and password a user typed, taken off the
+            # wire -- and this printed the whole record with `%r`. A
+            # verb's answer is the task result: it reaches the team
+            # server's database and panel, and on the decider's path
+            # `_egress_act` writes it onto `way_out_trail.jsonl` as
+            # `outcome`. `Scout._forget` deletes the borrow file when a
+            # window closes precisely so no captured password is left
+            # on the disk; this copied one into the append-only trail,
+            # which nothing ever removes and which the operator page
+            # tells the operator to read first.
+            #
+            # Both siblings already had it right: the credential
+            # refusal above prints kinds and a count, and
+            # `_egress_nothing_to_work_on`'s portal decline is a fixed
+            # sentence with no document in it. This is the third.
+            shape = "nothing"
+            if isinstance(borrow.get("portal"), dict):
+                # **The field names this verb knows, and a count of the
+                # rest.** Not the keys themselves: a key comes from a
+                # document a third party's traffic shaped, so it *is*
+                # attacker-controlled text -- measured, a borrow record
+                # whose key was `user=alice&password=…` printed that
+                # credential in full, and truncating the key to 40
+                # characters does not help because the secret is
+                # shorter than that. There is no length at which
+                # printing untrusted text is safe; the fix is not to
+                # print it.
+                #
+                # Also bounded in count by construction: measured, a
+                # dict of 10 000 keys produced an 80 kB answer and one
+                # 50 000-character key a 50 kB one, onto the
+                # append-only trail as `outcome`, on a drop box.
+                known = [name for name in ("url", "body", "content_type")
+                         if name in borrow["portal"]]
+                other = len(borrow["portal"]) - len(known)
+                parts = list(known)
+                if other:
+                    parts.append("%d field(s) this verb does not know"
+                                 % other)
+                shape = "a record with %s" % (", ".join(parts)
+                                              or "no fields")
+                where = borrow["portal"].get("url")
+                if isinstance(where, str) and where:
+                    # **Rebuilt from the parts, not trimmed.** Stripping
+                    # `?` and `#` left the **userinfo** in, and this
+                    # branch is reached *because* of it:
+                    # `_replayable_portal` refuses a URL with any, so
+                    # the one record whose URL carries
+                    # `user:password@` is exactly the one whose URL got
+                    # printed. Measured -- the answer read
+                    # `for http://alice:S3cr3t-Pa55@portal.corp/login`.
+                    # A verb's answer is the task result: it reaches the
+                    # team server's database and panel, and on the
+                    # decider's path `_egress_act` writes it onto the
+                    # trail, which nothing ever removes and where
+                    # `docs/WAY_OUT.md` promises no password.
+                    #
+                    # So: scheme, host, port and path, each from
+                    # `urlsplit`, which is what `_replayable_portal`
+                    # already parses with.
+                    try:
+                        parts = urllib.parse.urlsplit(where)
+                        host = parts.hostname or ""
+                        if parts.port:
+                            host = "%s:%d" % (host, parts.port)
+                        trimmed = "%s://%s%s" % (parts.scheme or "?", host,
+                                                 parts.path)
+                    except (ValueError, UnicodeError):
+                        trimmed = "a url this verb could not parse"
+                    shape += " for %s" % trimmed[:200]
+            elif borrow.get("portal") is not None:
+                shape = "a %s" % type(borrow["portal"]).__name__
             return ("[error] Not answering a captive portal: the scout has "
                     "not seen the host get past one, or its record of it is "
-                    "%r, which this verb cannot replay. Nothing was "
-                    "changed." % (borrow.get("portal"),))
+                    "%s, which this verb cannot replay. Nothing was "
+                    "changed." % (shape,))
         url = portal.get("url")
         body = portal.get("body")
         content_type = portal.get("content_type") or \
@@ -11706,23 +11986,73 @@ class Beacon:
     # cost the implant its loop.
     _RADIO_TIMEOUT = 30
     # **The commands that do not wait on a network**, which is every
-    # `ip rule` and `ip addr` this rung runs: the kernel answers them
-    # from its own tables, so 30 s is a deadline for a hang and not for
-    # a slow answer -- and they are the two the rollback runs *per
-    # address*, which is what made the teardown's worst case grow
-    # without a bound. Measured: the fixed part of the rollback is nine
-    # commands and each address adds two, so at `_RADIO_TIMEOUT` the
-    # worst case was 60N + 270 and passed this unit's 600 s stop budget
-    # at four addresses. At 5 s it is 10N + 270, which stays inside it
-    # for any N a device can reach.
+    # `ip` this rung runs: the kernel answers them from its own tables,
+    # so 30 s is a deadline for a hang and not for a slow answer.
+    # `_radio_run` applies this by command name rather than per call
+    # site -- see there for the measurement and for what the teardown's
+    # worst case was before it.
     _RADIO_KERNEL_TIMEOUT = 5
 
-    def _radio_run(self, argv: List[str], timeout: int = 30):
+    @classmethod
+    def _radio_deadline(cls, argv: List[str]) -> int:
+        """How long one of this rung's commands may take.
+
+        One reader, because the test fixture's fake `_radio_run`
+        replaces the real one and so cannot see a rule written inside
+        it: a fake with its own default is a fake that models the
+        opposite of the code, which is the root of four of this
+        branch's defects. The fixture asks this.
+
+        **The basename**, because on this platform `dhclient` and `iw`
+        live in `/usr/sbin` and nowhere else -- which is why the unit
+        files carry a `PATH` naming it. Every call site passes a bare
+        name today, so nothing is broken; but anyone writing
+        `/usr/sbin/dhclient` would silently drop the DHCP deadline from
+        30 s to 5 s, and the failure would read as "DHCP on wlan0
+        failed" rather than "we did not wait for it". A deadline keyed
+        on a spelling is a deadline that changes when someone makes a
+        path explicit.
+        """
+        head = argv[0].rsplit("/", 1)[-1] if argv else ""
+        return (cls._RADIO_TIMEOUT if head in ("dhclient", "iw")
+                else cls._RADIO_KERNEL_TIMEOUT)
+
+    def _radio_run(self, argv: List[str]):
         """One command, as `(returncode, output)`. Never raises.
 
         The seam the radio rung is tested through, and the shape
         `nac_bypass.py` already runs its own `ebtables` and `ip` with.
+
+        **The deadline comes from the command**, because only two of
+        this rung's commands wait on anything outside the kernel:
+        `dhclient`, which talks to a DHCP server, and `iw`, which talks
+        to a driver. Every `ip` here reads or writes a kernel table and
+        answers in milliseconds -- measured under 32 competing netlink
+        readers and CPU spinners, worst case 0.095 s for `ip rule del`
+        and 0.058 s for `ip addr del`.
+
+        That matters because the *teardown's* worst case is the sum of
+        these deadlines and `raccoon-implant.service`'s
+        `TimeoutStopSec` has to bound it: at 30 s each the rollback was
+        eleven commands plus two per address, 340 + 10N seconds, which
+        passes a 600 s budget shared with two other components at
+        **sixteen** addresses. Two call sites had already been given the
+        short deadline by name; this is the same ruling as a rule rather
+        than a third exception, which is the species this review keeps
+        finding. The unit file carries the measured figure, which is
+        125 + 10N -- see there, and `_radio_deadline` for the rule.
+
+        **And there is no `timeout` parameter.** There was one, and its
+        docstring said "the install's `dhclient -1` passes its own, and
+        a test passes `timeout` to drive the refusal path" -- both false
+        for every one of the sixteen call sites and for every test, so
+        `if timeout is None:` could be replaced by `if True:` without
+        any test noticing. A parameter no caller uses, defended by a
+        sentence naming callers that do not exist, is two of this
+        review's species at once. `_radio_deadline` is the only source
+        of a deadline here now.
         """
+        timeout = self._radio_deadline(argv)
         try:
             done = subprocess.run(argv, capture_output=True, text=True,
                                   timeout=timeout)
@@ -11834,7 +12164,7 @@ class Beacon:
                        "SSID at all"))
 
         def step(argv):
-            code, output = self._radio_run(argv, timeout=self._RADIO_TIMEOUT)
+            code, output = self._radio_run(argv)
             if code != 0:
                 return output or ("%s exited %d" % (argv[0], code))
             return ""
@@ -12263,8 +12593,7 @@ class Beacon:
         if self._radio_route:
             self._radio_run(["ip", "route", "del"]
                             + self._radio_route.split()
-                            + ["table", self._RADIO_TABLE],
-                            timeout=self._RADIO_TIMEOUT)
+                            + ["table", self._RADIO_TABLE])
             self._radio_route = ""
             if not self._radio_displaced:
                 # **And the record goes with it when there is nothing to
@@ -12367,8 +12696,7 @@ class Beacon:
         for candidate, bits in candidates:
             if not candidate:
                 continue
-            self._radio_run(self._radio_rule("del", candidate),
-                            timeout=self._RADIO_KERNEL_TIMEOUT)
+            self._radio_run(self._radio_rule("del", candidate))
             # **And the address only at a prefix the kernel gave.**
             # `bits` is None for an address that has a rule and is not
             # on the interface -- the kernel answered the rule read and
@@ -12394,12 +12722,10 @@ class Beacon:
             promote = self._radio_promote(iface, "1")
             self._radio_run(["ip", "addr", "del",
                              "%s/%d" % (candidate, bits),
-                             "dev", iface],
-                            timeout=self._RADIO_KERNEL_TIMEOUT)
+                             "dev", iface])
             if promote is not None:
                 self._radio_promote(iface, promote)
-        self._radio_run(["iw", "dev", iface, "disconnect"],
-                        timeout=self._RADIO_TIMEOUT)
+        self._radio_run(["iw", "dev", iface, "disconnect"])
         # **Down only if this rung raised it.** An interface that was
         # already up is one the rung found, and downing it undoes a step
         # nobody took: it can be carrying an operator's own management
@@ -12418,8 +12744,7 @@ class Beacon:
         # USB adapter over.
         downed = self._radio_raised
         if downed:
-            self._radio_run(["ip", "link", "set", iface, "down"],
-                            timeout=self._RADIO_TIMEOUT)
+            self._radio_run(["ip", "link", "set", iface, "down"])
             self._radio_raised = self._radio_is_up(iface)
         self._way_out_bind("")
         # **And the route the install displaced, after all of that.**
@@ -12496,8 +12821,7 @@ class Beacon:
             else:
                 refused = ""
                 code, output = self._radio_run(
-                    self._radio_replace(runnable),
-                    timeout=self._RADIO_TIMEOUT)
+                    self._radio_replace(runnable))
                 self._radio_displaced = ""
                 if code == 0:
                     self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
@@ -12561,6 +12885,13 @@ class Beacon:
         # not be asked something, which is when both facts matter most.
         held, _already = self._radio_table_route("")
         left_mine = bool(installed_route) and held == installed_route
+        # Cleared before the three refusal returns below, so a reader
+        # cannot see a previous report's answer. Also a conservative
+        # line this suite cannot reach: the sweep calls this once per
+        # process, and the teardown's caller does not read the flag --
+        # it is here so that a second reader added later cannot be
+        # handed a stale True.
+        self._radio_only_the_table = False
         if held is None:
             about_the_table = (" Table %s could not be read afterwards, so "
                                "this answer cannot say what is left in it."
@@ -12678,6 +13009,34 @@ class Beacon:
         # what whoever recovers the device reads first.
         clean = (not (up and downed) and not refused and not left_mine
                  and held is not None)
+        # **And whether the table was the *only* thing holding it
+        # back.** The startup sweep replays the displaced route after
+        # this report, which takes back exactly the route `left_mine`
+        # is about -- and with nothing else unclean, the box then is
+        # clean while this report's `rolled: false` says otherwise.
+        # Measured: one append-only trail line carried
+        # `rolled: false` and "it is **not** clean" beside
+        # `route_left: ''`, about a box whose table, rules and
+        # addresses were all the operator's.
+        #
+        # Recorded on the instance rather than returned, because three
+        # of this method's four returns are refusals where the question
+        # does not arise, and a fourth tuple element on all of them
+        # would be four callers changed to carry a value three of them
+        # must ignore. `_radio_sweep_finish` is the one reader.
+        # `not refused` and `held is not None` are **conservative terms
+        # this suite cannot reach**, recorded rather than left looking
+        # tested: `refused` is only set when this report had a
+        # displacement of its own to replay, which on the fresh-process
+        # path comes from the ledger -- and then `_radio_replay_ledger`
+        # has nothing left to replay, so `replayed` is empty and the
+        # promotion below never runs. `held is None` is already excluded
+        # by `left_mine`, which compares `held` to a route. Both stay
+        # because the flag's whole job is to be narrower than `rolled`,
+        # and a term that cannot fire costs nothing.
+        self._radio_only_the_table = bool(
+            left_mine and not (up and downed) and not refused
+            and held is not None)
         return ("[error] Not using this implant's own radio: %s. %s the rung "
                 "could have taken has been rolled back, the kernel reports "
                 "nothing of this rung's left on %s, and it is %s%s.%s%s"
@@ -12926,8 +13285,7 @@ class Beacon:
         code, _output = self._radio_run(
             ["dhclient", "-r", "-cf", "/dev/null", "-sf", "/bin/true",
              "-lf", self._way_out_path(_WAY_OUT_RADIO_LEASE_NAME),
-             "-pf", _WAY_OUT_RADIO_PID, iface],
-            timeout=self._RADIO_TIMEOUT)
+             "-pf", _WAY_OUT_RADIO_PID, iface])
         return code == 0
 
     def _radio_private(self) -> None:
@@ -13008,8 +13366,7 @@ class Beacon:
         with the same words.
         """
         code, output = self._radio_run(
-            ["ip", "route", "show", "table", self._RADIO_TABLE],
-            timeout=self._RADIO_TIMEOUT)
+            ["ip", "route", "show", "table", self._RADIO_TABLE])
         if code != 0:
             if "does not exist" in output:
                 # **A table the kernel says does not exist is empty**,
@@ -13160,7 +13517,7 @@ class Beacon:
         clean interface.
         """
         code, output = self._radio_run(["ip", "-o", "addr", "show", "dev",
-                                        iface], timeout=self._RADIO_TIMEOUT)
+                                        iface])
         if code != 0:
             return None
         found = {}                  # type: Dict[str, int]
@@ -13245,7 +13602,7 @@ class Beacon:
         found = []                  # type: List[str]
         code, output = self._radio_run(
             ["ip", "rule", "show", "table", self._RADIO_TABLE,
-             "pref", self._RADIO_RULE_PREF], timeout=self._RADIO_TIMEOUT)
+             "pref", self._RADIO_RULE_PREF])
         if code != 0:
             return None
         for line in output.splitlines():
@@ -13305,10 +13662,22 @@ class Beacon:
                     "safe answer to an unknown is not to make the one "
                     "irreversible move. Nothing was changed.")
         if document.get("identity_pre_spent"):
-            return ("[error] Not taking the host's identity: this build's "
-                    "nac_bypass.enabled is true, so the identity was taken "
-                    "at boot and the rung is already spent. Nothing was "
-                    "changed.")
+            # **Both causes, because the scout publishes one bool for
+            # two.** The field is true when `nac_bypass.enabled` is set
+            # -- the identity was taken at boot -- *or* when a request
+            # was made and taken in an earlier window. Naming only the
+            # first told an operator whose `nac_bypass.enabled` is
+            # false that their build's configuration said otherwise,
+            # which is a sentence sending them to the wrong file. The
+            # two are not usually distinguishable from here: the reader
+            # above catches a request file this process can read, so
+            # this branch is the one where it cannot and the published
+            # fact is all there is.
+            return ("[error] Not taking the host's identity: the scout "
+                    "reports the rung already spent -- either this "
+                    "build's nac_bypass.enabled is true and the identity "
+                    "was taken at boot, or a request was made and taken "
+                    "in an earlier window. Nothing was changed.")
         # **The radio rung goes first.** Rung 4's whole effect is on the
         # tapped port: `nac_bypass` rewrites what leaves `eth0` and `br0`
         # under the host's MAC. While rung 3 holds a lease every socket
@@ -13325,6 +13694,33 @@ class Beacon:
         # the move, the identity is worthless and the radio is the only
         # thing left. The ladder is an order of *first* attempts, not a
         # one-way door.
+        #
+        # **But the request's bytes go down first.** The teardown below
+        # is irreversible for this cycle -- the lease released, the
+        # address removed, the association dropped, the client ended --
+        # and the write that records the request came after it. So a
+        # read-only `/opt` or a full disk took rung 3 away *and* failed
+        # to ask for rung 4: `main.py` never saw a request, and the
+        # implant had neither way out. Staging the document here leaves
+        # only an `os.replace` inside one directory after the teardown,
+        # which allocates nothing and cannot run out of space.
+        #
+        # An empty answer means the write could not be made, and then
+        # the radio rung is left exactly as it is: the rung is not
+        # spent, nothing is torn down, and the next cycle may find a
+        # disk that works.
+        staged = self._way_out_stage(_WAY_OUT_IDENTITY_NAME, {
+            "version": _WAY_OUT_STATE_VERSION,
+            "requested": time.time(),
+            "stuck_cycles": self._stuck_cycles,
+        })
+        if not staged:
+            return ("[error] Not taking the host's identity: the request "
+                    "could not be written to %s, so main.py would never "
+                    "see it -- and the radio rung would have been torn "
+                    "down for a move nothing was going to make. Nothing "
+                    "was changed, and the rung is not spent."
+                    % self._way_out_path(_WAY_OUT_IDENTITY_NAME))
         rolled = ""
         if self._way_out_source:
             iface, _why = self._radio_iface()
@@ -13385,11 +13781,7 @@ class Beacon:
                 # one between the refusal and the rest.
                 rolled = (" The radio rung's teardown did not finish: %s"
                           % answer.split(". ", 1)[-1])
-        self._way_out_write(_WAY_OUT_IDENTITY_NAME, {
-            "version": _WAY_OUT_STATE_VERSION,
-            "requested": time.time(),
-            "stuck_cycles": self._stuck_cycles,
-        })
+        self._way_out_commit(_WAY_OUT_IDENTITY_NAME, staged)
         # The flag is set **only when the file is not there**, which is
         # the whole of what it is for: a read-only `/opt` or a full disk
         # must not turn the one irreversible move into one this implant
@@ -13597,6 +13989,34 @@ class Beacon:
                     "every attempt would be a refusal that still cost an "
                     "attempt of the budget", number, verb)
                 continue
+            if (not self._way_out_enabled
+                    and _WAY_OUT_RUNG_OF.get(verb, _WAY_OUT_UNGATED_RUNG)
+                    > _WAY_OUT_UNGATED_RUNG):
+                # **Kept, and said once.** The three refusals above drop
+                # their rule because an attempt would cost the budget;
+                # these two -- `radio` and `identity` -- are refused by
+                # the *arithmetic* instead, and `_egress_act` walks past
+                # a refused rung without spending anything. Measured:
+                # `spent` stays 0 over three cycles with both rules in
+                # the policy, so there is nothing to protect the budget
+                # from and the rule stays where the operator put it.
+                #
+                # What was missing is the saying. An operator who writes
+                # a `radio` rule on a build with `c2.way_out` off got
+                # **no line anywhere**, while each of the three
+                # neighbouring classes names its rule number -- and
+                # `docs/EGRESS_DECIDER.md` sends them to read
+                # `docs/WAY_OUT.md` first, which the build did not back
+                # up. A rule that can never fire and says nothing is the
+                # worst of the three outcomes.
+                logger.warning(
+                    "The egress decider will never reach rule %d (try: "
+                    "%s): that verb is rung %d, and with c2.way_out off "
+                    "this build's arithmetic refuses anything above rung "
+                    "%d. The rule is kept and costs no attempt of the "
+                    "budget -- it simply cannot fire. See docs/WAY_OUT.md",
+                    number, verb, _WAY_OUT_RUNG_OF[verb],
+                    _WAY_OUT_UNGATED_RUNG)
             kept.append((number, rule))
         return kept
 
@@ -13709,7 +14129,33 @@ class Beacon:
         """
         path = self._way_out_path(_WAY_OUT_TRAIL_NAME)
         try:
-            flags = (os.O_WRONLY | os.O_CREAT | os.O_APPEND
+            # **The directory first**, because this append can be the
+            # first write of a device's life: `start()` runs
+            # `_way_out_sweep_radio` before any document is written, and
+            # that sweep's line is the record of whether an earlier run
+            # left the radio rung up. Without this the open hit `ENOENT`,
+            # the outer handler logged "could not be appended to", and
+            # the line was gone -- so the one start where the trail
+            # matters most was the one start it could not be written on.
+            # Reproduced.
+            #
+            # `repair_mode=False`: see the helper. A loose mode on this
+            # directory is refused below rather than quietly fixed,
+            # because an append-only file in a directory a stranger
+            # could write may already have been swapped.
+            self._way_out_ensure_dir(os.path.dirname(path),
+                                     repair_mode=False)
+            # **`O_RDWR` and not `O_WRONLY`**, so the one-byte tail read
+            # below can happen. `O_APPEND` is what makes this
+            # append-only -- every write goes to the end whatever the
+            # file offset says -- and that is unchanged; the read is the
+            # only thing the extra bit buys. It was `O_WRONLY`, and
+            # `os.pread` then failed with `EBADF` into an `except
+            # OSError: pass`, so the torn-line guard below was dead and
+            # said nothing about being dead. A silent `except` around
+            # the check that a guard depends on is how the guard became
+            # decoration.
+            flags = (os.O_RDWR | os.O_CREAT | os.O_APPEND
                      | getattr(os, "O_NOFOLLOW", 0))
             descriptor = os.open(path, flags, 0o600)
             try:
@@ -13753,25 +14199,101 @@ class Beacon:
                     return      # the `finally` below closes it
                 line = (json.dumps(entry, sort_keys=True, default=str)
                         + "\n").encode("utf-8")
-                # **And a write that did not finish is not a line.**
-                # `os.write`'s answer was discarded, so a short write --
-                # `ENOSPC` on a drop box whose disk has filled, which is
-                # a device that has been dark for days -- left a line
-                # with no newline and the next append continued on it:
-                # one line that is two half-entries and parses as
-                # neither. Looped, and said once if it still cannot
-                # finish.
-                written = 0
-                while written < len(line):
-                    step = os.write(descriptor, line[written:])
-                    if not step:
+                # **And a line never continues somebody else's torn
+                # one.** A short write leaves bytes with no newline, and
+                # the next append used to continue on them: one line
+                # that is two half-entries and parses as neither -- and
+                # the entry that gets swallowed is the *new* one, which
+                # on the last append of a burned deployment is
+                # `event: rollback`, the line this design means to
+                # outlive the outage.
+                #
+                # So the tail is inspected first and this entry starts
+                # on a fresh line either way. The torn fragment stays,
+                # as its own unparseable line: that is honest evidence
+                # that something was lost, and it is strictly better
+                # than truncating, which cannot be done safely while
+                # another process may have appended since (measured:
+                # eight concurrent appenders interleave not at all under
+                # `O_APPEND`, so a truncation computed from a stale size
+                # would destroy a line that is not ours).
+                # **The size now, not the one `fstat` saw.** `owner`
+                # is read for the ownership check above, and under a
+                # concurrent appender `owner.st_size - 1` is a stale
+                # offset: measured, the pread then read a byte from the
+                # middle of a file another process had already
+                # completed, so the guard warned about a torn line that
+                # was not there and inserted a blank one. `O_APPEND`
+                # ignores the offset for *writes*, so seeking is free of
+                # consequence here.
+                size = os.lseek(descriptor, 0, os.SEEK_END)
+                if size:
+                    try:
+                        tail = os.pread(descriptor, 1, size - 1)
+                    except OSError as exc:
+                        # **Said, not swallowed.** This `except` held a
+                        # bare `pass` and the descriptor was `O_WRONLY`,
+                        # so the guard below never ran on any platform
+                        # and nothing recorded that it had not.
                         logger.warning(
-                            "way out: the trail %s took %d of %d bytes and "
-                            "then nothing, so the last line is incomplete "
-                            "and the next append would continue on it",
-                            path, written, len(line))
-                        break
-                    written += step
+                            "way out: the trail %s could not be read back "
+                            "to check it ends on a whole line (%s), so this "
+                            "entry starts on a new line to be safe",
+                            path, exc)
+                        # **`b""` and not `b"\n"`.** Assuming a newline
+                        # means assuming the file is whole, so the entry
+                        # continues a fragment if there is one -- and
+                        # the lines above say the entry that gets
+                        # swallowed is the *new* one, which on the last
+                        # append of a burned deployment is
+                        # `event: rollback`. The other way costs at
+                        # worst one blank line. And the reachable cause
+                        # of a pread failure on an `O_RDWR` descriptor
+                        # is `EIO`: the failing storage that produced
+                        # the torn line in the first place.
+                        tail = b""
+                    if tail != b"\n":
+                        logger.warning(
+                            "way out: the trail %s ends mid-line, so a "
+                            "previous append did not finish; this entry "
+                            "starts on a new line and that fragment is "
+                            "left as evidence", path)
+                        line = b"\n" + line
+                written = 0
+                try:
+                    while written < len(line):
+                        step = os.write(descriptor, line[written:])
+                        if not step:
+                            logger.warning(
+                                "way out: the trail %s took %d of %d bytes "
+                                "and then nothing, so the last line is "
+                                "incomplete; the next append will start a "
+                                "new one",
+                                path, written, len(line))
+                            break
+                        written += step
+                except OSError as exc:
+                    # **The branch a real `ENOSPC` takes.** Measured on
+                    # a real 64 KiB tmpfs: `write()` returns the **short
+                    # count** when it could write some of the buffer and
+                    # raises only when it could write nothing -- so a
+                    # full disk is a short return, which the loop above
+                    # handles by advancing `written`, followed by
+                    # `ENOSPC` on the next call, which lands here. The
+                    # `if not step:` branch above therefore never fires
+                    # for a full disk, and before this `except` existed
+                    # the outer handler said "could not be appended to"
+                    # over the bytes that had been.
+                    #
+                    # Two earlier versions of this comment said
+                    # `os.write` "writes what fits and raises" in one
+                    # call. It does not, and this file's own test fake
+                    # had it right while the prose had it wrong.
+                    logger.warning(
+                        "way out: the trail %s took %d of %d bytes before "
+                        "the write failed (%s), so the last line is "
+                        "incomplete; the next append will start a new one",
+                        path, written, len(line), exc)
             finally:
                 os.close(descriptor)
         except Exception as exc:
@@ -14061,9 +14583,21 @@ class Beacon:
         """Bound an advisory probability to +-0.2 around the prior.
 
         A copy of `safety.clamp_llm_adjustment`, for the reason the rows
-        above are copies. A proposal that is not a finite number is
+        above are copies. A proposal that is not a **number** is
         discarded in favour of the prior, which is the same stance
-        `read_egress_policy` takes toward a rule it cannot read.
+        `read_egress_policy` takes toward a rule it cannot read: a
+        string, a list, None, and NaN all leave the prior standing.
+
+        `+-inf` is **clamped, not discarded**, and that is the point of
+        a clamp rather than an oversight -- `json.loads` accepts
+        `Infinity` by default, so a model can propose it. It lands on
+        `prior +- 0.2`, which is exactly where `0.99` and `0.01` land:
+        the most favourable number the model can name buys it no more
+        than the span already allows. Discarding it instead would make
+        `Infinity` *weaker* than `0.99`, which is a difference nothing
+        here wants to depend on. This sentence said "finite" while the
+        arithmetic always clamped; the word, not the behaviour, was the
+        error.
         """
         try:
             value = float(proposed)
@@ -14335,6 +14869,66 @@ class Beacon:
                 return False
         return not stat.S_ISLNK(found.st_mode)
 
+    def _way_out_ensure_dir(self, directory: str,
+                            repair_mode: bool = True) -> None:
+        """The state directory, 0700 and this euid's. Raises on anything else.
+
+        **One reader for two writers.** This stood inside
+        `_way_out_write` and `_way_out_append_trail` had none, so the
+        trail could only be written into a directory some *other* file
+        had already created. `start()` calls `_way_out_sweep_radio`
+        before anything writes a document, so on a first boot the
+        sweep's own line -- the one that says whether an earlier run
+        left the radio rung up -- hit `ENOENT` in the outer handler and
+        became a log warning and nothing else. Reproduced: with the
+        directory removed the trail file is not created and the append
+        answers "could not be appended to ([Errno 2] ...)"; with it in
+        place the same call writes the line.
+
+        The same reading `handoff._ensure_dir` does, and for the same
+        reasons: a directory somebody else made keeps its mode unless
+        this tightens it, and a symlink to a directory answers `isdir`
+        with True -- so a link planted at this name would have the root
+        beacon writing its state wherever somebody else chose.
+
+        **`repair_mode` is the one place the two writers differ**, and
+        the difference has a reason rather than being an accident of
+        factoring. A document writer replaces its whole file every
+        time, so a loose mode on a directory it owns is a thing it can
+        simply fix. The trail cannot: it is append-only, and a
+        directory anybody could write means a stranger may already have
+        swapped the file -- tightening the mode would not undo that, it
+        would only erase the evidence that the condition existed. So
+        the trail passes False and lets its own reading refuse, which
+        is the ruling its warning already carries: "a trail somebody
+        else can write is not evidence of anything".
+        """
+        try:
+            found = os.lstat(directory)
+        except OSError:
+            found = None
+        if found is None:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            os.chmod(directory, 0o700)
+        elif stat.S_ISLNK(found.st_mode):
+            raise ValueError(
+                "%s is a symbolic link, and following it would write "
+                "this implant's state wherever somebody else chose"
+                % directory)
+        elif not stat.S_ISDIR(found.st_mode):
+            raise ValueError("%s is not a directory" % directory)
+        elif found.st_uid != os.geteuid():
+            # `chmod` is not `chown`: a directory somebody else
+            # created stays theirs, and 0700 then hands *them*
+            # exclusive owner-rwx. Measured, so the mode was never
+            # the guard it was documented as.
+            raise ValueError(
+                "%s belongs to uid %d and this process is uid %d, so "
+                "tightening its mode would not take it back"
+                % (directory, found.st_uid, os.geteuid()))
+        elif stat.S_IMODE(found.st_mode) != 0o700 and repair_mode:
+            os.chmod(directory, 0o700)
+
     def _way_out_write(self, name: str, document: dict) -> None:
         """One small JSON file 0600, whole or not at all. Raises nothing.
 
@@ -14343,42 +14937,36 @@ class Beacon:
         scout never reads half a document. A copy and not an import, for
         the reason at the top of this file.
         """
+        scratch = self._way_out_stage(name, document)
+        if scratch:
+            self._way_out_commit(name, scratch)
+
+    def _way_out_stage(self, name: str, document: dict) -> str:
+        """The bytes on the disk under a scratch name, or "". Raises nothing.
+
+        **The half that can fail.** Split out of `_way_out_write`
+        because rung 4 needs the two halves apart: it tears rung 3's
+        lease, address, association and client down *before* recording
+        its request, on the ground that the identity is worthless while
+        every socket is pinned to the radio's address. If the record
+        then could not be written -- a read-only `/opt`, a full disk --
+        the radio way out was gone, `main.py` never saw a request, and
+        the implant had neither rung. Staging first leaves only the
+        rename after the teardown, and a rename inside one directory
+        cannot run out of space.
+
+        Everything that can refuse is here: the directory reading,
+        `mkstemp`, the write, the `fsync`. `ENOSPC` in particular
+        reaches this and not the commit, because `mkstemp` creates a
+        zero-byte file that succeeds on a full disk and the bytes are
+        what fails.
+        """
         path = self._way_out_path(name)
         scratch = ""
         try:
-            # The same reading `handoff._ensure_dir` does, and for the
-            # same reasons: a directory somebody else made keeps its mode
-            # unless this tightens it, and a symlink to a directory
-            # answers `isdir` with True -- so a link planted at this name
-            # would have the root beacon writing its state wherever
-            # somebody else chose. Three of the seven files are written
-            # here.
+            # Three of the seven files are written here.
             directory = os.path.dirname(path)
-            try:
-                found = os.lstat(directory)
-            except OSError:
-                found = None
-            if found is None:
-                os.makedirs(directory, mode=0o700, exist_ok=True)
-                os.chmod(directory, 0o700)
-            elif stat.S_ISLNK(found.st_mode):
-                raise ValueError(
-                    "%s is a symbolic link, and following it would write "
-                    "this implant's state wherever somebody else chose"
-                    % directory)
-            elif not stat.S_ISDIR(found.st_mode):
-                raise ValueError("%s is not a directory" % directory)
-            elif found.st_uid != os.geteuid():
-                # `chmod` is not `chown`: a directory somebody else
-                # created stays theirs, and 0700 then hands *them*
-                # exclusive owner-rwx. Measured, so the mode was never
-                # the guard it was documented as.
-                raise ValueError(
-                    "%s belongs to uid %d and this process is uid %d, so "
-                    "tightening its mode would not take it back"
-                    % (directory, found.st_uid, os.geteuid()))
-            elif stat.S_IMODE(found.st_mode) != 0o700:
-                os.chmod(directory, 0o700)
+            self._way_out_ensure_dir(directory)
             data = (json.dumps(document, sort_keys=True) + "\n").encode()
             descriptor, scratch = tempfile.mkstemp(
                 prefix="." + name + ".", dir=directory)
@@ -14387,8 +14975,7 @@ class Beacon:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.chmod(scratch, 0o600)
-            os.replace(scratch, path)
-            scratch = ""
+            return scratch
         except Exception as exc:
             # One line, and the beacon carries on. A read-only /opt or a
             # full disk costs the operator the trail and nothing else.
@@ -14400,6 +14987,34 @@ class Beacon:
                     os.unlink(scratch)
                 except OSError:
                     pass
+            return ""
+
+    def _way_out_commit(self, name: str, scratch: str) -> None:
+        """Move a staged file over its target. Raises nothing.
+
+        The step that cannot fail for the reasons the staging can: both
+        names are in the same directory, which is already known to exist
+        and to be this euid's, and `os.replace` allocates nothing.
+
+        **No answer, because neither caller could use one.** It
+        returned a bool nobody read: `_way_out_write` has nothing to do
+        with a failure beyond the log line, and rung 4 reads the file
+        *back* afterwards -- which is the stronger question, since it
+        also asks whether what landed is readable and this euid's. A
+        mutation inverting the bool survived the suite, which is how an
+        unread answer shows itself.
+        """
+        path = self._way_out_path(name)
+        try:
+            os.replace(scratch, path)
+        except Exception as exc:
+            logger.warning(
+                "way out: %s was written but could not be moved into place "
+                "(%s), so the scout will not see this window", path, exc)
+            try:
+                os.unlink(scratch)
+            except OSError:
+                pass
 
     def _egress_warn_tap_flags(self, number: int, rule: dict) -> None:
         """Name a rule that can never match because there is no scout.
@@ -14712,8 +15327,43 @@ class Beacon:
                 return "there is no fresh scout document to read the "\
                        "pre-spent fact from"
             if document.get("identity_pre_spent"):
-                return "this build's nac_bypass.enabled is true, so the "\
-                       "identity was taken at boot"
+                # One bool for two causes; see `_egress_identity`.
+                return "the scout reports the rung already spent, either "\
+                       "at boot through nac_bypass.enabled or by a request "\
+                       "taken in an earlier window"
+            # **A state directory this process cannot write.** The rung
+            # is a request file and nothing else: with a read-only
+            # `/opt` -- which is how this implant's own image mounts it
+            # on some of the hardware the page lists -- `main.py` can
+            # never see one, so the refusal is guaranteed and belongs
+            # here rather than inside the verb, where it cost an
+            # attempt of a budget of three.
+            #
+            # **`os.access` and no probe file.** A staged-and-removed
+            # probe was tried here and is the wrong trade: it answers
+            # more causes, and it costs an eighth name in the table this
+            # page calls the forensic footprint of a device built to
+            # look like an IP phone. `access(W_OK)` answers the
+            # dominant cause correctly for the user this implant
+            # actually runs as -- measured, False on a read-only mount
+            # even for euid 0, which is the `/opt` this message names.
+            # What it cannot see is a full disk, and a directory a local
+            # attacker owns: for root it reports both as writable. Those
+            # two cost one attempt of the window's budget and then meet
+            # the staging in `_egress_identity`, which refuses with rung
+            # 3 still up -- so they cost an attempt and never the way
+            # out.
+            #
+            # `isdir` first, because a directory that is not there yet
+            # is not a directory that cannot be written: `access`
+            # answers False for a missing path, and the staging creates
+            # it.
+            if self._way_out_state_dir and os.path.isdir(
+                    self._way_out_state_dir) and not os.access(
+                        self._way_out_state_dir, os.W_OK):
+                return ("%s cannot be written by this process, so the "
+                        "request file the rung consists of would never "
+                        "reach main.py" % self._way_out_state_dir)
         elif verb == "gsocket":
             if not self.gsocket_enabled:
                 return "this build has no carrier to start"
@@ -14792,8 +15442,7 @@ class Beacon:
             # irreversible rung having never tried the reversible one.
             blocked = ("broadcast", "anycast", "multicast")
             code, output = self._radio_run(
-                ["ip", "route", "show", "table", self._RADIO_TABLE],
-                timeout=self._RADIO_TIMEOUT)
+                ["ip", "route", "show", "table", self._RADIO_TABLE],)
             if code == 0:
                 lines = [line.split() for line in output.splitlines()
                          if line.strip() and not line.startswith(("\t", " "))]
@@ -16432,8 +17081,7 @@ class Beacon:
             left = []               # type: List[str]
             for address in marked:
                 code, _output = self._radio_run(
-                    self._radio_rule("del", address),
-                    timeout=self._RADIO_TIMEOUT)
+                    self._radio_rule("del", address))
                 if code != 0:
                     left.append(address)
             client = False
@@ -16558,6 +17206,45 @@ class Beacon:
         # did not finish and said nothing about what it would not do.
         # `_radio_also` is the writer the teardown's four returns use;
         # this is the fifth caller of the same sentence.
+        if (replayed and route == "" and not rolled
+                and getattr(self, "_radio_only_the_table", False)):
+            # **And the verdict follows, because the replay took back
+            # the one thing holding it.** `_radio_only_the_table` is
+            # set by the rollback when this rung's own route in table
+            # %s was the *sole* reason it could not say clean -- no
+            # address left, no rule left, no refused command, a table
+            # it could read. The replay overwrote exactly that route
+            # with the operator's, and `route == ""` is this sweep's
+            # own audit agreeing. Promoting on anything less would
+            # answer "clean" over an address or a rule the kernel
+            # refused, which is the one direction this field must never
+            # be wrong in -- measured, a promotion without this guard
+            # wrote `rolled: true` about a box still carrying this
+            # rung's source rule.
+            rolled = True
+        if replayed and holding.get("installed") and route == "":
+            # **The carried-over clause goes when the replay made it
+            # false.** `answer` was formatted by the rollback, *before*
+            # the replay ran -- and on a fresh process that rollback
+            # cannot delete the rung's own route, so it says "But table
+            # N still holds `<route>`, the route this rung installed,
+            # so it is **not** clean" about a route this replay has
+            # since overwritten with the operator's. Measured on a real
+            # kernel and with the branch's own fixture: one append-only
+            # line carried that sentence beside `route_left: ''`, which
+            # says the opposite, and `docs/WAY_OUT.md` calls the trail
+            # the thing you read to decide whether the box is clean.
+            #
+            # Only the clause about the table is replaced. Whatever
+            # else the rollback said it left -- an address, a rule, a
+            # reading it could not take -- is still true and still
+            # there, and `rolled` is still its answer.
+            marker = " But table %s still holds" % self._RADIO_TABLE
+            if marker in answer:
+                answer = answer.split(marker, 1)[0] + (
+                    " The route this rung had displaced in table %s has "
+                    "been put back."
+                    % self._RADIO_TABLE)
         self._way_out_sweep_said(marked, rolled, why,
                                  outcome=answer + self._radio_also(refused),
                                  route_left=route)
@@ -16656,14 +17343,31 @@ class Beacon:
                        else "now holds something this rung did not put "
                             "there",
                        self._radio_ledger_tried(found, output="")))
-        code, output = self._radio_run(self._radio_replace(spec),
-                                       timeout=self._RADIO_TIMEOUT)
+        code, output = self._radio_run(self._radio_replace(spec))
         if code == 0:
             logger.warning(
                 "way out: the sweep put back the route an earlier run of "
                 "this process displaced in table %s (%r)",
                 self._RADIO_TABLE, spec)
             self._way_out_remove(_WAY_OUT_RADIO_ROUTE_NAME)
+            # **`rolled` is left alone, deliberately.** This replay
+            # does take back the route the rollback could not -- a
+            # fresh process has `self._radio_route == ""`, so
+            # `_radio_rollback_report` never deletes the rung's own
+            # route and writes `rolled: false` over it -- but `rolled`
+            # false has other causes in the same report: an address the
+            # kernel would not remove, a source rule it refused, a
+            # reading it could not take. Promoting here would answer
+            # "clean" over any of those, which is the one direction
+            # this trail must never be wrong in. Measured: with an
+            # `ip rule del` refused, promotion wrote `rolled: true`
+            # about a box still carrying this rung's rule.
+            #
+            # What *was* wrong is the **sentence**, which
+            # `_radio_sweep_finish` now re-derives: it quoted a route
+            # this arm had already overwritten, so one line said "it is
+            # **not** clean" beside `route_left: ''`. The field stays
+            # conservative and the prose stops contradicting it.
             return spec, rolled, ""
         return ("", False,
                 "the route this rung displaced in table %s could not be put "
@@ -17034,8 +17738,7 @@ class Beacon:
         measured.
         """
         found = dict.fromkeys(addresses, "")
-        code, output = self._radio_run(["ip", "-o", "addr", "show"],
-                                       timeout=self._RADIO_TIMEOUT)
+        code, output = self._radio_run(["ip", "-o", "addr", "show"])
         if code != 0:
             return None
         for line in output.splitlines():

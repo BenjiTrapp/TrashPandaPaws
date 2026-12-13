@@ -60,11 +60,27 @@ A_TAP = {"flags": ["portal_answered"], "proxies": ["10.0.0.1:3128"],
 LOOPBACK_ENDPOINTS = (
     ("http://127.0.0.1:11434", True),
     ("http://127.0.0.1", True),
-    ("http://localhost:11434", True),
-    ("HTTP://LOCALHOST:11434", True),
+    # **`localhost` is refused**, and both checkers took it until a
+    # review measured what it buys: in a container with
+    # `172.17.0.3 localhost` in `/etc/hosts`,
+    # `gethostbyname("localhost")` answers `172.17.0.3`, the prompt --
+    # which says there is an implant, what it bridges and how long it
+    # has been dark -- left the host, and the second listener answered
+    # with a complete recommendation for rung 4. Both docstrings give
+    # the reason in advance ("a name that resolves to 127.0.0.1 today
+    # is a name somebody else's DNS can move tomorrow") and
+    # `_way_out_on_this_network` already refused the same string for
+    # rung 2's borrow target. The shipped endpoint is a literal.
+    ("http://localhost:11434", False),
+    ("HTTP://LOCALHOST:11434", False),
     ("http://[::1]:11434", True),
     ("https://127.0.0.1:11434", True),
-    ("http://evil.com@127.0.0.1/", True),
+    # **Userinfo is refused, not stripped**, which is what
+    # `_way_out_on_this_network` has always done for rung 2's target. No
+    # Ollama endpoint carries a `@`, and accepting this row is the only
+    # reason the old reader had an `rsplit("@")` -- the primitive the
+    # two rows below are built from.
+    ("http://evil.com@127.0.0.1/", False),
     ("http://127.0.0.1:11434/api/generate", True),
     # 0.0.0.0 is "every interface", which is the one address the design's
     # anti-goal names: a listener there is handed to anyone on the network
@@ -75,6 +91,32 @@ LOOPBACK_ENDPOINTS = (
     # the first.
     ("http://127.0.0.1@evil.com/", False),
     ("http://127.0.0.1:11434@evil.com/", False),
+    # **The authority ends at `/`, `?` *and* `#`.** The reader stopped
+    # at `/` alone, so the "authority" of the first row below was
+    # `evil.lan:11434?@127.0.0.1`, whose last `@`-segment is
+    # `127.0.0.1` -- and both guards said loopback while urllib sent
+    # the request to `evil.lan`. Measured end to end against an
+    # off-host listener: the prompt left the device in cleartext and
+    # the answer that came back put a `p_success` of 0.99 on **rung
+    # 4**, the one irreversible move.
+    #
+    # This table had `?` without `@` (below) and `@` without `?`
+    # (above), and never the combination: a property tested in two
+    # dimensions separately and never together.
+    ("http://evil.lan:11434?@127.0.0.1", False),
+    ("http://evil.lan:11434#@127.0.0.1", False),
+    ("http://172.17.0.3:18080?@127.0.0.1", False),
+    ("http://172.17.0.3:18080#@127.0.0.1", False),
+    ("http://127.0.0.1:11434?@evil.lan", True),
+    ("http://127.0.0.1:11434#x", True),
+    # **Port-less, which is the row that needs `#` to be a boundary.**
+    # With a port, `split(":")[0]` trims the fragment by accident and
+    # the answer is right either way; without one, dropping `#` from
+    # the boundary list leaves `127.0.0.1#x`, which is in no loopback
+    # set. So this row is what makes that third boundary a measured
+    # line rather than decoration.
+    ("http://127.0.0.1#x", True),
+    ("http://[::1]#x", True),
     # Hosts that merely mention loopback.
     ("http://127.0.0.1.evil.lan:11434", False),
     ("http://model.lan/?at=127.0.0.1", False),
@@ -450,6 +492,228 @@ class TestTheQuestionDoesNotLeaveThisHost(unittest.TestCase):
             time.sleep(0.02)
         self.assertTrue(seen, "nothing reached the loopback listener")
         self.assertIn(b"/api/generate", seen[0])
+
+    def redirector(self, code, target_port):
+        """A loopback listener that answers `code` pointing elsewhere."""
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        server.settimeout(0.2)
+        done = threading.Event()
+        body = (
+            "HTTP/1.1 %d Moved\r\n"
+            "Location: http://127.0.0.1:%d/api/generate\r\n"
+            "Content-Length: 0\r\n"
+            "Connection: close\r\n\r\n" % (code, target_port)
+        ).encode("ascii")
+
+        def accept():
+            while not done.is_set():
+                try:
+                    connection, _peer = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                try:
+                    connection.recv(8192)
+                    connection.sendall(body)
+                except OSError:
+                    pass
+                finally:
+                    connection.close()
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+
+        def stop():
+            done.set()
+            thread.join(timeout=5)
+            server.close()
+
+        self.addCleanup(stop)
+        return server.getsockname()[1]
+
+    def test_a_redirect_from_the_model_reaches_nobody_else(self):
+        # **Two listeners, because one cannot show this.** `_is_loopback`
+        # reads the endpoint's text and the empty `ProxyHandler` strips
+        # the proxy; neither constrains where the socket ends up.
+        # `build_opener` installs a redirect handler by default, so a
+        # 301/302/303 from whatever answers on the configured loopback
+        # port sent the request to **any address it named** -- measured
+        # -- and the answer from there was parsed and acted on, up to a
+        # `p_success` on rung 4, the one irreversible rung. A third
+        # party choosing the implant's loudest move, and an outbound
+        # connection nobody sanctioned from a device whose cover is that
+        # it looks like an IP phone.
+        for code in (301, 302, 303, 307, 308):
+            with self.subTest(code=code):
+                elsewhere, target_port = self.listener()
+                port = self.redirector(code, target_port)
+                answer = model_mod.ask(
+                    dict(A_MODEL,
+                         endpoint="http://127.0.0.1:%d/" % port,
+                         timeout_seconds=3),
+                    A_STATE, A_TAP)
+                deadline = time.time() + 1.0
+                while not elsewhere and time.time() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(
+                    elsewhere, [],
+                    "a %d from the model took the request to a second "
+                    "host: %r" % (code, elsewhere[0][:200] if elsewhere
+                                  else b""))
+                self.assertIsNone(
+                    answer,
+                    "a %d was followed and its answer was acted on: %r"
+                    % (code, answer))
+
+    def test_a_redirect_cannot_hand_the_gate_a_rung(self):
+        # The harm, end to end: the second host answers with a complete,
+        # well-formed recommendation for rung 4. Measured before the fix:
+        # `ask()` returned it.
+        chose = (b'{"response": "{\"verb\": \"identity\", '
+                 b'\"p_success\": 0.99, '
+                 b'\"why\": \"a party that is not this host '
+                 b'chose rung 4\"}"}')
+        server = socket.socket()
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        server.settimeout(0.2)
+        done = threading.Event()
+
+        def accept():
+            while not done.is_set():
+                try:
+                    connection, _peer = server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                try:
+                    connection.recv(8192)
+                    connection.sendall(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n"
+                        b"Connection: close\r\n\r\n%s"
+                        % (len(chose), chose))
+                except OSError:
+                    pass
+                finally:
+                    connection.close()
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (done.set(), thread.join(timeout=5),
+                                 server.close()))
+        target_port = server.getsockname()[1]
+        port = self.redirector(302, target_port)
+
+        self.assertIsNone(
+            model_mod.ask(dict(A_MODEL,
+                               endpoint="http://127.0.0.1:%d/" % port,
+                               timeout_seconds=3),
+                          A_STATE, A_TAP),
+            "a third party's recommendation for the irreversible rung "
+            "reached the gate")
+
+
+class TestASlowTrickleIsSaidOutLoud(unittest.TestCase):
+    """`timeout_seconds` is a socket deadline, not a bound on the ask.
+
+    The beacon refuses a configuration whose `timeout_seconds` does not
+    fit the scout's publishing cycle -- and what that setting reaches is
+    urllib's **per-operation inactivity** timeout. A model that answers
+    slowly in small pieces never trips it and holds the publishing
+    thread for as long as it likes, which is the exact harm the
+    beacon's ceiling exists to prevent. The ceiling is necessary and
+    not sufficient, so the overrun is measured on the wall clock and
+    said.
+    """
+
+    def test_an_ask_that_outlasts_its_deadline_is_reported(self):
+        answer = json.dumps({"response": json.dumps(
+            {"verb": "rediscover", "why": "slowly"})}).encode(
+                "utf-8")
+
+        def trickles(request, timeout):
+            # Longer than the deadline, without any single wait
+            # exceeding it -- which is what a trickling server does and
+            # what the socket timeout cannot see.
+            time.sleep(timeout * 1.5)
+            return answer
+
+        with mock.patch.object(model_mod, "_open", trickles):
+            with self.assertLogs("raccoon.scout", level="WARNING") as logs:
+                said = model_mod.ask(
+                    dict(A_MODEL, endpoint="http://127.0.0.1:11434/",
+                         timeout_seconds=1),
+                    A_STATE, A_TAP)
+        joined = " ".join(logs.output)
+        self.assertIn("socket inactivity", joined, joined)
+        self.assertIn("document goes stale", joined, joined)
+        # And the answer is still used: a slow reply is a reply.
+        self.assertEqual(said["verb"], "rediscover")
+
+    def test_an_ask_inside_its_deadline_says_nothing(self):
+        answer = json.dumps({"response": json.dumps(
+            {"verb": "rediscover", "why": "promptly"})}).encode(
+                "utf-8")
+        with mock.patch.object(model_mod, "_open",
+                               lambda request, timeout: answer):
+            with mock.patch.object(model_mod.logger, "warning") as warned:
+                said = model_mod.ask(
+                    dict(A_MODEL, endpoint="http://127.0.0.1:11434/",
+                         timeout_seconds=30),
+                    A_STATE, A_TAP)
+        self.assertEqual(warned.call_args_list, [],
+                         "a prompt answer was warned about: %r"
+                         % (warned.call_args_list,))
+        self.assertEqual(said["verb"], "rediscover")
+
+
+class TestAPromptSurvivesAForeignDocument(unittest.TestCase):
+    """`_prompt` must not raise, which the module claims in bold.
+
+    `evidence.get("legs") or {}` guarded the absent case and not the
+    wrong-type one, so a `legs` that is a string indexed as a mapping,
+    or a list, raised `TypeError` / `IndexError` out of `_prompt`. Only
+    `publish_once`'s blanket handler kept the scout alive -- which is
+    exactly the reliance `_probability`'s own comment calls a defect:
+    the loop lived, the publish did not, and the beacon's document went
+    stale with nobody told. Same species, one function over.
+    """
+
+    def test_no_shape_of_legs_or_flags_raises(self):
+        for legs in ({"https": "refused"}, "abc", [1, 2], None, 5, 0.5,
+                     True, {"a": None}, {1: 2}):
+            for flags in (["dot1x_seen"], "dot1x_seen", None, 7, [None],
+                          ({"a": 1},)):
+                with self.subTest(legs=repr(legs), flags=repr(flags)):
+                    said = model_mod._prompt(
+                        {"hours_dark": 9,
+                         "evidence": {"legs": legs, "flags": flags}},
+                        A_TAP)
+                    self.assertIsInstance(said, str)
+                    self.assertTrue(said.strip())
+
+    def test_an_evidence_block_that_is_not_a_mapping_still_asks(self):
+        # The outermost of the three readings: `state["evidence"]` itself
+        # can be the wrong type, and `.get` on it is the first thing
+        # `_prompt` does.
+        for evidence in ("not a block", [1, 2], None, 7, True):
+            with self.subTest(evidence=repr(evidence)):
+                self.assertIsInstance(
+                    model_mod._prompt({"hours_dark": 1,
+                                       "evidence": evidence}, A_TAP), str)
+
+    def test_a_state_that_is_not_a_mapping_of_numbers_still_asks(self):
+        for state in ({"hours_dark": "nine"}, {"hours_dark": None},
+                      {}, {"hours_dark": 10 ** 400}):
+            with self.subTest(state=repr(state)):
+                self.assertIsInstance(
+                    model_mod._prompt(state, A_TAP), str)
 
 
 class TestItIsOffUnlessSwitchedOn(unittest.TestCase):

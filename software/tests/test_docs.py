@@ -372,6 +372,29 @@ class TestTheDeadlineThresholdsAreStatedCorrectly(_DocCase):
                            "the nearly-spent token figure")
 
 
+class TestTheReadmeSaysWhatRungFourIs(unittest.TestCase):
+    """The first page an evaluator reads may not oversell this rung.
+
+    The feature row listed four rungs as one thing. Rung 4 takes an
+    authenticated host's identity on an 802.1X port, is one-shot, and
+    has never been run on a switch -- so the row that invites somebody
+    to turn the feature on has to say which part of it is which.
+    """
+
+    def test_the_feature_row_names_what_is_untested(self):
+        row = [line for line in README.read_text().splitlines()
+               if "A way out it finds itself" in line]
+        self.assertEqual(len(row), 1, "the way out's feature row is gone")
+        said = row[0].lower()
+        for phrase in ("rungs 1 to 3 are the way out",
+                       "has not been run on a switch"):
+            self.assertIn(
+                phrase, said,
+                "the README's one line about this feature does not say "
+                "%r, so somebody turns rung 4 on without reading its "
+                "page: %r" % (phrase, row[0]))
+
+
 class TestTheReadmeCountsTheDemoSections(unittest.TestCase):
     """The README advertised "22 sections" while the tour had 23.
 
@@ -1364,6 +1387,362 @@ class TestTheGsocketLegIsDocumentedAndShipsDisabled(unittest.TestCase):
                     "%s never applies the gsocket forward rule, so an "
                     "implant provisioned that way answers on that port "
                     "from the whole segment" % where)
+
+    # ── the beacon watchdog, run rather than read ──
+
+    # `flock` exits 0 when nobody holds the guard, 1 when somebody
+    # does, and 73 when it cannot open the lock file at all; bash
+    # answers 127 when `flock` is not installed. An earlier form of
+    # this table had a bool, so the last two -- a read-only or full
+    # `/run`, a missing `flock` -- were never driven, and the script
+    # read them as "a beacon is alive" and never restarted anything.
+    WATCHDOG_STATES = (
+        # (ActiveState, flock exit, should it restart, why)
+        ("inactive", 0, True,
+         "no beacon is running anywhere, which is the only thing layer 5 "
+         "is for"),
+        ("failed", 0, True,
+         "the unit failed and nothing holds the guard"),
+        ("inactive", 1, False,
+         "the shipped steady state: this unit exited 0 on purpose and "
+         "another holds the guard, so a beacon is alive"),
+        ("inactive", 73, True,
+         "the guard could not be opened, so whether a beacon runs is "
+         "unknown -- and a device with no beacon is a device with no way "
+         "in, which is the ruling `write_pid` makes about the same file"),
+        ("inactive", None, True,
+         "`flock` is not installed, which bash answers with 127 -- driven "
+         "with the stub directory as the whole PATH, because with "
+         "`/usr/bin` on it the real binary ran and created the guard"),
+        ("active", 1, False, "it is running"),
+        ("active", 0, False, "it is running and has not taken the "
+                             "guard yet"),
+        ("activating", 0, False,
+         "it is inside its 30-second ExecStartPre, and restarting resets "
+         "the delay"),
+        ("deactivating", 0, False, "it is stopping"),
+        ("reloading", 1, False, "it is reloading"),
+    )
+
+    def _watchdog_guard(self, kind):
+        """What the check does when the guard path is not a regular file.
+
+        Measured on util-linux 2.38.1: `flock -n` on a **FIFO** blocks
+        for ever -- under this unit's `TimeoutStartUSec=infinity` the
+        check hung at exit 124 and never reached the restart -- and on
+        a **directory** it exits 0, "free". So the question is not
+        asked on such a path.
+
+        **The restart still happens.** An earlier form of this required
+        the opposite, and that was wrong by measurement:
+        `beacon_standalone.main()` and `software/main.py` both
+        *continue* without a guard ("so this beacon starts without
+        one"), so a restart does produce a running beacon -- and
+        exiting 0 here silenced layer 5 for good on a device whose
+        premise is that the beacon is the way in. The test pinned the
+        defect, so this docstring repeated it too.
+        """
+        import subprocess
+        import tempfile
+
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+
+        with tempfile.TemporaryDirectory() as root:
+            guard = os.path.join(root, "guard")
+            if kind == "dir":
+                os.mkdir(guard)
+            elif kind == "fifo":
+                os.mkfifo(guard)
+            elif kind == "file":
+                with open(guard, "w"):
+                    pass
+            check = os.path.join(root, "check")
+            with open(check, "w") as handle:
+                handle.write(body.replace(
+                    "GUARD=/run/raccoon-beacon.pid", "GUARD=%s" % guard))
+            os.chmod(check, 0o755)
+            log = os.path.join(root, "calls")
+            bin_dir = os.path.join(root, "bin")
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "systemctl"), "w") as handle:
+                handle.write(
+                    "#!/bin/bash\n"
+                    "echo \"$@\" >> %s\n"
+                    "case \"$1\" in show) echo inactive ;; esac\n"
+                    "exit 0\n" % log)
+            # **A `flock` that leaves a trace instead of hanging.** The
+            # shape this branch guards against is a `flock` that blocks
+            # for ever -- measured under real systemd 252, a FIFO at
+            # the guard's path hung the check at exit 124 under
+            # `TimeoutStartUSec=infinity` and it never reached the
+            # restart. A stub that really slept made this test a
+            # function of the machine's load: it timed out at 10 s on a
+            # host at load 25 and reported four phantom errors. So the
+            # stub records that it was **asked**, and the assertion is
+            # that it is not asked about a guard that is not a regular
+            # file -- the same decision, with no clock in it.
+            asked = os.path.join(root, "flock-asked")
+            with open(os.path.join(bin_dir, "flock"), "w") as handle:
+                handle.write("#!/bin/bash\necho \"$@\" >> %s\nexit 0\n"
+                             % asked)
+            os.chmod(os.path.join(bin_dir, "flock"), 0o755)
+            os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+            done = subprocess.run(
+                [check], capture_output=True, text=True, timeout=120,
+                env={"PATH": bin_dir + ":/usr/bin:/bin"})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            calls = ""
+            try:
+                with open(log) as handle:
+                    calls = handle.read()
+            except OSError:
+                pass
+            return calls, os.path.exists(asked)
+
+    def test_every_shape_of_guard_still_reaches_the_restart(self):
+        for kind, flock_asked, why in (
+                ("missing", True, "an ordinary first boot"),
+                ("file", True, "the shipped shape"),
+                ("dir", False, "a directory, where `flock` answers 'free' "
+                               "and `write_pid` fails with EISDIR"),
+                ("fifo", False, "a FIFO, where `flock -n` blocks for "
+                                "ever")):
+            with self.subTest(kind=kind):
+                calls, was_asked = self._watchdog_guard(kind)
+                self.assertIn(
+                    "restart ", calls,
+                    "no beacon is running and layer 5 did nothing about "
+                    "it (%s) -- both starters run without a guard when "
+                    "they cannot take one, so a restart does produce a "
+                    "beacon" % why)
+                self.assertIs(
+                    was_asked, flock_asked,
+                    "`flock` %s asked about %s, and on a FIFO that call "
+                    "never returns"
+                    % ("was not" if flock_asked else "was", why))
+
+    def _watchdog(self, state, flock_exit):
+        """Run the installed check with `systemctl` and `flock` stubbed.
+
+        Returns the list of `systemctl` verbs it invoked.
+        """
+        import subprocess
+        import tempfile
+
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+
+        with tempfile.TemporaryDirectory() as root:
+            # **A real regular file at the guard's path.** These rows
+            # are about `flock`'s answer, and the script only asks
+            # `flock` when the guard *is* a regular file -- so with
+            # `/run/raccoon-beacon.pid` absent on the test machine
+            # every row took the non-file branch instead, and widening
+            # that branch to every existing path survived its own
+            # mutation.
+            guard = os.path.join(root, "guard")
+            with open(guard, "w"):
+                pass
+            check = os.path.join(root, "raccoon-beacon-check")
+            with open(check, "w") as handle:
+                handle.write(body.replace("GUARD=/run/raccoon-beacon.pid",
+                                          "GUARD=%s" % guard))
+            os.chmod(check, 0o755)
+            log = os.path.join(root, "calls")
+            bin_dir = os.path.join(root, "bin")
+            os.mkdir(bin_dir)
+            with open(os.path.join(bin_dir, "systemctl"), "w") as handle:
+                handle.write(
+                    "#!/bin/bash\n"
+                    "echo \"$@\" >> %s\n"
+                    "case \"$1\" in show) echo %s ;; esac\n"
+                    "exit 0\n" % (log, state))
+            if flock_exit is not None:
+                # `flock -n <file> -c true` exits 1 while a holder is
+                # alive, 0 when nobody holds it, and 73 when it cannot
+                # open the file -- measured on real util-linux. `None`
+                # here means the binary is absent, which is bash's 127.
+                with open(os.path.join(bin_dir, "flock"), "w") as handle:
+                    handle.write("#!/bin/bash\nexit %d\n" % flock_exit)
+                os.chmod(os.path.join(bin_dir, "flock"), 0o755)
+            os.chmod(os.path.join(bin_dir, "systemctl"), 0o755)
+
+            # **`bin_dir` alone when the row says `flock` is absent.**
+            # With `/usr/bin` on the path the real `/usr/bin/flock` ran
+            # instead -- measured on a real install: `stderr` was empty
+            # where a missing binary prints "command not found", the
+            # guard file `/run/raccoon-beacon.pid` was **created** by
+            # it, and with a beacon holding that guard the row's own
+            # assertion failed. So the one row the table was added for
+            # was a function of the machine's `/run`, not of the script.
+            path = bin_dir if flock_exit is None \
+                else bin_dir + ":/usr/bin:/bin"
+            done = subprocess.run(
+                [check], capture_output=True, text=True,
+                env={"PATH": path})
+            self.assertEqual(done.returncode, 0,
+                             "the check failed: %r" % done.stderr)
+            try:
+                with open(log) as handle:
+                    return [line.strip() for line in handle if line.strip()]
+            except OSError:
+                return []
+
+    def test_the_beacon_watchdog_restarts_only_when_no_beacon_is_alive(self):
+        """Run, not read. Two earlier shapes of this asked the wrong thing.
+
+        `services/raccoon-beacon.service` argues for `Restart=on-failure`
+        over `always` because this process exits 0 on purpose when
+        another beacon holds the duplicate guard -- on a shipped install
+        that is **every boot**, since `raccoon-implant.service` takes it
+        first. Two watchdogs in a row were wrong about that:
+
+          * `is-active --quiet || restart` cannot tell a deliberate exit
+            from a dead process, so it restarted the beacon 288 times a
+            day -- measured on real systemd as PID 1, with `NRestarts`
+            staying 0 while the timer produced a
+            Starting/Started/Deactivated triple per cycle.
+          * `show -p Result` answers `success` for a unit that exited 0
+            on purpose, for one that has never run, for one still inside
+            `ExecStartPre`, **and for one that does not exist** -- all
+            measured on systemd 252. So in the deployed configuration it
+            was permanently true and the watchdog never restarted
+            anything at all, which is worse.
+
+        What layer 5 is for is "no beacon is running anywhere", and the
+        duplicate guard answers exactly that: `flock -n
+        /run/raccoon-beacon.pid` exits 1 while a holder lives and 0 when
+        nobody holds it, measured. Confirmed end to end on real systemd
+        in all four states -- guard held: three checks and the `Started`
+        count unchanged; guard free with the unit `inactive`/`success`:
+        one check and `Started` 2 to 3 with `ActiveState=active`;
+        `activating`: exit 0 and nothing done.
+
+        **And this test runs the installed script**, with `systemctl`
+        and `flock` stubbed on `PATH`, because the previous form checked
+        substrings of a generated `ExecStart` -- under which a watchdog
+        that *stopped* the beacon every five minutes was a one-word edit
+        the suite stayed green for.
+        """
+        for state, flock_exit, should_restart, why in self.WATCHDOG_STATES:
+            with self.subTest(state=state, flock_exit=flock_exit):
+                calls = self._watchdog(state, flock_exit)
+                restarts = [line for line in calls
+                            if line.startswith("restart ")]
+                if should_restart:
+                    self.assertEqual(
+                        restarts, ["restart raccoon-beacon.service"],
+                        "the watchdog did nothing and %s: %r"
+                        % (why, calls))
+                else:
+                    self.assertEqual(
+                        restarts, [],
+                        "the watchdog restarted the beacon and %s: %r"
+                        % (why, calls))
+                self.assertEqual(
+                    [line for line in calls
+                     if line.startswith(("stop ", "kill ", "disable ",
+                                         "mask "))], [],
+                    "the watchdog does something other than restart: %r"
+                    % (calls,))
+
+    def test_the_watchdog_timer_fires_on_the_interval_it_claims(self):
+        # The heading and the operator summary both say "every 5
+        # minutes", and nothing held the numbers: every mutation of
+        # them survived the suite.
+        persist = _read("software", "setup", "persist.sh")
+        timer = persist.split(
+            "cat > /etc/systemd/system/raccoon-beacon-check.timer", 1)[1]
+        timer = timer.split("\nEOF\n", 1)[0]
+        # **Whole lines.** `assertIn("OnBootSec=120", ...)` is satisfied
+        # by `OnBootSec=1200`, so a twenty-minute delay after boot
+        # survived its own mutation -- the substring trap this file has
+        # been caught by before.
+        settings = [line.strip() for line in timer.splitlines()
+                    if line.strip()]
+        self.assertIn("OnUnitActiveSec=300", settings,
+                      "the timer no longer fires every 5 minutes, which "
+                      "is what this script and its summary promise: %r"
+                      % (settings,))
+        self.assertIn("OnBootSec=120", settings,
+                      "the first check after boot moved: %r" % (settings,))
+        self.assertEqual(
+            [line for line in settings if line.startswith("Persistent")],
+            [], "`Persistent=` has effect only with `OnCalendar=`, and "
+                "this timer is monotonic -- measured, "
+                "`NextElapseUSecRealtime` is empty while "
+                "`NextElapseUSecMonotonic` is set, so the line reads as a "
+                "guarantee it does not give")
+        self.assertIn("every 5 min", persist,
+                      "the operator summary and the timer have drifted")
+
+    def test_the_watchdog_asks_the_guard_and_not_the_units_result(self):
+        # The one thing the behaviour test above cannot see, because a
+        # stub answers whatever it is asked: that the question put to
+        # systemd is the unit's *state* and not its last result.
+        persist = _read("software", "setup", "persist.sh")
+        body = persist.split(
+            "cat > /usr/local/sbin/raccoon-beacon-check <<'CHKEOF'\n",
+            1)[1].split("\nCHKEOF\n", 1)[0]
+        self.assertIn("flock -n", body,
+                      "the check no longer asks the duplicate guard, "
+                      "which is the only thing that knows whether a "
+                      "beacon is running under some other unit")
+        self.assertNotIn("-p Result", body,
+                         "`Result` is `success` for a unit that exited 0 "
+                         "on purpose, never ran, is still starting, or "
+                         "does not exist -- measured on systemd 252")
+
+    def test_both_provisioning_paths_install_the_scout(self):
+        # **The same argument, for the unit the way out needs.**
+        #
+        # `services/install.sh` installs and enables `raccoon-scout`
+        # unconditionally and says why: "an operator who switches the
+        # block on later has a policy with no scout behind it and no
+        # line saying so." `build_image.sh` omitted it entirely, so a
+        # device flashed from the image ran the ladder with **no
+        # evidence at all** -- `_way_out_document()` always `None`, so
+        # rung 2's `credential` and `portal` and rung 3 declined for
+        # ever, while **rung 4 stayed reachable at hour 7**, because
+        # `_way_out_out_of_order` gates on rung 3's prior and not on
+        # whether rung 3 was ever tried. The page's opening promise is
+        # that the implant reaches that move last; on the image path it
+        # was the only loud move it could reach.
+        #
+        # The units `build_image.sh` leaves out deliberately are
+        # asserted as deliberate elsewhere in this file; this one was
+        # declared nowhere.
+        for where, provisioning in (
+                ("services/install.sh",
+                 _read("services", "install.sh")),
+                ("build_image.sh's first-boot script",
+                 BUILD_IMAGE.read_text().split(
+                     "first-boot.sh\" <<'FBEOF'", 1)[1]
+                 .split("\nFBEOF", 1)[0])):
+            with self.subTest(provisioning=where):
+                # **The two lines separately.** Asking only for
+                # `"raccoon-scout.service"` is satisfied by the
+                # `enable` line on its own, so dropping the `cp`
+                # survived -- an assertion too loose to tell the two
+                # halves apart.
+                placed = [line for line in provisioning.splitlines()
+                          if "raccoon-scout.service" in line
+                          and ("cp " in line or "install " in line)]
+                self.assertTrue(
+                    placed,
+                    "%s never copies the way-out scout's unit into place, "
+                    "so an implant provisioned that way has a ladder with "
+                    "no evidence under it and rung 4 as its only reachable "
+                    "loud move" % where)
+                self.assertIn(
+                    "enable raccoon-scout.service", provisioning,
+                    "%s installs the scout's unit and never enables it"
+                    % where)
 
     # ── Known limits ──
 
@@ -4138,7 +4517,16 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
             "docs", "superpowers", "specs",
             "2026-11-27-implant-way-out-design.md").split()).lower()
         for on_the_page, in_the_design in (
-                ("about **24 µs** of cpu per packet", "24.2 µs cpu per packet"),
+                # The page said "about **24 µs**" while the design said
+                # 24.2, and both were the *parser* alone -- which the
+                # design read as the scout's cost per packet. `sniff`
+                # pays the dissection before calling `observe`, so the
+                # capture path is ~122 µs and the published share of a
+                # core was understated more than fourfold. This pin is
+                # what made the page change with the design.
+                ("about **122 µs** of cpu per packet",
+                 "~122 µs cpu per packet"),
+                ("~94 µs of it", "~94 µs"),
                 ("the handoff about **1 ms**", "1000 µs per write-and-read"),
                 ("between 0.7 and 1.3 ms", "between 697 and 1286 µs"),
                 ("about **4 µs** per decision", "4.2 µs per decision"),
@@ -4151,6 +4539,42 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                               "the page summarises %r, and the design no "
                               "longer measures it: %r"
                               % (on_the_page, in_the_design))
+
+    def test_the_capture_paths_three_figures_add_up(self):
+        """The whole and its two halves, which nothing compared.
+
+        The page quotes a capture path and the two costs inside it, and
+        each is pinned against the design's own figure -- so the two
+        documents move together. Neither pin notices if the three stop
+        describing one measurement: the bench reports a sum and its
+        parts, and an edit to one number alone leaves prose that
+        contradicts itself in the same sentence.
+
+        Machine-independent on purpose: it asserts the relationship,
+        not the values, so it says nothing about how fast the host
+        running the suite is.
+        """
+        import re as _re
+
+        sentence = self.guide.split("the scout's capture path costs", 1)
+        self.assertEqual(len(sentence), 2,
+                         "the capture-path sentence moved")
+        numbers = [float(found) for found in
+                   _re.findall(r"(\d+(?:\.\d+)?) µs", sentence[1][:400])]
+        self.assertGreaterEqual(
+            len(numbers), 3,
+            "the sentence no longer quotes a whole and two halves: %r"
+            % (numbers,))
+        whole, dissect, parse = numbers[0], numbers[1], numbers[2]
+        self.assertAlmostEqual(
+            dissect + parse, whole, delta=max(1.0, whole * 0.02),
+            msg="the page says the capture path is %g µs and its two "
+                "halves are %g and %g, which do not add up to it"
+                % (whole, dissect, parse))
+        self.assertGreater(
+            dissect, parse,
+            "the page has the parser costing more than the dissection in "
+            "front of it, which is the reading the split was made to end")
 
     def test_the_sender_anchor_on_the_page_is_the_one_the_scout_uses(self):
         # The page said the host's MAC was "learned from the first request
@@ -4219,9 +4643,31 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("but which one wins is not a toss-up",
                    "the implant unit takes the guard every boot",
                    "which of the two processes runs the beacon")
-        self.claim("**every step's answer is read**",
-                   "all seven of them",
+        self.claim("**every step's answer is read",
+                   "most of them not from an exit status",
                    "that every teardown step's answer is read")
+        # **The number, and the reason the other steps are not in it.**
+        # The first form was "every step's answer is read -- all seven
+        # of them", which read as if the rule deletes were among the
+        # seven; they are not, and their exit status cannot say whether
+        # a rule was absent or could not be removed (measured: the same
+        # exit 1 and the same sentence for both). So the count and the
+        # substitute reading are pinned apart from the headline.
+        self.claim("three are read from\n  the command's own",
+                   "each `disable_ipv6` the sequence turned off",
+                   "which seven teardown steps answer with an exit status")
+        self.claim("four by name and the inbound\n  pairs by sweep",
+                   "whether the\n  rule was absent or could not be removed",
+                   "why the rule deletes' exit status is not read")
+        self.claim("the three chains are read instead",
+                   "does anything still in them name the host's MAC?",
+                   "what is read in place of the rule deletes' status")
+        self.claim("that chain used to be read for this process's own "
+                   "lease instead",
+                   "so it was never read at all and\n  two rules outlived "
+                   "every record of them",
+                   "that the chain reading catches a rule the ledger is "
+                   "missing")
         self.claim("a step the kernel refuses leaves its own record set",
                    "the teardown *failed* rather than that it finished",
                    "that a refused teardown step is not reported as done")
@@ -4253,12 +4699,176 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("is stopped, not left running",
                    "reaches the rewrite rules afterwards",
                    "why the deadline tears the sequence down")
+        # **The gateway proof.** Seven review rounds each found a way
+        # to get this one decision wrong, so the page has to say that
+        # the wire states it rather than that the rung works it out.
+        # **The deadline, read from the code and not from a word.**
+        # Round 57 moved it from 180 s to 240 and the page went on
+        # saying "three-minute"; a prose-only pin would have let the
+        # next change do the same.
+        import re as _re
+
+        found = _re.search(
+            r"_SEQUENCE_DEADLINE = (\d+)",
+            _read("software", "main.py"))
+        self.assertIsNotNone(found, "`_SEQUENCE_DEADLINE` is gone")
+        minutes = int(found.group(1)) // 60
+        words = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+        self.claim("is stopped, not left running",
+                   "misses its %s-minute deadline" % words[minutes],
+                   "the deadline the page states is the one the poller "
+                   "uses (%s s)" % found.group(1))
+        # **The drop rules, counted from the code.** The page said
+        # "four" for a round after the bridge was added to the list --
+        # and the bridge is the device every routed packet leaves by,
+        # so that number was the difference between a window that is
+        # silent and one that is not.
+        from software.tests.test_nac_bypass import _make_nac
+
+        words = {4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight",
+                 9: "nine", 10: "ten", 11: "eleven", 12: "twelve"}
+        count = len(_make_nac()._silence_rules())
+        self.claim("the residues it cannot be precise about",
+                   "the %s `output … -j drop`" % words[count],
+                   "the page counts the drop rules the sequence installs "
+                   "(%d)" % count)
+        # **The route, the mask, and why there is no eighth attempt.**
+        # Seven review rounds each defeated the test for "which MAC
+        # forwards", and the reason is that the capture cannot
+        # determine the netmask -- so the page has to say that the
+        # network states these and the rung does not work them out.
+        self.claim("the route and the mask come from dhcp",
+                   "nothing else on the wire\n  is believed",
+                   "that the router is not read from the capture")
+        self.claim("the reason is structural",
+                   "cannot determine the host's **netmask**",
+                   "why there is no eighth discriminator")
+        self.claim("the dhcp server states the\n  router in option 3",
+                   "the only one a device on a wire can get",
+                   "where the route and the mask come from")
+        self.claim("the host's own address is read from **the source "
+                   "address of its own\n  ip packets**",
+                   "cannot be anything else",
+                   "where the host's own address comes from")
+        # **And that the host keeps its network**, which is the one
+        # thing an operator on an IP phone with a daisy-chained PC
+        # notices within minutes.
+        self.claim("the authenticated host keeps its network",
+                   "for thirty commits it\n  did not",
+                   "that the rung no longer takes the host off the air")
+        self.claim("a linux bridge delivers frames addressed to its *own* "
+                   "mac up the local\n  stack",
+                   "never forwards them",
+                   "why putting the host's MAC on the bridge cut it off")
+        self.claim("one\n  `ebtables -t nat prerouting … dnat` pair per "
+                   "address the bridge\n  holds",
+                   "asked of the kernel",
+                   "how the inbound half is separated without stealing "
+                   "the host's frames")
+        self.claim("a host's addresses are never\n  the bridge's",
+                   "asking the kernel is the reading that cannot be\n  "
+                   "wrong in either direction",
+                   "why the inbound rules are asked of the kernel")
+        self.claim("`--ip-dst <own lease>` took exactly one address",
+                   "went from 0% packet\n  loss to **100%** the moment "
+                   "this rung fired",
+                   "what keying the inbound rules on one address cost")
+        self.claim("**one mac, and that took one more step.**",
+                   "no rule here can reach it",
+                   "why the member ports' IPv6 is turned off")
+        self.claim("so\n  ipv6 is turned off on both ports for the life of "
+                   "the bypass",
+                   "a value the teardown\n  cannot restore is named",
+                   "what the teardown does with that setting")
+        self.claim("**and the dhcp exchange carries two different macs**",
+                   "a named residual rather than something this rung can "
+                   "fix",
+                   "that the DHCP exchange's two MACs are a residual")
+        self.claim("that mismatch drops the\n  exchange",
+                   "tears itself down",
+                   "what DHCP snooping does to this rung")
+        self.claim("it is why the rewrite is not lifted for\n  dhcp",
+                   "a port-security violation takes the\n  authenticated "
+                   "host's network down",
+                   "why the safe direction is to keep the rewrite")
+        # **And that this rung is not field-tested**, which is the one
+        # claim an operator has to read before the switch does.
+        self.claim("**this rung has not been run on real hardware.**",
+                   "but **not on a switch**",
+                   "what was and was not measured about rung 4")
+        self.claim("three\n> things decide whether this rung works in the "
+                   "field",
+                   "a **real boot** of the shipped image",
+                   "which parts of the environment are untested")
+        self.claim("**rungs 1 to 3 are the way out**",
+                   "no defect of that class in any round",
+                   "what carries the way out while rung 4 waits")
+        self.claim("turn this one on when you can watch the port",
+                   "turn this one on",
+                   "what to do with rung 4 until it has been watched")
+        self.claim("the key is the host's mac and the rule's shape",
+                   "`macchanger -m <oui>:$(openssl rand -hex 3)` on both "
+                   "member ports",
+                   "why the sweep is not keyed on the bridge's own MAC")
+        # The bold sentence that states *why* the reconciler exists is
+        # its own sentence, so it is pinned as one: a review inverted
+        # six of this page's bold claims one at a time and nothing went
+        # red, which is what `sentence` was written for.
+        self.sentence("**And none of that holds by itself, so something "
+                      "has to hold it.**")
+        self.claim("a process that never climbed reads the identity "
+                   "**off the rules\n  themselves**",
+                   "the one `main.py` holds on every\n  shutdown",
+                   "how a fresh process finds rules it never installed")
+        self.claim("everything this rung buys lives in kernel state that "
+                   "other things\n  change",
+                   "nothing looked again",
+                   "why this rung needs a reconciler at all")
+        self.claim("so the sequence's own thread holds the rung",
+                   "asks the **kernel**",
+                   "what the reconciler does and how often")
+        self.claim("and with **no second\n  dhcp transaction**",
+                   "nothing that could\n  block the timer",
+                   "what the reconciler will not do")
+        self.claim("a lease this rung never got is not acquired there "
+                   "either",
+                   "the one attempt the ladder priced",
+                   "that the reconciler takes no second lease")
+        self.claim("a reconciler trusting its\n  own bookkeeping would be "
+                   "the same defect one level up",
+                   "converges instead of accumulating",
+                   "why the reconciler keeps no bookkeeping")
+        self.claim("`status` reports that reading rather than a memory",
+                   "`intact`, the whole question in one word",
+                   "what an operator can read about a live rung")
+        self.claim("the shape is what\n  keeps the key from being a "
+                   "blanket",
+                   "it survives a sweep that the previous key deleted it "
+                   "with",
+                   "how a previous boot's rules are told from an "
+                   "operator's")
+        self.claim("**and a later process sweeps what it cannot name.**",
+                   "the next\n  process does not know which addresses the "
+                   "bridge held",
+                   "why a sweep is needed at all")
+        self.claim("so this rung no longer shares the host's ipv4 address",
+                   "the three\n  `iptables -t nat … snat` rules that did "
+                   "are gone with it",
+                   "that the two no longer share one address")
         self.claim("tears down only",
                    "a sequence that refused already put itself back",
                    "that the deadline undoes only what is installed now")
         self.claim("a refusal is read everywhere it can still be free",
                    "before the bridge takes the host's address",
                    "where the sequence reads a refusal")
+        self.claim("one marker for all three, because every one of the\n  "
+                   "six rules names it",
+                   "the two source rewrites rewrite *to* it",
+                   "why one marker finds every rule this rung installs")
+        self.claim("the address and each default\n  route are read back "
+                   "**from the kernel's own tables**",
+                   "an exit\n  status is a statement about a command",
+                   "why the address is not decided by an exit status")
         self.claim("the teardown gives back the address as well as the mac",
                    "taking the identity is two moves",
                    "that the teardown undoes both halves")
@@ -4308,18 +4918,26 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("and the beacon rolls this rung back when it stops",
                    "does not outlive the process",
                    "why stopping the beacon rolls the radio rung back")
-        self.claim("and it puts back what the bridge going down took",
-                   "every route whose device is the bridge",
-                   "that the teardown restores what the bounce destroyed")
-        self.claim("raises `keep_addr_on_down` for its own length",
-                   "drops its global ipv6 addresses",
-                   "why the bridge's IPv6 addresses survive")
+        self.claim("and it puts back the default route it displaced",
+                   "deletes the one that\n  was there, silently",
+                   "that the teardown restores the route it displaced")
+        # **And that this rung no longer bounces the bridge**, which is
+        # the whole family of collateral the bounce needed guarding
+        # against -- an operator reading what a pulled device may be
+        # missing needs that distinction.
+        self.claim("**this rung no longer bounces the bridge**",
+                   "a device managed over `br0` lost a static address or "
+                   "a\n  static route at the first rung-4 attempt",
+                   "what the bridge bounce used to cost")
+        self.claim("the bounce existed to\n  change the bridge's mac",
+                   "the bridge keeps its own mac now",
+                   "why the bounce is gone")
         self.claim("a route the teardown cannot put back is named in the "
                    "log",
-                   "does not survive the bounce either",
+                   "the printed\n  spec is not a spec `ip` takes",
                    "which route the teardown cannot restore, and why")
         self.claim("every table and both families, unfiltered by device",
-                   "a policy table through the bridge is deleted",
+                   "a policy table through the bridge matters",
                    "how wide the route reading is")
         self.claim("every row the capture feeds is an ipv4 reading",
                    "a true statement about what was read",
@@ -4460,6 +5078,124 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                     "that rung 4 is irreversible")
         self.claim("the trail holds no password", "names the verb",
                    "what the trail holds instead of a secret")
+        # **And the keys, read from the writer.** The sentence above was
+        # a substring match on prose that enumerated four things while
+        # `_egress_act` wrote eleven -- `outcome` among them, which is
+        # the one an attacker's text can reach. Nothing compared the two.
+        self.claim("and **the verb's own answer**", "`outcome`",
+                   "that the trail carries the verb's answer")
+        self.claim("| The host's MAC and IP |",
+                   "your eyes, and the model prompt",
+                   "what reads the published host identity")
+        self.claim("And the forger does not need all three",
+                   "planting only\nthe answer is enough",
+                   "the cheapest shape of a forged portal answer")
+        self.claim("planting a *refusal* on that same flow",
+                   "the real\nanswer afterwards then matches nothing",
+                   "that a forged refusal denies the evidence")
+        self.claim("bounded **in count and in bytes**",
+                   "4096 for a portal body",
+                   "that the scout's containers are bounded in bytes too")
+        self.claim("**The redirect is the lever, and it has one guard.**",
+                   "which of the host's POSTs is captured",
+                   "what a planted redirect decides")
+        self.claim("What the reader can ask is who the answer is **for**",
+                   "nominates nothing",
+                   "which end of a forged portal answer is checked")
+        self.claim("a forger who writes the\nhost's address into the "
+                   "destination still chooses",
+                   "no reading of an address can close this",
+                   "why the forged-redirect residual cannot be closed")
+        self.claim("**If the host logs in to anything through a\nplaintext "
+                   "form while this feature is armed",
+                   "assume the form is on the\nimplant's disk",
+                   "the residual a plaintext login leaves")
+
+    def test_the_pages_byte_bounds_are_the_ones_the_scout_applies(self):
+        """Read from the module, not from the prose.
+
+        The page said "2048 characters per published string" and a
+        `claim()` pinned that wording, while the portal **body** is
+        capped at 4096 -- it is published, it is written to
+        `way_out_borrow.json`, and `egress portal` replays it. Twice the
+        figure the page gave.
+        """
+        from software.scout import evidence as evidence_mod
+
+        self.assertEqual(evidence_mod.MAX_FIELD, 2048)
+        self.assertEqual(evidence_mod.MAX_PORTAL_BODY, 4096)
+        for number in (evidence_mod.MAX_ENTRIES, evidence_mod.MAX_PENDING,
+                       evidence_mod.MAX_FIELD,
+                       evidence_mod.MAX_PORTAL_BODY):
+            with self.subTest(bound=number):
+                self.assertIn(
+                    str(number), self.guide,
+                    "the scout bounds a container at %d and this page "
+                    "never names it" % number)
+        self.claim("The byte bound\nis not decoration",
+                   "131.8 MB into two of those containers",
+                   "what a count-only bound left reachable")
+
+    def test_nothing_in_the_ladder_reads_the_published_host_identity(self):
+        """The table said "the identity rung" and rung 4 never reads it.
+
+        `_egress_identity` stages `version`, `requested` and
+        `stuck_cycles` and nothing else, and `nac_bypass` rediscovers
+        the host by `tcpdump` on the bridge -- it has to, because it
+        runs in a different process and the scout's document may be
+        hours old. So those two fields go to the operator's eyes and
+        into the model's prompt, which is a different promise from the
+        one the row made and a different risk: they are the only place
+        the host's own addresses are published.
+        """
+        import re as _re
+
+        for module in ("software/c2/beacon.py", "software/scout/model.py"):
+            with self.subTest(module=module):
+                text = (REPO / module).read_text()
+                # The field names, not the words: `host_mac` as a key or
+                # an attribute is what reading it would look like.
+                self.assertEqual(
+                    _re.findall(r"\bhost_(?:mac|ip)\b", text), [],
+                    "%s reads the published host identity, so the page's "
+                    "row about who uses it is wrong again" % module)
+        self.claim("print shapes and\ncounts rather than contents",
+                   "**not the account**",
+                   "what the two document-reading verbs put on the trail")
+
+    def test_the_trails_keys_are_the_ones_the_page_enumerates(self):
+        """Read from `_egress_act`'s source, not from the prose.
+
+        The page said "a line names the verb, its argument, the rung and
+        the gate's numbers" -- four things, against the eleven keys the
+        writer puts in. The missing one that mattered is `outcome`: it
+        is the verb's own answer, and the only place in a trail line
+        that untrusted text can reach.
+        """
+        import ast
+        import inspect
+        import textwrap
+
+        from software.c2 import beacon as beacon_mod
+
+        tree = ast.parse(textwrap.dedent(
+            inspect.getsource(beacon_mod.Beacon._egress_act)))
+        keys = {node.value for node in ast.walk(tree)
+                if isinstance(node, ast.Constant)
+                and isinstance(node.value, str)}
+        written = {name for name in
+                   ("verb", "argument", "rule", "gate", "evidence",
+                    "outcome", "chose", "why", "spent", "budget", "task")
+                   if name in keys}
+        self.assertIn("outcome", written,
+                      "`_egress_act` no longer writes the verb's answer, "
+                      "so this page's sentence about it is stale")
+        for name in sorted(written):
+            with self.subTest(key=name):
+                self.assertIn(
+                    name, self.guide,
+                    "a trail line carries %r and this page never names it"
+                    % name)
         self.claim("and it survives a restart of the implant",
                    "used to release the identity",
                    "that rung 4's effect outlives a restart")

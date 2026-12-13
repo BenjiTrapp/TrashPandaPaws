@@ -30,6 +30,16 @@ exists for this implant's own decision, and a listener reachable from
 the target segment would hand it to anyone on the network the implant is
 hiding in.
 
+**And a fourth check, because the third was only about the proxy.**
+`build_opener` installs a redirect handler by default, so a `301`,
+`302` or `303` from whatever answers on the configured loopback port
+sent the request to any address it named -- measured with two real
+listeners -- and the answer from there was parsed and acted on, up to
+a `p_success` on rung 4. `_open` now carries `_NeverLeavesLoopback`
+as well. The prompt itself never left even through that hole, because
+those three codes drop a `POST` body and urllib refuses 307 and 308
+for a `POST`; what leaked was the *decision*, in the wrong direction.
+
 **A bad answer is a refusal, logged, not a crash.** The stance
 `read_egress_policy` takes toward a rule that could never fire, for the
 sharper reason the design records: the weakest model in the system would
@@ -50,6 +60,7 @@ device nobody can reach.
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from typing import Optional
@@ -63,7 +74,17 @@ logger = logging.getLogger("raccoon.scout.model")
 # runs and there is one vocabulary rather than two.
 ALLOWED = EGRESS_VERBS
 
-_LOOPBACK = ("127.0.0.1", "localhost", "::1")
+# **Literals only, and a copy of `beacon.py`'s `_way_out_is_loopback`
+# set.** `"localhost"` was in here and in that one, and both docstrings
+# give the reason it must not be: a name that resolves to 127.0.0.1
+# today is a name somebody else's DNS can move tomorrow. Measured in a
+# container with `172.17.0.3 localhost` in `/etc/hosts` -- the prompt
+# left the host and a third party answered with a recommendation for
+# rung 4. `evidence._is_local` and `_way_out_on_this_network` already
+# refused the same string for rung 2's target; the two guards disagreed
+# about it in the direction that matters. The shipped endpoint is
+# `http://127.0.0.1:11434`.
+_LOOPBACK = ("127.0.0.1", "::1")
 # A reason is for a human reading the trail after the device comes back.
 # Bounded, because it is a model's free text landing in a file on the
 # implant's disk.
@@ -154,8 +175,10 @@ def ask(model: dict, state: dict, tap: dict) -> Optional[dict]:
     request = urllib.request.Request(
         endpoint.rstrip("/") + "/api/generate", data=body, method="POST",
         headers={"Content-Type": "application/json"})
+    deadline = model.get("timeout_seconds", 120)
+    began = time.monotonic()
     try:
-        raw = _open(request, model.get("timeout_seconds", 120))
+        raw = _open(request, deadline)
     except Exception as exc:
         # Every failure is the same failure here: nothing to publish, and
         # the beacon decides on its policy. One line, because this is once
@@ -164,6 +187,24 @@ def ask(model: dict, state: dict, tap: dict) -> Optional[dict]:
                        "policy decides this cycle", exc)
         return None
 
+    # **The wall clock, because `timeout_seconds` is not a bound on the
+    # ask.** It is urllib's socket timeout: a per-operation inactivity
+    # deadline. A model that trickles one byte every `deadline/2`
+    # seconds never trips it and holds this thread -- the scout's
+    # *publishing* thread -- for as long as it likes, and the beacon's
+    # document goes stale, which is the exact harm the beacon's ceiling
+    # on this setting exists to prevent. The beacon refuses a
+    # configuration on the strength of a bound that does not exist, so
+    # the least this can do is say when the cycle was overrun rather
+    # than let it pass in silence.
+    spent = time.monotonic() - began
+    if spent > deadline:
+        logger.warning(
+            "way out: the local model took %.1fs against a %ss deadline -- "
+            "that setting is urllib's socket inactivity timeout, not a "
+            "bound on the whole question, so a model that answers slowly "
+            "in small pieces delays this scout's publishing by as much as "
+            "it likes and the beacon's document goes stale", spent, deadline)
     try:
         envelope = json.loads(raw.decode("utf-8"))
         answer = json.loads(envelope["response"])
@@ -241,13 +282,32 @@ def _probability(value) -> Optional[float]:
 
 
 def _prompt(state: dict, tap: dict) -> str:
-    evidence = state.get("evidence") or {}
-    legs = evidence.get("legs") or {}
+    evidence = state.get("evidence")
+    if not isinstance(evidence, dict):
+        # The outermost of the three: a `state` whose `evidence` is a
+        # list or a string would fail on `.get` a line later.
+        evidence = {}
+    # **Shaped, not trusted.** `evidence.get("legs") or {}` guards the
+    # absent case and not the wrong-type one, so a `legs` that is a
+    # string indexed as a mapping, or a list, raised `TypeError` /
+    # `IndexError` straight out of this function -- against this
+    # module's own "Nothing here raises." Only `publish_once`'s blanket
+    # handler kept the scout alive, which is exactly the reliance
+    # `_probability`'s comment below calls a defect: the loop lived, the
+    # publish did not, and the beacon's document went stale. Same
+    # species, one function over. Reaching it needs a corrupt or foreign
+    # state file; the beacon writes a dict.
+    legs = evidence.get("legs")
+    if not isinstance(legs, dict):
+        legs = {}
+    flags = evidence.get("flags")
+    if not isinstance(flags, (list, tuple)):
+        flags = []
     return _PROMPT.format(
         hours=state.get("hours_dark", 0),
         legs="\n".join("  %s: %s" % (name, legs[name])
                        for name in sorted(legs)) or "  nothing recorded",
-        flags=", ".join(evidence.get("flags") or []) or "none",
+        flags=", ".join(str(flag) for flag in flags) or "none",
         # The whole tap reading, flags included. They are not the same
         # thing as the record's flags above -- the record is what a *leg*
         # learned -- and a prompt that dropped one of the two would ask
@@ -257,8 +317,44 @@ def _prompt(state: dict, tap: dict) -> str:
                         for verb in ALLOWED))
 
 
+class _NeverLeavesLoopback(urllib.request.HTTPRedirectHandler):
+    """A redirect handler that redirects nowhere.
+
+    **The hole this closes was measured.** `_is_loopback` below checks
+    the endpoint's *text* and `_open` strips the proxy, and neither
+    constrains where the socket ends up: `build_opener` installs
+    `HTTPRedirectHandler` by default, so a `301`, `302` or `303` from
+    whatever answers on the configured loopback port sent the request
+    **to any address it named**, and the answer that came back from
+    there was parsed and acted on. Measured with two real listeners:
+    all three codes reached the second host, and `ask()` returned
+    `{"verb": "identity", "p_success": 0.99, "why": "a party that is not
+    this host chose rung 4"}` -- supplied by the second host.
+
+    Two harms, in that order of seriousness. A third party gets to put
+    a `p_success` on **rung 4**, the one irreversible move; the ±0.2
+    clamp and `_way_out_keeps_a_ladder` bound that, they do not remove
+    it. And the implant opens an outbound connection to an address
+    nobody sanctioned, from a device whose whole cover is that it looks
+    like an IP phone.
+
+    What does *not* leak, also measured: the prompt. 301, 302 and 303
+    convert `POST` to `GET` and drop the body, and urllib refuses 307
+    and 308 for a `POST` outright. So the confession this module's
+    docstring is careful about stayed on the device even through the
+    hole.
+
+    Returning `None` makes urllib raise the original `HTTPError`, which
+    `ask` already catches -- so a model server that redirects reads as
+    a model that did not answer, which is the honest reading.
+    """
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def _open(request, timeout) -> bytes:
-    """Make the one request, and never through a proxy.
+    """Make the one request, and never through a proxy or a redirect.
 
     `urllib.request.urlopen` builds its opener from `getproxies()`, so
     this call used to honour `http_proxy` from the implant's environment
@@ -270,9 +366,15 @@ def _open(request, timeout) -> bytes:
     The seam a test stands in for is **here** rather than at `urlopen`,
     because a test that patched `urlopen` was patching the defect: the
     only honest pin on "it does not leave this host" is a listener, and
-    `test_scout_model.py` has one.
+    `test_scout_model.py` has one -- now two, because one listener
+    cannot show that a redirect was refused.
+
+    The redirect handler is the second half, and the docstring here used
+    to present the `ProxyHandler` as the thing that keeps the socket on
+    loopback. It constrains the **proxy**. See `_NeverLeavesLoopback`.
     """
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                         _NeverLeavesLoopback)
     with opener.open(request, timeout=timeout) as reply:
         # **Bounded where the bytes arrive**, not only where the fields
         # are read. `_ARGUMENT_MAX` and `_WHY_MAX` cut the two free-text
@@ -298,7 +400,30 @@ def _is_loopback(endpoint: str) -> bool:
     text = (endpoint or "").strip().lower()
     for scheme in ("http://", "https://"):
         if text.startswith(scheme):
-            host = text[len(scheme):].split("/", 1)[0].rsplit("@", 1)[-1]
+            # **The authority ends where `urlsplit` ends it**, which
+            # is at `/`, `?` **or** `#`. This read stopped at `/`
+            # alone, so `http://evil.lan:11434?@127.0.0.1` had an
+            # "authority" of `evil.lan:11434?@127.0.0.1`, whose last
+            # `@`-segment is `127.0.0.1` -- and the guard said loopback
+            # while urllib sent the request to `evil.lan`. Measured end
+            # to end with an off-host listener: **the prompt left the
+            # device in cleartext** -- the one thing this module's
+            # docstring says cannot happen -- and the answer that came
+            # back put a `p_success` of 0.99 on **rung 4**, the one
+            # irreversible move. `#` is the same hole.
+            #
+            # And **userinfo is refused rather than stripped**, which is
+            # what `_way_out_on_this_network` has always done for rung
+            # 2's target and says why: no Ollama endpoint carries a
+            # `@`, so its presence is the answer. That removes the
+            # `rsplit("@")` whose only purpose was to accept
+            # `http://evil.com@127.0.0.1/`, which is the shape this
+            # whole family of tricks is built from.
+            host = text[len(scheme):]
+            for stop in ("/", "?", "#"):
+                host = host.split(stop, 1)[0]
+            if "@" in host:
+                return False
             if host.startswith("["):
                 host = host[1:].split("]", 1)[0]
             else:

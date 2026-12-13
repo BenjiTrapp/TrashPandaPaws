@@ -454,6 +454,14 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 # in its tables survived three rounds.
                 self._rewrite_attempted = False
                 self._installed = False
+                # **And the third**, which the first two cannot stand
+                # in for: whether the bridge really wore the host's
+                # MAC. `_rewrite_attempted` is set *before* the MAC
+                # read-back, so it covers both "the bridge refused the
+                # address" and "it took it and could not be given an
+                # IPv4 address" -- and the deadline's record said the
+                # first about the second.
+                self._rules_applied = False
                 log.append(config)
                 case.last = self
 
@@ -495,6 +503,26 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self._rewrite_attempted = True
                 self._installed = True
 
+            def spoof_the_mac(self):
+                """The MAC moved; nothing has an address yet.
+
+                **The phase the fake had no room for.** It set
+                `_rewrite_attempted`, `_installed` and
+                `_phase = "active"` in one step, so the two phases the
+                real sequence has -- the switch has seen the MAC move,
+                and the bridge can use the identity -- were collapsed
+                into one and the window between them was untestable.
+                `main.py` reads `"active"` as the take, and the real
+                `configure_network` runs for up to 90 s after the MAC
+                moves.
+                """
+                self.discover()
+                if self._running:
+                    self._rewrite_attempted = True
+                    self._installed = True
+                    self._rules_applied = True
+                    self._phase = "spoofed"
+
             def become_active(self):
                 self.discover()
                 # As the real sequence does: a bypass that has been
@@ -505,6 +533,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 if self._running:
                     self._rewrite_attempted = True
                     self._installed = True
+                    self._rules_applied = True
                     self._phase = "active"
 
             def become_active_as(self, mac):
@@ -512,6 +541,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                 self.victim_mac = mac
                 self._rewrite_attempted = True
                 self._installed = True
+                self._rules_applied = True
                 self._phase = "active"
 
             def stop(self):
@@ -546,7 +576,8 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
 
     def test_a_shutdown_inside_the_window_stops_the_sequence(self):
         # `poll` holds the bypass in its own closure until `_watch` sees
-        # `_phase == "active"` -- up to 180 s -- and only then is it
+        # `_phase == "active"` -- up to `_SEQUENCE_DEADLINE` -- and only
+        # then is it
         # appended to `components`, which is the list `_stop_each`
         # walks. So a shutdown inside that window saw none of it:
         # `_running` stayed true, nothing called `stop()`, the
@@ -558,7 +589,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         # the swapped-host guard `identity_taken()` exists to arm was
         # disarmed. And `raccoon-implant.service` is `Restart=always,
         # RestartSec=10`, so a crash or a `systemctl restart` within
-        # 180 s of rung 4 firing re-ran the one irreversible move by
+        # the deadline of rung 4 firing re-ran the one irreversible move by
         # itself.
         from software import main as main_mod
         from software import nac_bypass as nac_mod
@@ -653,7 +684,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         self.assertIsNotNone(
             hook,
             "main() never calls the poller's shutdown hook, so a rung-4 "
-            "sequence inside the 180 s window is left running and its "
+            "sequence inside the deadline is left running and its "
             "request stays pending for the next start")
         self.assertIsNotNone(stop, "main() does not stop its components")
         self.assertLess(
@@ -913,6 +944,54 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
             self.last.become_active_as("de:ad:be:ef:00:01")
             self.assertIsNotNone(poller())
 
+    def test_a_spoofed_mac_alone_is_not_recorded_as_a_take(self):
+        """The window between the MAC moving and the bridge being usable.
+
+        `main.py` reads `_phase == "active"` as the take and then writes
+        `trigger.taken(..., started=True)` -- the only durable record of
+        the irreversible move, which also arms the restore to re-run the
+        whole sequence at every boot. That phase used to be set one step
+        *before* `configure_network`, whose DHCP arm runs for up to 90 s,
+        so the 1 Hz poll landed inside that window every time. Measured
+        in a two-process run with the real `NACBypass`: the record was on
+        the disk saying `started: true` **3.9 seconds before**
+        `_run_sequence` logged that the sequence was "being torn down
+        rather than recorded as a take", and the record never changed.
+
+        The fake had no room for this either -- it set
+        `_rewrite_attempted`, `_installed` and `"active"` in one step,
+        collapsing the two phases the defect lives between.
+        """
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+
+        self.beacon()._exec_egress("identity")
+        started = []
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake(started)):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.spoof_the_mac()
+            self.assertEqual(self.last._phase, "spoofed")
+
+            # The poll that lands inside the window.
+            self.assertIsNone(poller())
+            record = self.request()
+            self.assertFalse(
+                record.get("started"),
+                "the one durable record says the move worked while the "
+                "bridge has no address and no route: %r" % (record,))
+
+            # And once the sequence really finishes, it is a take.
+            self.last.become_active()
+            poller()
+
+        record = self.request()
+        self.assertTrue(record.get("started"),
+                        "a completed sequence was not recorded as a take, "
+                        "so this test would pass on a poller that records "
+                        "nothing at all")
+
     def test_a_sequence_that_takes_nothing_is_recorded_as_a_failure(self):
         # The defect this two-step exists for: `start()` returning was
         # read as "the identity has been taken", so a host that never
@@ -1080,8 +1159,50 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
                          "this case is only the one it is for while the "
                          "refused path ends where `stop()` leaves it")
         detail = self.request()["detail"]
-        self.assertIn("would not take its address", detail)
+        self.assertIn("refused before it wrote any rule", detail)
         self.assertNotIn("never spoke", detail)
+
+    def test_a_mac_that_did_move_is_recorded_as_having_moved(self):
+        """The third outcome of the same deadline, recorded as the first.
+
+        Round 57's phase split created it: `apply_rewrite_rules` now
+        *succeeds* and returns one phase earlier, so the MAC moves and
+        five rules go in before `configure_network` has answered — and
+        when that fails, the deadline's record said "the bridge would
+        not take its address, so nothing was rewritten". Measured
+        through the real sequence on a real bridge with no DHCP server:
+        both halves false, while the journal two screens above said
+        `Bridge MAC spoofed to <host>`.
+
+        That sentence is the single durable statement about an
+        irreversible move. Whoever recovers the device is told the port
+        never saw a second MAC, so they do not look for the
+        port-security latch, the violation or the switch's MAC-move
+        event that really happened.
+        """
+        from software import main as main_mod
+        from software import nac_bypass as nac_mod
+        self.beacon()._exec_egress("identity")
+
+        with mock.patch.object(nac_mod, "NACBypass", self.fake([])):
+            poller = main_mod.way_out_identity_poller(self.config())
+            self.assertIsNone(poller())
+            self.last.spoof_the_mac()
+            self.assertEqual(self.last._phase, "spoofed")
+            later = time.time() + 1e6
+            with mock.patch.object(main_mod.time, "time", lambda: later):
+                self.assertIsNone(poller())
+
+        record = self.request()
+        detail = record["detail"]
+        self.assertFalse(record.get("started"),
+                         "a sequence that never got an address was recorded "
+                         "as a take")
+        self.assertIn("the rewrite rules went in", detail)
+        self.assertIn("under the host's MAC", detail)
+        self.assertNotIn("nothing was rewritten", detail)
+        self.assertNotIn("never spoke", detail)
+        self.assertNotIn("did not reach the rewrite rules", detail)
 
     def test_a_host_found_with_the_sequence_unfinished_is_recorded_as_that(
             self):
@@ -1118,7 +1239,7 @@ class TestMainStartsTheBypassOnRequest(IdentityCase):
         detail = self.request()["detail"]
         self.assertIn("did not reach the rewrite rules", detail)
         self.assertNotIn("never spoke", detail)
-        self.assertNotIn("would not take its address", detail)
+        self.assertNotIn("refused before it wrote any rule", detail)
 
     def test_a_restore_that_fails_does_not_erase_what_was_recorded(self):
         # The record says the identity *was* taken, which is a fact about

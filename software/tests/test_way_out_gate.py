@@ -80,6 +80,37 @@ class TestTheCopyIsHeldAgainstSafetysTable(unittest.TestCase):
             self.assertEqual(row.tier, safety.TIER_KNOCK, key)
             self.assertTrue(row.reason.strip(), key)
 
+    def test_the_clamp_triple_matches_safetys(self):
+        # `beacon.py:_WAY_OUT_CLAMP_SPAN/_P_MIN/_P_MAX` say in their own
+        # comment that they are `safety.clamp_llm_adjustment`'s span
+        # "copied with the floor and ceiling that keep a clamped value a
+        # probability" -- and nothing compared the two triples. The rows
+        # above were held; this was a declared copy with no comparison,
+        # so the two could drift apart freely as long as each module's
+        # own tests moved with it.
+        #
+        # Not decoration: `_WAY_OUT_P_MAX` caps rung 4's `p_detect` in
+        # `_way_out_detect` and is read three times by
+        # `_way_out_keeps_a_ladder`, the validator that refuses a
+        # configuration collapsing the ladder. Measured: at 0.99 rung 4
+        # opens at hour 10 with a legal `dot1x_detect: 0.3`; at 0.95 it
+        # opens at hour **9** -- the one irreversible move an hour
+        # earlier than the page's table, with nothing noticing.
+        #
+        # The absolute values are pinned as well as the equality,
+        # because an equality alone moves with both sides at once.
+        # `test_scout_model`'s loopback comparison is the model: the
+        # answer is pinned, not derived.
+        self.assertEqual(
+            (beacon_mod._WAY_OUT_CLAMP_SPAN, beacon_mod._WAY_OUT_P_MIN,
+             beacon_mod._WAY_OUT_P_MAX),
+            (safety._CLAMP_SPAN, safety._P_MIN, safety._P_MAX),
+            "the gate's clamp triple has drifted from safety's")
+        self.assertEqual(
+            (beacon_mod._WAY_OUT_CLAMP_SPAN, beacon_mod._WAY_OUT_P_MIN,
+             beacon_mod._WAY_OUT_P_MAX), (0.2, 0.01, 0.99),
+            "the clamp triple moved on both sides at once")
+
     def test_the_two_tables_hold_the_same_keys(self):
         self.assertEqual(set(beacon_mod._WAY_OUT_ROWS),
                          set(safety.WAY_OUT_TABLE))
@@ -99,6 +130,55 @@ class TestTheCopyIsHeldAgainstSafetysTable(unittest.TestCase):
             self.assertIn(verb, beacon_mod._WAY_OUT_RUNG_OF, verb)
             self.assertIn(beacon_mod._WAY_OUT_RUNG_OF[verb],
                           beacon_mod._WAY_OUT_ROW_OF, verb)
+        # **And no rung priced for a verb that does not exist.** The
+        # direction above was the only one held, so a `"doh": 2` added
+        # here with no entry in `EGRESS_VERBS` survived every test --
+        # measured. That is not harmless: it is a priced rung nothing
+        # dispatches, so the next reader of this mapping sees an arm the
+        # file does not have, which is exactly the confusion the two
+        # unbuilt-arm declarations below exist to prevent.
+        self.assertEqual(sorted(beacon_mod._WAY_OUT_RUNG_OF),
+                         sorted(beacon_mod.EGRESS_VERBS),
+                         "a rung is priced for a verb the policy cannot "
+                         "name, or a verb has lost its price")
+
+    def test_both_withdrawn_arms_are_declared_unbuilt_in_the_served_file(self):
+        # `beacon.py` is the **only artefact a target receives**, and two
+        # arms the design drafted were not built: rung 2's "DNS over
+        # HTTPS through a resolver that answered", and rung 3's
+        # "time-boxed association". `docs/WAY_OUT.md` withdraws both by
+        # name and `test_docs.py` pins those sentences -- but a reader of
+        # the served source has no page, and the time box was declared
+        # there while the DNS arm was not. One arm declared and its
+        # sibling silent is the species this review keeps finding, so
+        # both are held here.
+        #
+        # Read as text rather than through `__doc__`: these are `#`
+        # comments on the module's own tuples, which is where a reader
+        # looking for the verb actually arrives.
+        source = Path(beacon_mod.__file__).read_text()
+        for arm, needles in (
+                ("rung 2's DNS arm",
+                 ("The DNS arm of rung 2 is not built",
+                  "DNS over HTTPS", "stays baked")),
+                ("rung 3's time box",
+                 ("not a time box on the association",))):
+            for needle in needles:
+                with self.subTest(arm=arm, says=needle):
+                    self.assertIn(
+                        needle, source,
+                        "the served file no longer declares %s unbuilt, so "
+                        "whoever reads it is left believing it exists"
+                        % arm)
+        # And the arms really are absent, so the declaration is not
+        # describing something that quietly came back.
+        self.assertNotIn("doh", [verb.lower()
+                                 for verb in beacon_mod.EGRESS_VERBS])
+        self.assertEqual(
+            [verb for verb in beacon_mod.EGRESS_VERBS
+             if beacon_mod._WAY_OUT_RUNG_OF[verb] == 2],
+            ["proxy", "rediscover", "gsocket", "credential", "portal"],
+            "rung 2's verbs changed; the withdrawal above may be stale")
 
     def test_the_rows_are_not_in_the_servers_own_risk_table(self):
         # They price *the implant's* autonomous move, whose `points` grows
@@ -421,6 +501,25 @@ class TestAModelsEstimateIsAdvisory(GateCase):
                                           p_success=proposed)
                 self.assertEqual(numbers["p_success"], 0.5)
 
+    def test_an_infinite_proposal_is_clamped_and_not_discarded(self):
+        """`json.loads` accepts `Infinity`, so a model can propose it.
+
+        The clamp's own docstring said "not a finite number is
+        discarded", which `+-inf` is and is not. The behaviour matches
+        the original's `test_infinite_proposals_are_clamped_not_trusted`
+        -- the span's edge, exactly where 0.99 and 0.01 land -- and the
+        copy had no test for it at all, in either direction.
+        """
+        for proposed, effective in ((float("inf"), 0.7),
+                                    (float("-inf"), 0.3)):
+            with self.subTest(proposed=proposed):
+                _, numbers = self.numbers("identity", hours_dark=7,
+                                          p_success=proposed)
+                self.assertAlmostEqual(
+                    numbers["p_success"], effective,
+                    msg="an infinite proposal was not clamped to the "
+                        "span's edge")
+
     def test_a_decision_that_passed_only_on_the_override_is_marked(self):
         allowed, numbers = self.numbers("identity", hours_dark=6,
                                         p_success=0.99)
@@ -654,6 +753,81 @@ class TestAVerbTheBuildGuaranteesWillRefuseIsDropped(GateCase):
         self.assertTrue(beacon._egress_act())
         self.assertEqual(asked, ["rediscover"])
         self.assertEqual(beacon._egress_spent, 1)
+
+
+class TestARuleTheArithmeticCanNeverReachSaysSo(GateCase):
+    """A `radio` or `identity` rule on a build with `c2.way_out` off.
+
+    Three classes of never-firing rule each name their rule number when
+    the policy is read -- a proxy verb on a build that forbids proxies,
+    `gsocket` with no carrier, a borrow verb with no scout. The fourth
+    said **nothing**: with `c2.way_out` off, `_way_out_allows` refuses
+    anything above `_WAY_OUT_UNGATED_RUNG` permanently, so a `radio`
+    rule is inert for the life of the deployment, and
+    `docs/EGRESS_DECIDER.md` sends an operator to `docs/WAY_OUT.md`
+    while the build itself was silent.
+
+    It is **kept** rather than dropped, and that distinction is the
+    reason it needed its own arm: the three above are dropped because an
+    attempt would cost the budget, and this one costs nothing --
+    measured, `_egress_spent` stays 0 while `_egress_act` walks past it
+    to the rules below. So the fix is the saying, not a drop.
+    """
+
+    def rule(self, verb="radio"):
+        return self.policy([{"when": {"https": ["not_attempted"]},
+                             "try": verb}])
+
+    def test_the_reason_names_the_rule_and_the_rung(self):
+        for verb, rung in (("radio", 3), ("identity", 4)):
+            with self.subTest(verb=verb):
+                self.logged.warnings[:] = []
+                beacon = self.beacon(hours_dark=5, way_out=None,
+                                     policy=self.rule(verb))
+                self.assertFalse(beacon._way_out_enabled,
+                                 "this case needs a build with the way out "
+                                 "off")
+                said = [message for message in self.logged.warnings
+                        if verb in message]
+                self.assertTrue(
+                    said,
+                    "nothing said why a %s rule can never fire: %r"
+                    % (verb, self.logged.warnings))
+                self.assertIn("rule 1", said[0], said[0])
+                self.assertIn("rung %d" % rung, said[0], said[0])
+                self.assertIn("WAY_OUT.md", said[0], said[0])
+
+    def test_the_rule_is_kept_and_costs_no_attempt(self):
+        # Kept, because the arithmetic refuses it without spending --
+        # and a drop would renumber nothing but would also hide a rule
+        # an operator could make work by turning `c2.way_out` on.
+        beacon = self.beacon(hours_dark=5, way_out=None,
+                             policy=self.rule())
+        self.assertEqual([number for number, _ in beacon._egress_rules], [1])
+        asked = self.record_attempts(beacon)
+        for _ in range(5):
+            beacon._egress_act()
+        self.assertEqual(asked, [])
+        self.assertEqual(beacon._egress_spent, 0)
+
+    def test_a_build_with_the_way_out_on_says_nothing(self):
+        # The guard must not cry wolf on the build the rule is for.
+        beacon = self.beacon(hours_dark=5, policy=self.rule())
+        self.assertTrue(beacon._way_out_enabled)
+        self.assertEqual(
+            [message for message in self.logged.warnings
+             if "can never reach" in message or "never reach rule" in message],
+            [], "a build with the way out on was warned about its own rule: "
+                "%r" % (self.logged.warnings,))
+
+    def test_a_rung_two_verb_is_still_dropped_rather_than_kept(self):
+        # The sibling class's ruling, re-checked here so the new arm
+        # cannot quietly take over a case that must still cost nothing
+        # *and* disappear: a borrow verb with no scout is a refusal the
+        # build guarantees, and an attempt on it would spend the budget.
+        beacon = self.beacon(hours_dark=5, way_out=None,
+                             policy=self.rule("credential"))
+        self.assertEqual(beacon._egress_rules, [])
 
 
 class TestARefusedRungDoesNotSilenceTheOnesBelowIt(GateCase):
@@ -1028,11 +1202,26 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                             # about the accounting: `_radio_run` is "the
                             # seam the radio rung is tested through" by its
                             # own docstring, `post_raw` is the portal's one
-                            # request, `_way_out_write` is rung 4's, and
+                            # request, `_way_out_stage` is rung 4's, and
                             # `discover_all` is a *real* discovery -- DNS
                             # lookups for `wpad` included -- which 150 of
                             # these cells were running in a test whose own
                             # comment says it may not touch the network.
+                            #
+                            # **`_way_out_stage` and not `_way_out_write`.**
+                            # Rung 4 writes its request in two halves now,
+                            # because the radio rung's teardown used to run
+                            # *before* the write and a read-only `/opt`
+                            # then cost the implant both rungs: the lease,
+                            # address, association and client gone, and no
+                            # request for `main.py` to act on. The bytes go
+                            # down first and only an `os.replace` follows
+                            # the teardown. Standing in for the old name
+                            # left this stand-in never firing, the verb
+                            # succeeding, and every `identity` cell
+                            # skipping the assertion -- which the floor
+                            # below caught, and which is the shape its own
+                            # message names.
                             acted = []
                             beacon._radio_run = (
                                 lambda argv, timeout=30:
@@ -1043,12 +1232,12 @@ class TestARefusalTheSituationGuaranteesCostsNoAttempt(GateCase):
                                          [])[1])
                             beacon._bound_session = (
                                 lambda: _StubSession(acted, fail=True))
-                            write = beacon._way_out_write
-                            beacon._way_out_write = (
+                            stage = beacon._way_out_stage
+                            beacon._way_out_stage = (
                                 lambda name, payload:
                                 (acted.append("write " + name),
-                                 False if name == module._WAY_OUT_IDENTITY_NAME
-                                 else write(name, payload))[1])
+                                 "" if name == module._WAY_OUT_IDENTITY_NAME
+                                 else stage(name, payload))[1])
                             # The *spawn* and not `_gsocket_start`, which
                             # is where round 12's latch lives: a latched
                             # leg returns False from that method having

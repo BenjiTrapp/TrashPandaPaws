@@ -48,7 +48,7 @@ while the beacon is stuck. Five protocols, one BPF filter, and nothing else:
 | The host's resolver, and whether its queries are answered | evidence only |
 | TLS destinations whose handshake completed | evidence only |
 | Visible SSIDs, and which are open | the radio rung |
-| The host's MAC and IP | the identity rung |
+| The host's MAC and IP | your eyes, and the model prompt |
 
 **Every row the capture feeds is an IPv4 reading**, and the filter says so:
 the parser returns on the first line of a frame with no IPv4 layer, so on a
@@ -88,19 +88,30 @@ narrowed:
   takes the lowest of its two ports' addresses, so counting them made
   the implant's own traffic the host's evidence on a board whose
   downstream NIC has the lower MAC — which the reference board's does;
-- and once **rung 4 is active** the bridge wears the host's address, so
-  the kernel refuses to learn that address on the port and the scout
-  cannot find it there. It detects that state the only way a kernel can
+- and **rung 4 used to put the host's address on the bridge**, so the
+  kernel refused to learn that address on the port and the scout could
+  not find it there. It detects that state the only way a kernel can
   answer it — a bridge wearing an address neither of its ports owns —
   reads its own address from the switch-facing NIC instead, and adds the
-  host's back. Without that, taking the identity left the scout blind
+  host's back. **That reading can no longer fire**: rung 4 leaves the
+  bridge's own MAC in place, because putting the host's there took the
+  authenticated host off the network entirely. It is kept for the state
+  an operator or another tool can still produce, and what rung 4 does
+  now is invisible to the scout — the rewrite is an `ebtables` rule and
+  nothing in `/sys` reflects it. Without that, taking the identity left
+  the scout blind
   for the rest of the deployment and rung 2 with nothing to borrow;
 - a credential is borrowed only from a `CONNECT` to a proxy on this
   network that **answered `407`** on an earlier `CONNECT` of its own — the
   rung answers a refusal, so the refusal has to have happened;
 - a captive portal is recorded only at a **private or link-local address**,
   or at a name, with a body capped at 4 kB, and only after the whole
-  sequence — a redirect, a POST on one flow, and a 2xx on that same flow.
+  sequence — a redirect, a POST on one flow, and then an answer to that
+  POST that is a `200`, a `204`, or the `302`/`303` a portal sends the
+  host onward with. Not "a 2xx", which this said and the code never did:
+  `201` and `202` are refused, and the two redirect codes were listed as
+  accepted while the redirect arm returned before the test could see
+  them, so the standard portal accept set nothing at all.
 
 What is left is a residual risk and it is stated rather than implied, and
 it is larger than an earlier version of this page admitted. Asking the
@@ -114,8 +125,8 @@ side of the tap. Answering that would need a capture on the downstream
 interface, which this does not do. **One direction is answered**, and it
 has to be: the capture asks libpcap for `inbound` frames only, so this
 implant's own traffic on the bridge is not collected — which matters
-because once rung 4 is active the bridge wears the host's address and
-nothing about a frame's *address* can tell the two apart. Without it,
+because once rung 4 is active this implant's frames leave under the
+host's MAC and nothing about a frame's *source* can tell the two apart. Without it,
 taking the identity made the implant's own proxy password and the team
 server's own name the host's evidence.
 
@@ -142,9 +153,43 @@ and plants all three frames on one flow gets one replayed POST — and sets
 flags the tap sets reach the operator's panel, so a forged one is a false
 bit in a record somebody reads. The design's risk table carries that row.
 
-Every container the scout keeps is bounded — 256 published entries and 2048
-waiting for an answer — because it runs for as long as the outage does, and
-the design's own worst case for an outage is a week.
+And the forger does not need all three: the first two are what the
+**host** does when it logs in through a real portal, so planting only
+the answer is enough — and planting a *refusal* on that same flow is the
+other half, because it consumes the host's pending POST and the real
+answer afterwards then matches nothing. The reader is deliberately not
+gated on the sender, because a portal's answer comes from the portal;
+what that buys is stated here rather than implied.
+
+**The redirect is the lever, and it has one guard.** A redirect is what
+puts a hostname in the set that lets a later POST on *any* flow count,
+so whoever plants it chooses which of the host's POSTs is captured
+verbatim and replayed — a form at `sso.corp.local` as readily as a
+captive portal's. Measured before this was narrowed, with the bridge's
+own table naming exactly one MAC: a stranger's single `302` nominated a
+name, and the host's real login POST was then recorded with its
+password in it. What the reader can ask is who the answer is **for**,
+and it asks: a response carries the host's MAC as its destination, so a
+neighbouring machine's own portal redirect nominates nothing. What it
+cannot ask is who the answer is *from*, so a forger who writes the
+host's address into the destination still chooses — and once rung 4 is
+active the bridge wears that same MAC, which is why no reading of an
+address can close this. **If the host logs in to anything through a
+plaintext form while this feature is armed, assume the form is on the
+implant's disk.**
+
+Every container the scout keeps is bounded **in count and in bytes** —
+256 published entries, 2048 waiting for an answer, 2048 characters per
+published string and 4096 for a portal body, which is the one field
+with a cap of its own because it is a form and not a name — because it
+runs for as long as the outage does,
+and the design's own worst case for an outage is a week. The byte bound
+is not decoration: with the count bounded and the length not, **2068
+crafted HTTP responses put 131.8 MB into two of those containers**,
+from anyone on the segment, with no MAC spoofing and no access to the
+implant — measured, and 0.0 MB after. A 4 GB device that is also
+bridging and running the capture answers that with the OOM killer, and
+what it takes is the scout, the sniffer or the beacon.
 
 `dot1x_seen` and `portal_answered` used to be dead — in the rescue record's
 format, rendered by the team server, and set by nothing. This is what makes
@@ -486,10 +531,45 @@ it behind. The cost when there is nothing to sweep is one `ip rule show`.
 
 ### 4. Take an identity — once per deployment
 
+> **This rung has not been run on real hardware.** Everything below was
+> measured — on real kernels, with real `ebtables`, `arptables`,
+> `iproute2` and a real `isc-dhcp-server`, on real bridges with real
+> `veth` pairs in network namespaces — but **not on a switch**. Three
+> things decide whether this rung works in the field and none of them
+> exists in a container:
+>
+> - a port running **802.1X** with a real supplicant on the other side
+>   of the bridge, and whatever **port security** or sticky-MAC policy
+>   that switch carries;
+> - **DHCP snooping** with `verify mac-address`, which this page names
+>   as the residual that drops this rung's own lease (the exchange
+>   leaves under the host's MAC while the BOOTP `chaddr` field carries
+>   the bridge's own — measured, and the server records the second);
+> - a **real boot** of the shipped image, where
+>   `raccoon-macspoof.service` randomises both member MACs before this
+>   component starts.
+>
+> One claim on this page is marked as *not measured* for the same
+> reason: that `disable_ipv6=1` stops the neighbour and multicast
+> frames an enslaved member port sends under its own MAC. That the
+> frames exist was measured; that the flag silences them is the
+> kernel's documented behaviour and could not be staged here, because
+> an enslaved port in the container emitted no IPv6 at all with the
+> flag either way.
+>
+> Sixty-one hostile review rounds have each found at least one defect
+> in this rung, and every one was an assumption about an environment
+> rather than a mistake in the code. **Rungs 1 to 3 are the way out**;
+> they have had no defect of that class in any round.
+>
+> Turn this one on when you can watch the port.
+
 `egress identity` asks this host's **own main process** to start
 `software/nac_bypass.py`, which forwards EAPOL so the downstream device stays
-authenticated, learns its MAC, IP and the gateway's MAC from the bridge, and
-then originates this implant's traffic under that identity. The beacon and
+authenticated, learns its MAC and its IPv4 address from one frame of its own
+traffic, and then originates this implant's traffic under that MAC. (Not the
+gateway: see below. And not under the host's address either — the implant
+takes a lease of its own.) The beacon and
 that component run in different processes, so the request is one file under
 the state directory and `software/main.py` polls it.
 
@@ -499,10 +579,10 @@ the state directory and `software/main.py` polls it.
   `way_out_identity.json` from the state directory by hand, which is the only
   way back and is written here because nothing else says it.
 - **And it survives a restart of the implant.** `software/main.py` stops its
-  components on shutdown, which puts this implant's own MAC back on the
-  bridge — so a reboot, a config change or a `systemctl restart` used to
-  release the identity while the latch kept the rung spent: all of the
-  irreversible cost and none of the benefit. The request file records that
+  components on shutdown, which takes the six rewrite rules out — so a
+  reboot, a config change or a `systemctl restart` used to release the
+  identity while the latch kept the rung spent: all of the cost and none of
+  the benefit. The request file records that
   the bypass was actually started, and the next run of that process restores
   it. Going back to this implant's own MAC is also the *louder* of the two
   states on a port with sticky MAC: a second address on a port that has seen
@@ -513,7 +593,187 @@ the state directory and `software/main.py` polls it.
 - **Not offered at all without a fresh scout document**, because that is where
   the pre-spent fact lives. The safe answer to an unknown is not to make the
   one irreversible move.
-- **A sequence that misses its three-minute deadline is stopped, not left
+- **The route and the mask come from DHCP, and nothing else on the wire
+  is believed.** Learning the host's MAC is one thing; deciding which
+  MAC is the *router* is another, and **seven** review rounds each
+  found a way to get it wrong — a positional ARP read, a derived `/0`,
+  a SYN-ACK taken for the host's own SYN, no test that the frame had
+  left the segment, "a public address means it left" (false wherever
+  public IPv4 is routed on the access VLAN), "the last address that MAC
+  claimed" (which proxy ARP forges), and finally a pair of proofs:
+  "two or more distinct destinations through one MAC" and "owns an
+  address that is none of them". Both of those fall to an ordinary file
+  server with an IP alias — Linux picks the *primary* address for its
+  ARP, and a host talking to two of a server's service addresses gives
+  two destinations through one MAC. Measured end to end on a real
+  bridge, the file server became the gateway and `ping` through it was
+  **100% packet loss**.
+
+  The reason is structural, and it is why there is no eighth attempt: a
+  capture of ARP and TCP cannot determine the host's **netmask**, so
+  "off-segment" is undecidable from it. The DHCP server states the
+  router in option 3 and the mask in option 1 — a statement by the
+  network about itself, and the only one a device on a wire can get. If
+  DHCP fails, `configure_network` answers False and the sequence tears
+  itself down rather than installing a route it cannot justify.
+
+  The host's own address is read from **the source address of its own
+  IP packets**, which cannot be anything else. It used to come from
+  ARP's `tell`, called "its own address by definition": Linux's default
+  `arp_announce = 0` is documented as "use any local address,
+  configured on any interface", and measured, a host put `192.168.50.5`
+  from a `dummy0` in a `tell` while its address on this segment was
+  `10.20.3.57`.
+- **The authenticated host keeps its network, and for thirty commits it
+  did not.** This rung used to put the host's MAC on the bridge. A
+  Linux bridge delivers frames addressed to its *own* MAC up the local
+  stack and never forwards them, so every unicast frame for the host
+  was swallowed by the implant — measured with only that one change and
+  every rule table empty: **0%** packet loss with the implant's own MAC
+  on the bridge, **100%** with the host's, 0% again when it was put
+  back, and the kernel saying `br0: received packet on d0 with own
+  address as source address`. EAPOL is a group address and still
+  crossed, so the host stayed *authenticated* and became unreachable:
+  on an IP phone with a daisy-chained PC, a help-desk ticket within
+  minutes, which is the loudest outcome the one irreversible rung has.
+
+  Four rules plus a pair per address do the job without it. Outbound,
+  two `ebtables -t nat POSTROUTING … snat --to-source <host MAC>`
+  rewrite this implant's own frames, and two `arptables … mangle
+  --mangle-mac-s <host MAC>` do the same for ARP — so the router learns
+  **every** address this device holds at the host's MAC. Inbound, one
+  `ebtables -t nat PREROUTING … dnat` pair per address the bridge
+  holds, asked of the kernel (`ip -4 addr show dev <bridge>`) rather
+  than assumed: one rule for IPv4 and one for ARP, both needed, because
+  with only the IPv4 one the router's ARP reply went to the host and
+  the ping was 100% loss.
+
+  **Per address, after three shapes that were each wrong differently.**
+  `-s <gateway_mac> -d <victim_mac>` took every frame the router sent
+  the host. `--ip-dst <own lease>` took exactly one address: measured,
+  the operator's own management address on `br0` went from 0% packet
+  loss to **100%** the moment this rung fired, and the operator's
+  packets for it were delivered to the authenticated workstation's NIC.
+  `! --ip-dst <the host's address>` covered every address this device
+  holds and broke the **host** instead — a host that took a second
+  address of its own lost it both ways. A host's addresses are never
+  the bridge's, so asking the kernel is the reading that cannot be
+  wrong in either direction.
+
+  **And a later process sweeps what it cannot name.** `/run` is tmpfs
+  and the restore re-runs the sequence at every boot, so the next
+  process does not know which addresses the bridge held when those
+  rules went in. Measured over two boots with a one-address pool: the
+  delete-before-add removed neither of the first boot's pair, the
+  teardown reported nothing, and when the segment's DHCP recycled that
+  address to the authenticated host the host lost the network in both
+  directions.
+
+  **The key is the host's MAC and the rule's shape, and the first
+  attempt keyed it on the bridge's own MAC — which this image changes
+  at every boot.** `raccoon-macspoof.service`, which both setup
+  scripts install *and* `systemctl enable`, runs `macchanger -m
+  <OUI>:$(openssl rand -hex 3)` on both member ports before
+  `network-pre.target`. Measured over two boots: boot 1's four `dnat`
+  rules **and** its two source rewrites all survived boot 2's
+  delete-before-add, stood first in their chains — where they are the
+  ones that win — and the implant's own lease and the operator's
+  management address were both at 100% packet loss while the record
+  said `active`. Control: deleting just those four rules restored 0%.
+
+  The host's MAC is in every one of the six rules (the two source
+  rewrites rewrite *to* it, the two inbound rules match on it, the two
+  ARP manglings mangle *to* it), it is the identity this rung exists to
+  borrow, and no boot of this device changes it. The shape is what
+  keeps the key from being a blanket: an operator's own `dnat` to this
+  bridge for a listener on it names neither, and measured against the
+  shape it survives a sweep that the previous key deleted it with. A
+  process that never climbed reads the identity **off the rules
+  themselves** — a source rewrite on this bridge or its switch-facing
+  port names the MAC this device borrowed — which is what lets the
+  teardown of a fresh object, the one `main.py` holds on every
+  shutdown, delete a previous one's rules at all.
+
+  Measured end to end across two boots with a changing lease: the
+  implant 0% packet loss, the operator's management address 0%, the
+  host 0%, and the host's own second address 0% once that lease had
+  moved on.
+
+  **And none of that holds by itself, so something has to hold it.**
+  Everything this rung buys lives in kernel state that other things
+  change, and nothing looked again: this device's own boot
+  re-randomises the bridge's MAC; `dhclient`'s daemon renews, and `-1`
+  does not prevent that — measured, the client is still running with
+  `ppid 1` and renewing; an address the bridge takes **after** the
+  install has no inbound pair at all; and `watchdog.restart_bridge`
+  deletes and re-adds the bridge, which takes the lease, the address
+  and the default route with it. Four measured faults, one missing
+  component.
+
+  So the sequence's own thread holds the rung: every ten seconds it
+  asks the **kernel** — which MAC the bridge wears, which addresses it
+  holds, which of this rung's rules are in the chains, whether the
+  default route is there — and makes them agree. A changed bridge MAC
+  is swept and the rules re-keyed. A renewal onto another address moves
+  the bridge's address with it, because squatting an address the server
+  has freed is how the authenticated host loses it when the segment
+  hands it over — measured: the host could not use its new address at
+  all while this implant answered its ICMP and ARP. An address that
+  appeared gets its pair; one that went takes its pair with it. An
+  address or route the bridge lost is put back from the lease the
+  client still holds, in one `ip addr replace` and with **no second
+  DHCP transaction** — nothing new on the wire, and nothing that could
+  block the timer for the ninety seconds a `dhclient` run may take. A
+  lease this rung never got is not acquired there either: that is the
+  one attempt the ladder priced.
+
+  Nothing is remembered that can be asked. A reconciler trusting its
+  own bookkeeping would be the same defect one level up, and asking
+  makes it idempotent — a process that restarts into a
+  half-configured device converges instead of accumulating.
+
+  `status` reports that reading rather than a memory: the address this
+  implant holds, which addresses are covered, which are **not**, how
+  many of this rung's rules are in the chains, any chain that could not
+  be read, how often the bridge's MAC has moved under them, when the
+  kernel was last asked, what the last pass had to change — and
+  `intact`, the whole question in one word. Before this, a bridge the
+  watchdog had deleted left `phase: active` with a router there was no
+  route to, and nothing in the implant observed it.
+
+  So this rung no longer shares the host's IPv4 address, and the three
+  `iptables -t nat … SNAT` rules that did are gone with it. It takes a
+  lease of its own. What a defender sees is one MAC answering for two
+  addresses — `arpwatch` territory rather than a port-security
+  violation.
+
+  **One MAC, and that took one more step.** Everything the bridge sends
+  is rewritten, but a frame the kernel emits on an enslaved *member
+  port* carries that port's own MAC and never traverses the bridge's
+  netfilter hooks, so no rule here can reach it — measured, eight
+  frames under a member port's own address after the switch-facing port
+  was flapped: MLD reports, a neighbour solicitation, a router
+  solicitation. Each port keeps its own `fe80::` while enslaved. So
+  IPv6 is turned off on both ports for the life of the bypass, and the
+  previous value is put back by the teardown; a value the teardown
+  cannot restore is named, because an operator who finds IPv6 dead on a
+  port needs to know why.
+
+  **And the DHCP exchange carries two different MACs**, which is a
+  named residual rather than something this rung can fix. The Ethernet
+  source is the host's — the rewrite rule puts it there — while the
+  BOOTP `chaddr` field is the bridge's own, because `dhclient` fills it
+  from the interface and the bridge no longer wears the host's address.
+  Measured: the server's log and lease database record the bridge's
+  MAC, which is the one the switch never sees on that port. Where
+  `ip dhcp snooping verify mac-address` is on — it is the default
+  wherever DHCP snooping is configured — that mismatch drops the
+  exchange, so this rung gets no lease and tears itself down. That is
+  the **safe** direction, and it is why the rewrite is not lifted for
+  DHCP: sending the exchange under the bridge's own MAC would put a
+  second MAC on an 802.1X port, and a port-security violation takes the
+  authenticated host's network down with this implant's.
+- **A sequence that misses its four-minute deadline is stopped, not left
   running.** It is a thread inside a bounded capture at that point, and a
   device slow enough to miss the deadline reaches the rewrite rules
   afterwards — which would take the identity while the one durable record
@@ -532,9 +792,9 @@ the state directory and `software/main.py` polls it.
   records it — the rung is still spent for this beacon's life, because
   this process is then the only thing that knows it tried.
 - **The teardown gives back the address as well as the MAC.** Taking the
-  identity is two moves: the bridge wears the host's MAC, and then the
-  host's own IP and default route go on it — or a DHCP lease is taken as
-  that host when discovery learned no addresses. A teardown that undid
+  identity is two moves: six rules make this device send under the host's
+  MAC, and then DHCP gives the bridge an address and a route of its own to
+  use them with. A teardown that undid
   only the first left this implant answering ARP for an authenticated
   workstation's address under a second MAC, which is this page's own
   definition of a NAC violation; `ip link set <bridge> down` does not
@@ -542,9 +802,31 @@ the state directory and `software/main.py` polls it.
   releases the lease it took, and does **not** flush the bridge — a
   flush takes an operator's own address with it, which is why neither
   client here runs `dhclient`'s own script. **Every step's answer is
-  read** — all seven of them: the MAC, the address, the route, the
-  lease, the `bridge-nf` setting, each `keep_addr_on_down`, and each
-  default route the sequence displaced. A step the kernel refuses
+  read, and most of them not from an exit status.** Three are read from
+  the command's own: the lease, the `bridge-nf` setting, and each
+  `disable_ipv6` the sequence turned off. The address and each default
+  route are read back **from the kernel's own tables**, because an exit
+  status is a statement about a command and what is in the table is a
+  question for the table: `ip addr del` answers exit 2 with "Address
+  not found" for an address that is already gone, and
+  `watchdog.restart_bridge` deletes and re-adds the bridge, which takes
+  every address with it — so the record said `failed` for ever about an
+  address that was not there. Measured.
+
+  The rule deletes — four by name and the inbound pairs by sweep —
+  cannot be read either, because `ebtables`, `iptables` and `arptables`
+  all answer a `-D` with exit 1 and the same sentence, "Bad rule (does
+  a matching rule exist in that chain?)", whether the rule was absent
+  or could not be removed; measured. An absent rule is the ordinary
+  case on a repeat stop, so a refusal read as residue would report a
+  failure every second time. The three chains are read instead and
+  asked the question that matters: **does anything still in them name
+  the host's MAC?** One marker for all three, because every one of the
+  six rules names it — the two source rewrites rewrite *to* it, the two
+  inbound rules match on it, and the two ARP manglings mangle *to* it.
+  That chain used to be read for this process's own lease instead,
+  which a later process does not know, so it was never read at all and
+  two rules outlived every record of them. A step the kernel refuses
   leaves its own record set, so a later stop on the same object can try
   again; the log names what is still on the bridge; `status` reports
   the phase as `failed`; and rung 4's answer and the trail say the
@@ -554,7 +836,7 @@ the state directory and `software/main.py` polls it.
   then measured again one round later with the exit status read for
   four of the seven and the answer still saying `torn-down`.
 
-  The residues it cannot be precise about: the four `OUTPUT … -j DROP`
+  The residues it cannot be precise about: the nine `OUTPUT … -j DROP`
   rules come off by spec, so a teardown that installed none of them
   removes the first rule matching each spec whoever added it (an
   in-memory ledger would be worse — a fresh process after a restart
@@ -571,24 +853,30 @@ the state directory and `software/main.py` polls it.
   nothing here able to put one back, while the answer said the sequence
   had been restored. It names its own six rules and deletes those, which
   is the ruling the displaced-route ledger makes about the main table's
-  default. **And it puts back what the
-  bridge going down took**: `ip link set <bridge> down` deletes every
-  route whose device is the bridge, of either family, and drops its
-  global IPv6 addresses — so the sequence reads those routes before the
-  first bounce, raises `keep_addr_on_down` for its own length, and
-  restores both. Without that, a device managed over `br0` lost a static
-  IPv6 address or a static route at the first rung-4 attempt, including
-  the attempts that were *refused*, and again at every boot. The reading
-  is **every table and both families, unfiltered by device** — a
+  default. **And it puts back the default route it displaced**:
+  `configure_network`'s `ip route replace default` deletes the one that
+  was there, silently, so the sequence records it first. The reading is
+  **every table and both families, unfiltered by device** — a
   `dev`-filtered query does not print `dev`, which is a spec `ip route
-  replace` refuses, and a policy table through the bridge is deleted by
-  the bounce as surely as the main one. The status words `ip` prints and
-  `replace` will not take — `linkdown` on a carrier-down bridge, and
-  `expires NNNsec` on every route with a lifetime — are taken out, and
-  an expiring route keeps the seconds it had left. **A route the teardown
-  cannot put back is named in the log, with what the kernel answered**:
-  a route through an `ip nexthop` object is one of those, because the
-  object does not survive the bounce either.
+  replace` refuses, and a policy table through the bridge matters as
+  much as the main one. The status words `ip` prints and `replace` will
+  not take — `linkdown` on a carrier-down bridge, and `expires NNNsec`
+  on every route with a lifetime — are taken out, and an expiring route
+  keeps the seconds it had left. **A route the teardown cannot put back
+  is named in the log, with what the kernel answered**: one carried by
+  an `ip nexthop` object is such a route, because the printed spec is
+  not a spec `ip` takes.
+
+  **This rung no longer bounces the bridge**, and that whole family of
+  collateral went with the bounce: `ip link set <bridge> down` deletes
+  every route whose device is the bridge and drops its global IPv6
+  addresses, so a device managed over `br0` lost a static address or a
+  static route at the first rung-4 attempt — including the attempts
+  that were *refused*, and again at every boot. The bounce existed to
+  change the bridge's MAC, and the bridge keeps its own MAC now.
+  `watchdog.restart_bridge` still deletes and re-adds the bridge on a
+  failed health check; that hazard is its own and is not this rung's to
+  guard.
 - **It can turn the port off.** Sticky MAC, port security or a NAC violation
   ends this implant's connectivity **for good**.
 
@@ -758,8 +1046,10 @@ operator to switch it on is the first measurement, and it should be a
 deployment that can be power-cycled.
 
 What *was* measured, in an arm64 container with `--cpus 4 --memory 4g`, is in
-the design's *Measurements* section. In short: the scout's parse costs about
-**24 µs** of CPU per packet at a real tap's cardinality, the handoff about
+the design's *Measurements* section. In short: the scout's capture path costs
+about **122 µs** of CPU per packet at a real tap's cardinality — ~94 µs of it
+building a scapy object out of libpcap's bytes, before the parser runs at all,
+and ~28 µs in the parser — the handoff about
 **1 ms** per write-and-read round — an `fsync`, so that number is the bench's
 storage as much as the code, and it moved between 0.7 and 1.3 ms across runs
 — the arithmetic about **4 µs** per decision, and a real `qwen2.5:0.5b`
@@ -777,8 +1067,8 @@ not measurable rather than assumed away.
 Nothing while the implant is dark; that is unchanged and deliberate. Each
 attempt is one line in the beacon's log, as the decider's already are, and
 the beacon keeps a **trail**: one line per attempt with the evidence that
-drove it, the rung, the verb and its argument, the gate's numbers, and
-whether your policy or the model chose. It is written at the moment the
+drove it, the rung, the verb and its argument, the gate's numbers, the
+verb's own answer, and whether your policy or the model chose. It is written at the moment the
 attempt is made and it outlives the stuck window, which is what makes a
 burned implant a lesson instead of a mystery. (The scout kept it at first,
 copying lines on its own clock — which lost every attempt made in a window's
@@ -831,8 +1121,17 @@ not show and `way_out_*` does not match. `uninstall.sh` removes them,
 `handoff.remove` and the beacon's own remover sweep them, and if you are
 pulling a device by hand take `/opt/raccoon/state/.way_out_*` as well.
 
-The trail holds no password: a line names the verb, its argument, the rung
-and the gate's numbers. The one file that *does* hold one — a proxy
+The trail holds no password: a line names the verb, its argument, the rung,
+the gate's numbers, and **the verb's own answer** — `outcome`, which both
+of this page's lists used to leave out while every attempt wrote one. That
+answer is the place untrusted text can reach the trail, so the two verbs
+that read a document a third party's traffic shaped print shapes and
+counts rather than contents: `egress portal`'s refusal names the field
+names it knows and counts the rest, and `egress credential`'s success
+names the proxy and the kind and **not the account**. One
+`Proxy-Authorization` header off the wire used to give a
+40,185-character trail line with the account name in it, which nothing
+removes. The one file that *does* hold one — a proxy
 credential the scout took off the wire — is `way_out_borrow.json`, and **the
 scout is the only thing that deletes it**: it does so when the window
 closes, so in the ordinary case a captured password does not outlive the

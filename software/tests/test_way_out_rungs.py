@@ -170,7 +170,14 @@ class TestTheCredentialVerb(RungCase):
         beacon = self.beacon(borrow={"credentials": [A_CREDENTIAL]})
         answer = beacon._exec_egress("credential")
 
-        self.assertIn("corp\\alice", answer)
+        # **The account is no longer in the answer either.** This
+        # required it, on the reasoning that the operator needs to know
+        # which account was used; the trail is where that answer lands,
+        # and a user name is text a third party's traffic shaped. It is
+        # in the borrow file, which the window's end removes, and the
+        # `Proxy-Authorization` the session carries says which one was
+        # taken.
+        self.assertNotIn("corp\\alice", answer)
         self.assertIn("10.0.0.1:3128", answer)
         for where, text in (("the verb's answer", answer),
                             ("the check-in payload",
@@ -199,14 +206,39 @@ class TestTheCredentialVerb(RungCase):
         self.assertIn("Not a test", answer)
 
     def test_it_selects_by_index_and_by_account(self):
+        """Which credential was taken, read from the session it set up.
+
+        **Not from the answer's prose**, which is where this looked and
+        which no longer names the account: `_egress_act` writes that
+        answer onto the append-only trail, and a user name is text a
+        third party's traffic shaped -- measured, one
+        `Proxy-Authorization` header off the wire gave a
+        40,185-character trail line naming the account verbatim. The
+        `Proxy-Authorization` the verb installs is the stronger
+        evidence anyway: it is what the next check-in actually sends.
+        """
+        import base64
+
         second = dict(A_CREDENTIAL, user="corp\\bob", secret="other")
         borrow = {"credentials": [A_CREDENTIAL, second]}
-        for target, user in (("", "corp\\alice"), ("1", "corp\\alice"),
-                             ("2", "corp\\bob"), ("corp\\bob", "corp\\bob")):
+        for target, user, secret in (
+                ("", "corp\\alice", A_CREDENTIAL["secret"]),
+                ("1", "corp\\alice", A_CREDENTIAL["secret"]),
+                ("2", "corp\\bob", "other"),
+                ("corp\\bob", "corp\\bob", "other")):
             with self.subTest(target=target):
                 beacon = self.beacon(borrow=borrow)
                 answer = beacon._exec_egress(("credential " + target).strip())
-                self.assertIn(user, answer)
+                self.assertNotIn("[error]", answer)
+                self.assertNotIn(user, answer,
+                                 "the account name is on the trail")
+                expected = "Basic " + base64.b64encode(
+                    ("%s:%s" % (user, secret)).encode("utf-8")).decode()
+                self.assertEqual(
+                    beacon._proxy_session.headers["Proxy-Authorization"],
+                    expected,
+                    "the session was built with another credential than the "
+                    "one %r names" % (target,))
 
     def test_an_index_outside_the_list_is_refused_with_the_count(self):
         answer = self.beacon(
@@ -646,6 +678,108 @@ class TestThePortalVerb(RungCase):
                 beacon = self.beacon(borrow={"portal": portal})
                 self.assertIn("[error]", beacon._exec_egress("portal"))
 
+    def test_the_refusal_never_prints_the_captured_body(self):
+        # **`borrow["portal"]["body"]` is a third party's password.**
+        # It is the host's captive-portal login form verbatim, taken off
+        # the wire -- and this refusal printed the whole record with
+        # `%r`. A verb's answer is the task result: it reaches the team
+        # server's database and panel, and on the decider's path
+        # `_egress_act` writes it onto `way_out_trail.jsonl` as
+        # `outcome`. `Scout._forget` deletes the borrow file when a
+        # window closes precisely so no captured password is left on
+        # the disk; this copied one into the append-only trail, which
+        # nothing ever removes and which the operator page tells the
+        # operator to read first.
+        #
+        # Both siblings already had it right: the credential refusal
+        # prints kinds and a count, and the decider's portal decline is
+        # a fixed sentence. This was the third.
+        secret = "user=alice&password=Sup3rS3cret!"
+        for portal in ({"url": "http://portal.lan/login", "body": 17,
+                        "extra": secret},
+                       {"url": "ftp://portal.lan/login", "body": secret},
+                       {"url": "", "body": secret},
+                       {"body": secret},
+                       secret,
+                       # **A secret in a *key*.** The first version of
+                       # this sweep always put it in a value, and the
+                       # field names are printed -- so a borrow document
+                       # whose key is body-shaped walked straight out.
+                       {"user=alice&password=Sup3rS3cret!": 1,
+                        "url": "http://10.0.0.1/x"},
+                       # **And in the URL's userinfo**, which is the
+                       # case this branch is *reached for*:
+                       # `_replayable_portal` refuses a URL that has
+                       # any, so the one record whose URL carries a
+                       # credential is exactly the one whose URL got
+                       # printed.
+                       {"url": "http://alice:Sup3rS3cret!@portal.corp/login",
+                        "body": "a=1"},
+                       {"url": "http://alice:Sup3rS3cret!@portal.corp"
+                               "/login?token=abc123",
+                        "body": "a=1"}):
+            with self.subTest(portal=portal):
+                beacon = self.beacon(borrow={"portal": portal})
+                said = beacon._exec_egress("portal")
+                self.assertIn("[error]", said)
+                self.assertNotIn("Sup3rS3cret", said,
+                                 "the captured body is in the answer, which "
+                                 "reaches the panel and the trail: %s" % said)
+                self.assertNotIn("password", said.lower(), said)
+                self.assertNotIn("alice", said, said)
+                # **And bounded.** The answer is a task result that
+                # reaches the panel and, on the decider's path, the
+                # append-only trail. Measured before the bound: a dict
+                # of 10 000 keys produced 80 kB and one 50 000-character
+                # key produced 50 kB.
+                self.assertLess(len(said), 1000,
+                                "the refusal is %d characters long"
+                                % len(said))
+
+    def test_the_refusal_is_bounded_in_count_and_in_length(self):
+        # The field names come from a document a third party's traffic
+        # shaped, so a key can be as long as a body and there can be
+        # thousands of them.
+        wide = {"url": "http://p.lan/l"}
+        wide.update({"field-%05d" % index: 1 for index in range(10000)})
+        long_key = {"x" * 50000: 1, "url": "http://p.lan/l"}
+        for portal in (wide, long_key):
+            with self.subTest(keys=len(portal)):
+                beacon = self.beacon(borrow={"portal": portal})
+                said = beacon._exec_egress("portal")
+                self.assertIn("[error]", said)
+                self.assertLess(len(said), 1000,
+                                "the refusal is %d characters long"
+                                % len(said))
+                self.assertIn("does not know", said,
+                              "the unexpected fields are not counted: %s"
+                              % said[:200])
+                self.assertNotIn("xxxx", said,
+                                 "an untrusted key was printed: %s"
+                                 % said[:200])
+
+    def test_the_refusal_still_says_enough_to_act_on(self):
+        # The other side, so the fix is not "say nothing": an operator
+        # has to be able to tell a missing record from a malformed one,
+        # and a malformed one from a wrong URL.
+        beacon = self.beacon(borrow={"portal": None})
+        self.assertIn("nothing", beacon._exec_egress("portal"))
+
+        beacon = self.beacon(borrow={"portal": {"url": "ftp://p.lan/l",
+                                                "body": "a=1"}})
+        said = beacon._exec_egress("portal")
+        self.assertIn("body", said, said)
+        self.assertIn("url", said, said)
+        self.assertIn("ftp://p.lan/l", said, said)
+
+        # And the query goes, because a portal's redirect carries a
+        # session token in one.
+        beacon = self.beacon(borrow={"portal": {
+            "url": "ftp://p.lan/l?token=abc123", "body": "a=1"}})
+        said = beacon._exec_egress("portal")
+        self.assertIn("ftp://p.lan/l", said, said)
+        self.assertNotIn("abc123", said, said)
+
     def test_nothing_is_sent_for_a_record_it_cannot_replay(self):
         # Asserted as "no request was made" and not only as an error
         # string: a guard that let a non-http URL through would still
@@ -1059,7 +1193,16 @@ class RadioCase(RungCase):
                 os.makedirs(os.path.join(self.sysfs_root, name),
                             exist_ok=True)
 
-        def run(argv, timeout=30):
+        def run(argv):
+            # **The code's own rule for the deadline**, asked rather
+            # than copied: this fake replaces `_radio_run`, so a default
+            # of its own made every command look like 30 s whatever
+            # `_radio_run` decided -- and the one test that adds the
+            # deadlines up against the unit file's budget then measured
+            # a teardown nobody runs. The signature follows the real
+            # one, which takes no `timeout`: the parameter was dead at
+            # all sixteen call sites.
+            timeout = beacon.__class__._radio_deadline(list(argv))
             host_sysfs()
             ran.append(list(argv))
             # **And the deadline each command carries**, because the
@@ -1484,8 +1627,11 @@ class TestTheRadioVerb(RadioCase):
         self.onboard(beacon)
         boxed = []
 
-        def run(argv, timeout=30):
-            boxed.append(timeout)
+        def run(argv):
+            # The real `_radio_run` takes no `timeout`, so neither does
+            # this: what it records is the rule's answer for each
+            # command, which is the only deadline there is.
+            boxed.append(type(beacon)._radio_deadline(list(argv)))
             if argv[0] == "dhclient":
                 for index, token in enumerate(argv):
                     if token == "-lf":
@@ -2387,6 +2533,107 @@ class TestTheRadioVerb(RadioCase):
                         "the device was never looked up: %r" % (joined,))
         self.assertTrue([entry for entry in self.trail(restarted)
                          if entry.get("event") == "sweep"])
+
+    def test_a_sweep_whose_replay_takes_back_its_own_route_says_it_rolled(
+            self):
+        # **The cell no test had: an operator's address on the radio
+        # *and* a recorded displacement, with a successful replay.**
+        #
+        # A fresh process has `_radio_route == ""`, so
+        # `_radio_rollback_report` never deletes the rung's own route,
+        # sees it still held, and writes `rolled: false` with a
+        # sentence quoting it. `_radio_replay_ledger` then overwrites
+        # exactly that route with the operator's -- and returned
+        # `rolled` unchanged. So one append-only line said
+        # `rolled: false` and "it is **not** clean" about a box whose
+        # table, rules and addresses were all the operator's, beside
+        # `route_left: ''` saying the opposite.
+        #
+        # `docs/WAY_OUT.md` says the trail is what you read to decide
+        # whether the box is clean, and treats a spurious
+        # `rolled: false` as the harm the give-up counter exists to
+        # prevent. This is the ordinary path: a SIGKILL or a power cut
+        # on a box whose radio also carries an operator address, which
+        # is what keeps the kernel from dropping the route with the
+        # rung's last address.
+        #
+        # Every other sweep test asserts `assertFalse(rolled)`, and the
+        # one asserting True has no operator address -- so the fixture's
+        # kernel deletes the route with the last address and `rolled`
+        # arrives true for a different reason.
+        self.kernel_table_routes.append("default via 192.168.9.254 "
+                                        "dev wlan0")
+        self.kernel_table_used = True
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        # An operator's own address on the radio, so the kernel keeps
+        # the route when this rung's address goes.
+        self.kernel_addresses["192.168.9.7"] = 24
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        self.radio(restarted)
+        restarted._way_out_sweep_radio()
+
+        swept = [line for line in self.trail(restarted)
+                 if line.get("event") == "sweep"]
+        self.assertTrue(swept, "the sweep wrote no trail line")
+        line = swept[-1]
+        self.assertEqual(
+            self.kernel_table_routes, ["default via 192.168.9.254 dev wlan0"],
+            "the operator's route is not back: %r"
+            % (self.kernel_table_routes,))
+        self.assertEqual(self.kernel_rules, [])
+        self.assertEqual(line.get("route_left"), "",
+                         "the audit found a route of this rung's left")
+        self.assertTrue(
+            line.get("rolled"),
+            "the trail says the box is not clean about a box whose table, "
+            "rules and addresses are all the operator's: %r" % (line,))
+        self.assertNotIn(
+            "not** clean", line.get("outcome", ""),
+            "the sentence still quotes a route the replay removed: %r"
+            % (line.get("outcome"),))
+
+    def test_a_sweep_that_did_not_finish_keeps_its_own_sentence(self):
+        # The other direction of both guards. A sweep whose `ip rule
+        # del` the kernel refuses did **not** finish, so `rolled` must
+        # stay false and the rollback's own sentence -- which names
+        # what is left -- must not be replaced by the replay's
+        # reassurance. Widening either guard to always fire is
+        # invisible without this case.
+        self.kernel_table_routes.append("default via 192.168.9.254 "
+                                        "dev wlan0")
+        self.kernel_table_used = True
+        beacon = self.beacon(tap=self.open_ssid())
+        self.onboard(beacon)
+        self.radio(beacon)
+        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        self.kernel_addresses["192.168.9.7"] = 24
+
+        restarted = self.beacon(tap=self.open_ssid())
+        self.onboard(restarted)
+        self.radio(restarted, fail_at="ip rule del")
+        restarted._way_out_sweep_radio()
+
+        swept = [line for line in self.trail(restarted)
+                 if line.get("event") == "sweep"]
+        self.assertTrue(swept)
+        line = swept[-1]
+        self.assertFalse(
+            line.get("rolled"),
+            "a sweep that could not delete its own rule says the box is "
+            "clean: %r" % (line,))
+        # The refused `ip rule del` leaves the **address** behind in
+        # this fixture's kernel, and the sentence names it -- which is
+        # what must survive: the replay's reassurance replaces only the
+        # clause about the table.
+        self.assertIn(
+            "192.168.9.42", line.get("outcome", ""),
+            "the sentence no longer names what is left: %r"
+            % (line.get("outcome"),))
 
     def test_a_crashed_process_leaves_the_rung_up_and_the_next_one_sweeps(
             self):
@@ -3444,53 +3691,256 @@ class TestTheRadioVerb(RadioCase):
                       "back: %r" % (joined,))
         self.assertIsNone(beacon._radio_ledger())
 
+    def test_only_the_two_commands_that_wait_keep_the_long_deadline(self):
+        # `_radio_run` decides the deadline from the command name, and
+        # the whole point of the split is *which* names: `dhclient -r`
+        # talks to a DHCP server and `iw ... disconnect` to a driver, so
+        # cutting either to 5 s would end a legitimate release or
+        # disassociation early. Every `ip` reads or writes a kernel
+        # table -- measured under 32 competing netlink readers and CPU
+        # spinners, worst case 0.095 s. The mutation that drops
+        # `dhclient` from the long list survived until this existed.
+        beacon = self.beacon(tap=self.open_ssid())
+        for argv, expected in (
+                (["dhclient", "-r", "-cf", "/dev/null"],
+                 beacon._RADIO_TIMEOUT),
+                (["dhclient", "-1", "-cf", "/dev/null"],
+                 beacon._RADIO_TIMEOUT),
+                (["iw", "dev", "wlan0", "disconnect"],
+                 beacon._RADIO_TIMEOUT),
+                (["iw", "dev", "wlan0", "scan"], beacon._RADIO_TIMEOUT),
+                (["ip", "rule", "del", "from", "10.0.0.1"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "addr", "del", "10.0.0.1/24", "dev", "wlan0"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "route", "show", "table", "100"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["ip", "link", "set", "wlan0", "down"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["/usr/sbin/dhclient", "-r"], beacon._RADIO_TIMEOUT),
+                (["/sbin/dhclient", "-1"], beacon._RADIO_TIMEOUT),
+                (["/usr/sbin/iw", "dev", "wlan0", "disconnect"],
+                 beacon._RADIO_TIMEOUT),
+                (["/usr/bin/ip", "rule", "del", "from", "10.0.0.1"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                (["/usr/sbin/ip", "addr", "del", "10.0.0.1/24"],
+                 beacon._RADIO_KERNEL_TIMEOUT),
+                ([], beacon._RADIO_KERNEL_TIMEOUT)):
+            with self.subTest(argv=" ".join(argv) or "(empty)"):
+                self.assertEqual(
+                    type(beacon)._radio_deadline(argv), expected,
+                    "%r should get %d s" % (argv, expected))
+        self.assertNotEqual(beacon._RADIO_TIMEOUT,
+                            beacon._RADIO_KERNEL_TIMEOUT,
+                            "the two deadlines are the same, so this test "
+                            "cannot tell them apart")
+
+    def test_the_real_radio_run_applies_the_rule_it_states(self):
+        # Every other test in this file replaces `_radio_run` with a
+        # fake, so nothing exercised the real one -- and replacing its
+        # `timeout = self._radio_deadline(argv)` with a flat
+        # `self._RADIO_TIMEOUT` survived all 199 of them. The rule was
+        # pinned at the reader and unpinned at its only caller, which is
+        # the species this review keeps finding one layer up.
+        #
+        # So this drives the real `_radio_run` and reads the deadline
+        # off `subprocess.run` itself.
+        beacon = self.beacon(tap=self.open_ssid())
+        seen = []
+
+        class Done(object):
+            returncode = 0
+            stdout = ""
+            stderr = ""
+
+        def record(argv, **kwargs):
+            seen.append((list(argv), kwargs.get("timeout")))
+            return Done()
+
+        with mock.patch.object(beacon_mod.subprocess, "run", record):
+            for argv in (["dhclient", "-r", "wlan0"],
+                         ["/usr/sbin/dhclient", "-1", "wlan0"],
+                         ["iw", "dev", "wlan0", "disconnect"],
+                         ["ip", "rule", "del", "from", "10.0.0.1"],
+                         ["ip", "route", "show", "table", "100"]):
+                beacon._radio_run(list(argv))
+
+        for argv, timeout in seen:
+            with self.subTest(argv=" ".join(argv)):
+                self.assertEqual(
+                    timeout, type(beacon)._radio_deadline(argv),
+                    "`_radio_run` did not hand `subprocess.run` the "
+                    "deadline its own rule gives %r" % (argv,))
+        self.assertEqual(
+            [timeout for _argv, timeout in seen],
+            [beacon._RADIO_TIMEOUT, beacon._RADIO_TIMEOUT,
+             beacon._RADIO_TIMEOUT, beacon._RADIO_KERNEL_TIMEOUT,
+             beacon._RADIO_KERNEL_TIMEOUT],
+            "the deadlines reaching the kernel are not the two the rule "
+            "names: %r" % (seen,))
+
     def test_the_rollbacks_worst_case_fits_the_units_stop_budget(self):
         # The teardown's cost grows with the addresses on the radio --
         # two commands per candidate -- and at `_RADIO_TIMEOUT` the
         # worst case passed `raccoon-implant.service`'s
         # `TimeoutStopSec` at four addresses, where systemd SIGKILLs
         # mid-rollback and the `event: rollback` trail line is never
-        # written. The two per-address commands are `ip rule del` and
-        # `ip addr del`, which the kernel answers from its own tables,
-        # so they carry a shorter deadline. Held against the unit file
-        # so the two cannot drift.
+        # written. Held against the unit file so the two cannot drift.
+        #
+        # **Four dimensions, not one.** The previous version swept only
+        # N and seeded `192.168.9.40+i` while calling the rollback with
+        # `192.168.9.42`, so from N=3 the argument was *inside* the
+        # seeded set and one candidate pair disappeared: the fixture was
+        # cheaper than the field by construction, and the stated formula
+        # was violated at every N on two dimensions the sweep did not
+        # have. A review measured it; this reproduces it. The three the
+        # sweep gained:
+        #
+        #   * a route displaced into table 100, which the rollback has
+        #     ~100 lines of code and comment about;
+        #   * addresses the rollback's own argument is **not** among,
+        #     which is the ordinary case -- the argument is the lease's
+        #     address and the others are whatever the kernel still has;
+        #   * a lease that landed somewhere else, which `beacon.py`
+        #     calls an ordinary repeat and the fixture has a helper for.
+        #
+        # Measured, as `worst + 101` against the 600 s budget: the
+        # cliff is between N=37 (596 s) and N=38 (606 s). The unit
+        # named **38**, one past the edge.
         import re
 
-        beacon = self.beacon(tap=self.open_ssid())
-        self.onboard(beacon)
-        self.radio(beacon)
-        self.assertNotIn("[error]", beacon._exec_egress("radio"))
+        unit = (REPO_ROOT / "services"
+                / "raccoon-implant.service").read_text()
+        budget = int(re.search(r"^TimeoutStopSec=(\d+)", unit,
+                               re.MULTILINE).group(1))
+        # The other two components of the same teardown, from the unit's
+        # own comment: `nac_bypass.stop()` at ~100 s and the bridge at
+        # ~1 s.
+        siblings = 101
 
-        for addresses in (1, 4, 8):
-            with self.subTest(addresses=addresses):
-                self.kernel_addresses.clear()
-                self.kernel_rules[:] = []
-                for index in range(addresses):
-                    self.kernel_addresses["192.168.9.%d" % (40 + index)] = 24
-                    self.kernel_rules.append(
-                        ("192.168.9.%d" % (40 + index), "100", "29999"))
-                ran = self.radio(beacon)
-                del self.radio_timeouts[:]
-                beacon._radio_rollback_report(
-                    "wlan0", "192.168.9.42", "measuring the worst case")
+        def measure(addresses, displaced, disjoint, lease_elsewhere):
+            """One rollback's summed deadlines, on a **fresh** beacon.
 
-                worst = float(sum(timeout for _argv, timeout
-                                  in self.radio_timeouts))
-                del ran[:]
-                budget = int(re.search(
-                    r"^TimeoutStopSec=(\d+)",
-                    (REPO_ROOT / "services"
-                     / "raccoon-implant.service").read_text(),
-                    re.MULTILINE).group(1))
-                # The other two components of the same teardown, from
-                # the unit's own comment: `nac_bypass.stop()` at ~100 s
-                # and the bridge at ~1 s.
-                self.assertLess(
-                    worst + 101, budget,
-                    "the rollback's worst case with %d address(es) is %.0f s "
-                    "and the unit allows %d s for three components, so "
-                    "systemd kills it mid-teardown"
-                    % (addresses, worst, budget))
+            Fresh per case, because the first rollback is the only one
+            the field sees: reusing one across the sweep consumed the
+            lease and the kill-switch route, so the recorded sum *fell*
+            as N rose -- 90 s under the real cost at N=4. A "worst case"
+            that decreases with N is the tell.
+            """
+            self.reset_kernel()
+            beacon = self.beacon(tap=self.open_ssid())
+            self.onboard(beacon)
+            if lease_elsewhere:
+                self.radio(beacon,
+                           lease=self.a_lease(address="192.168.9.200"))
+            else:
+                self.radio(beacon)
+            self.assertNotIn("[error]", beacon._exec_egress("radio"))
+            self.kernel_addresses.clear()
+            self.kernel_rules[:] = []
+            # `100 + i` for the disjoint case, so the rollback's
+            # argument (`192.168.9.42`) is not among them and every
+            # candidate costs its own pair.
+            base = 100 if disjoint else 40
+            for index in range(addresses):
+                address = "192.168.9.%d" % (base + index)
+                self.kernel_addresses[address] = 24
+                self.kernel_rules.append((address, "100", "29999"))
+            if displaced:
+                self.kernel_table_routes.append(
+                    "10.9.9.0/24 via 192.168.9.1 dev wlan0")
+                self.kernel_table_used = True
+            ran = self.radio(beacon)
+            del self.radio_timeouts[:]
+            beacon._radio_rollback_report(
+                "wlan0", "192.168.9.42", "measuring the worst case")
+            cost = float(sum(timeout for _argv, timeout
+                             in self.radio_timeouts))
+            del ran[:]
+            return cost, beacon
+
+        shapes = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 1))
+
+        def worst_measured(addresses):
+            return max(measure(addresses, *shape)[0] for shape in shapes)
+
+        beacon = None
+        for addresses in (0, 1, 2, 4, 8, 15, 16, 22):
+            for displaced, disjoint, lease_elsewhere in shapes:
+                with self.subTest(addresses=addresses, displaced=displaced,
+                                  disjoint=disjoint,
+                                  lease_elsewhere=lease_elsewhere):
+                    worst, beacon = measure(addresses, displaced, disjoint,
+                                            lease_elsewhere)
+                    self.assertLess(
+                        worst + siblings, budget,
+                        "the rollback's worst case with %d address(es) is "
+                        "%.0f s and the unit allows %d s for three "
+                        "components, so systemd kills it mid-teardown"
+                        % (addresses, worst, budget))
+                    # **And the formula the unit states**, not only an
+                    # inequality at a few convenient points: three
+                    # earlier versions of that comment were wrong, all
+                    # of them low, and the number was pinned while the
+                    # arithmetic was prose.
+                    #
+                    # 13 + 2N short commands is the ceiling: eleven
+                    # fixed, two per address, and two more when the
+                    # lease landed elsewhere or a route was displaced.
+                    self.assertLessEqual(
+                        worst, 2 * beacon._RADIO_TIMEOUT
+                        + (13 + 2 * addresses)
+                        * beacon._RADIO_KERNEL_TIMEOUT,
+                        "the rollback costs more than `125 + 10N`, which "
+                        "is what %s states"
+                        % (REPO_ROOT / "services"
+                           / "raccoon-implant.service"))
+        self.assertIn("125 + 10N", unit,
+                      "the unit no longer states the formula this test "
+                      "holds it to")
+        # **And it states it the same way in both places.** The unit
+        # carries the figure twice -- once on the rollback's own summand
+        # line, once in the sum of the three components -- and only the
+        # second was pinned, so a mutation that left the summand line
+        # saying `~115 s + 10N` while the sum said `125 + 10N` survived.
+        # A file that states one number twice and disagrees with itself
+        # is worse than one that states it once.
+        fixed = 2 * 30 + 13 * 5
+        figures = re.findall(r"(\d+) s \+ 10N", unit) + \
+            re.findall(r"^# (\d+) \+ 10N", unit, re.MULTILINE)
+        self.assertTrue(figures, "the unit states no `... + 10N` figure")
+        self.assertEqual(
+            sorted(set(figures)), [str(fixed)],
+            "the unit states more than one constant for the same cost, or "
+            "a constant other than the measured %d: %r" % (fixed, figures))
+
+        # **The ceiling is derived, not read back from a literal this
+        # test also wrote.** The previous version set `ceiling = 38` and
+        # then asserted the unit said 38, so both sides could move
+        # together -- which is the species the clamp-triple test twelve
+        # lines away exists to close, applied to the rows and not to the
+        # ceiling in the same commit. Here the number comes from the
+        # measurement and the unit is held to it.
+        bound = (lambda n: 2 * 30 + (13 + 2 * n) * 5)
+        ceiling = max(n for n in range(0, 400)
+                      if bound(n) + siblings < budget)
+        self.assertIn(
+            "up to **%d**" % ceiling, unit,
+            "the unit states a different ceiling than the %d this "
+            "measurement derives" % ceiling)
+        # And it really is the edge: one more address is outside.
+        self.assertGreaterEqual(
+            bound(ceiling + 1) + siblings, budget,
+            "%d addresses still fit, so %d is not the ceiling"
+            % (ceiling + 1, ceiling))
+        # Measured at the edge rather than only computed, because the
+        # bound above is this test's own arithmetic.
+        self.assertLess(worst_measured(ceiling) + siblings, budget,
+                        "the derived ceiling does not survive measurement")
+        self.assertGreaterEqual(
+            worst_measured(ceiling + 1) + siblings, budget,
+            "one past the derived ceiling still fits, so the formula is "
+            "looser than the code")
 
     def test_a_teardown_that_leaves_its_own_route_is_not_a_clean_one(self):
         # The sentence read back the addresses and the rules and then
@@ -4345,12 +4795,12 @@ class TestTheRadioVerb(RadioCase):
         ran = self.radio(restarted)
         real = restarted._radio_run
 
-        def no_such_table(argv, timeout=30):
+        def no_such_table(argv):
             if argv[:4] == ["ip", "route", "show", "table"]:
                 ran.append(list(argv))
                 return 2, ("Error: ipv4: FIB table does not exist.\n"
                            "Dump terminated\n")
-            return real(argv, timeout=timeout)
+            return real(argv)
 
         with mock.patch.object(restarted, "_radio_run", no_such_table):
             restarted._way_out_sweep_radio()
@@ -6932,6 +7382,206 @@ class TestTheFixtureRefusesWhatTheKernelRefuses(RadioCase):
                     code, expected,
                     "the kernel answered %d for this table and the fake "
                     "answered %d (%r)" % (expected, code, output.strip()))
+
+
+class TestRungFourRecordsBeforeItTearsRungThreeDown(RungCase):
+    """The order of the two, because one of them cannot be undone.
+
+    Rung 4's effect is on the tapped port, so the radio rung's lease,
+    address, association and client have to go first -- every socket is
+    pinned to the radio's address while they are up. But the *record* of
+    the request came after that teardown, so a state directory this
+    process could not write took rung 3 away **and** failed to ask for
+    rung 4: `main.py` never saw a request, the implant had neither way
+    out, and the rung was latched spent for the life of the process.
+
+    So the bytes go down first and only an `os.replace` inside one
+    directory follows the teardown.
+    """
+
+    OPEN = {"flags": [], "ssids": [{"ssid": "GuestWifi", "open": True}]}
+
+    def test_a_request_that_cannot_be_staged_leaves_the_radio_rung_alone(
+            self):
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        rolled = []
+        beacon._radio_rollback_report = (
+            lambda iface, source, why: (rolled.append(source),
+                                        ("rolled", True))[1])
+        beacon._way_out_stage = lambda name, payload: ""
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertIn("[error]", answer)
+        self.assertEqual(rolled, [],
+                         "the radio rung was torn down for a request that "
+                         "could not be written")
+        self.assertFalse(beacon._way_out_identity_spent,
+                         "the rung was spent on a disk that may work next "
+                         "cycle")
+
+    def test_the_radio_rung_still_goes_first_when_the_request_can_be_made(
+            self):
+        # The ordering this rung exists with, unchanged: the teardown
+        # happens, and it happens before the file is in place.
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        seen = []
+        path = beacon._way_out_path(beacon_mod._WAY_OUT_IDENTITY_NAME)
+        beacon._radio_rollback_report = (
+            lambda iface, source, why:
+            (seen.append(("rollback", os.path.exists(path))),
+             ("the radio rung was rolled back", True))[1])
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertNotIn("[error]", answer)
+        self.assertEqual(seen, [("rollback", False)],
+                         "the request was already in place when the radio "
+                         "rung came down, so main.py could have acted on "
+                         "it while every socket was still pinned to the "
+                         "radio's lease")
+        self.assertTrue(os.path.exists(path))
+
+    def test_the_real_staging_failing_leaves_the_radio_rung_alone(self):
+        """The same claim, through `_way_out_stage`'s own failure branch.
+
+        Its sibling above stands the method in, so it never reaches the
+        `except` that decides what a failed staging *answers*. A
+        mutation returning a truthy value from there survived: rung 3
+        torn down, rung 4 latched spent, and nothing on the disk for
+        `main.py` to act on.
+
+        Driven with a plain file where the state directory belongs,
+        which `_way_out_ensure_dir` refuses by name -- the one failure
+        this can arrange without a full disk, and it lands in the same
+        branch.
+        """
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        beacon._way_out_source = "10.9.9.9"
+        rolled = []
+        beacon._radio_rollback_report = (
+            lambda iface, source, why: (rolled.append(source),
+                                        ("rolled", True))[1])
+        document = beacon._way_out_document()
+        self.assertIsNotNone(document)
+        beacon._way_out_document = lambda: document
+        shutil.rmtree(self.state, ignore_errors=True)
+        with open(self.state, "w") as handle:
+            handle.write("not a directory\n")
+        self.addCleanup(os.unlink, self.state)
+
+        answer = beacon._exec_egress("identity")
+
+        self.assertIn("[error]", answer)
+        self.assertEqual(rolled, [],
+                         "the radio rung was torn down although the real "
+                         "staging had refused")
+        self.assertFalse(beacon._way_out_identity_spent)
+
+    def test_a_state_directory_this_process_cannot_write_declines(self):
+        """A guaranteed refusal must not cost an attempt of the budget.
+
+        A read-only `/opt` is how this implant's own image mounts it on
+        some of the hardware the page lists, and the rung *is* a request
+        file: with nowhere to write it, `main.py` can never see one. The
+        refusal sat inside the verb, where `_egress_act` reaches it only
+        after spending one of a budget of three.
+
+        **Driven by standing `os.access` in, because the condition
+        itself cannot be arranged here.** The first form of this test
+        chmodded the state directory to 0500, which fails for a normal
+        user and not for **root** -- the user this implant runs as -- so
+        it passed on macOS and failed in the Linux container, where the
+        suite runs as root. Measured in that container as euid 0:
+        `access(W_OK)` on a 0500 directory answers True and a real
+        `mkstemp` in it succeeds, so there was nothing to decline; on a
+        read-only mount the same call answers **False**, which is the
+        cause this check is for and the one a unit test cannot mount.
+        The two rarer causes `access` cannot see -- a full disk, a
+        directory somebody else owns -- are covered by
+        `test_the_real_staging_failing_leaves_the_radio_rung_alone`,
+        which drives them through the real write.
+        """
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        self.assertEqual(beacon._egress_nothing_to_work_on("identity"), "")
+
+        real = os.access
+        with mock.patch.object(
+                beacon_mod.os, "access",
+                # **Only `W_OK`**, so that the question asked is pinned
+                # too: a stand-in ignoring the mode let a mutation to
+                # `os.R_OK` -- a directory this process can *read*,
+                # which the shipped one always can -- decline every
+                # time and survive.
+                lambda path, mode: (False
+                                    if (path == beacon._way_out_state_dir
+                                        and mode == os.W_OK)
+                                    else real(path, mode))):
+            why = beacon._egress_nothing_to_work_on("identity")
+            self.assertIn("cannot be written", why)
+            self.assertIsNone(
+                beacon._egress_task("identity"),
+                "the rung was offered on a disk it cannot write")
+
+    def test_a_state_directory_that_is_not_there_yet_is_not_a_refusal(self):
+        # `access` answers False for a path that does not exist, and the
+        # staging **creates** the directory -- so a first boot must not
+        # read "not there yet" as "cannot be written". That is what the
+        # `isdir` term in front of it is for.
+        import os
+
+        beacon = self.beacon(tap=self.OPEN)
+        document = beacon._way_out_document()
+        self.assertIsNotNone(document)
+        beacon._way_out_document = lambda: document
+        shutil.rmtree(self.state, ignore_errors=True)
+        self.assertFalse(os.path.isdir(self.state))
+
+        self.assertEqual(beacon._egress_nothing_to_work_on("identity"), "")
+        self.assertIsNotNone(beacon._egress_task("identity"))
+
+
+class TestRungFourNamesBothWaysItCanBeSpent(RungCase):
+    """The scout publishes one bool for two causes, so the answer says both.
+
+    `scout._identity_spent` is true when the operator set
+    `nac_bypass.enabled` -- the identity was taken at boot -- *or* when a
+    request was made and taken in an earlier window. Both answers named
+    only the first, which sent an operator whose `nac_bypass.enabled` is
+    false to the wrong file to find out why their implant refused.
+    """
+
+    def _pre_spent_beacon(self):
+        beacon = self.beacon()
+        handoff.write_document(self.state, {
+            "version": handoff.DOCUMENT_VERSION,
+            "published": __import__("time").time(),
+            "evidence": beacon._egress_state(),
+            "tap": {"flags": [], "ssids": []},
+            "identity_pre_spent": True,
+            "recommendation": None})
+        return beacon
+
+    def test_the_verbs_answer_names_both(self):
+        answer = self._pre_spent_beacon()._exec_egress("identity")
+        self.assertIn("[error]", answer)
+        self.assertIn("nac_bypass.enabled", answer)
+        self.assertIn("earlier window", answer,
+                      "the answer names one of the two causes and reads as "
+                      "a claim about this build's configuration")
+
+    def test_the_declines_reason_names_both(self):
+        why = self._pre_spent_beacon()._egress_nothing_to_work_on("identity")
+        self.assertIn("nac_bypass.enabled", why)
+        self.assertIn("earlier window", why)
 
 
 if __name__ == "__main__":

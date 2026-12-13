@@ -125,6 +125,37 @@ MAX_PENDING = 2048
 # frame can carry 64 KB and the rung sends it verbatim.
 MAX_PORTAL_BODY = 4096
 
+# **And every other published string, because the ceilings above bound
+# the count and not the length.** A review measured what that leaves
+# reachable on purpose: one portal POST with a 60 KB request target gave
+# a `url` of **60,016 characters**; 256 `GET /<50 KB>.pac` frames made
+# `as_document_fields()` serialise to **12.8 MB**; and 400 forged
+# redirect-and-POST pairs put 24.0 MB into `_portal_pending`, which at
+# `MAX_PENDING` projects to **122.9 MB** -- at two frames per entry,
+# from anyone who copies the host's MAC off the wire.
+#
+# **This bound was applied in `_append` and not in `_remember`**, and
+# the paragraph above read as though it covered both. A later review
+# measured the half that was left: `_http_response` is deliberately not
+# gated on the sender, and two of `_remember`'s five containers key and
+# value on a `Location:` authority -- so **2068 crafted HTTP responses,
+# with no MAC spoofing and no access to the implant, put 131.8 MB into
+# `_portal_host` and `_portal_seen`**, and one frame alone made a
+# 60,000-character key. Both functions apply it now, and the same
+# measurement answers 0.0 MB.
+#
+# The document is the worse half of that: it is `fsync`ed every publish,
+# re-read by the beacon every stuck cycle, and `json.dumps`ed verbatim
+# into the model prompt, which is then POSTed. The comment above exists
+# because 40,000 frames once measured 400 MB resident; a count ceiling
+# alone left the same order of magnitude reachable deliberately, on a
+# 4 GB device that is also bridging and running the sniffer's capture.
+#
+# 2048 because the longest thing here that is not a body is a hostname,
+# and the longest legal one is 253 bytes -- so this is eight times what
+# a true value needs and still four orders below a frame.
+MAX_FIELD = 2048
+
 # Where a captive portal can be. It is on the network the host is being
 # held off, so a redirect to a public address is not a portal -- it is a
 # frame pointing the implant at somebody's canary URL. Checked by prefix
@@ -219,6 +250,11 @@ class Evidence(object):
         # which is not "the whole sequence on one flow", whatever the
         # commit that narrowed it said.
         self._portal_host = collections.OrderedDict()
+        # The hosts this host was redirected to, for the ordinary
+        # sequence where the form is fetched on a new connection. See
+        # `_http_response`. Bounded like every other published-adjacent
+        # container here.
+        self._portal_seen = collections.OrderedDict()
         self._portal_pending = collections.OrderedDict()
 
     # ── the one entry point ──
@@ -365,13 +401,35 @@ class Evidence(object):
         if method == "GET":
             self._note_pac(host, target)
         if (method == "POST" and host
-                and host == self._portal_host.get(_flow(packet))):
+                and (host == self._portal_host.get(_flow(packet))
+                     or host in self._portal_seen)):
             text = body.decode("utf-8", "replace")
-            if len(text) <= MAX_PORTAL_BODY:
+            # **The URL is bounded too.** It is `Host:` plus the request
+            # target, both attacker-chosen and both up to a frame's
+            # worth of bytes, and only the *body* had a cap -- measured,
+            # a 60 KB target gave a 60,016-character `url` in the
+            # document the beacon reads and the model prompt carries.
+            # `_remember` evicts oldest-first, so this does not go
+            # through `_append`'s bound and needs its own.
+            url = "http://%s%s" % (host, target)
+            if len(text) <= MAX_PORTAL_BODY and len(url) <= MAX_FIELD:
                 _remember(self._portal_pending, _reverse_flow(packet), {
-                    "url": "http://%s%s" % (host, target),
+                    "url": url,
                     "body": text,
-                    "content_type": headers.get("content-type", ""),
+                    # **Truncated where its two siblings are refused**,
+                    # and that is the one place this file departs from
+                    # its own "refused, not truncated" rule. The reason
+                    # is what each is for: a half `url` names a host
+                    # nobody meant and a half `body` is a different
+                    # form, so either makes the replay wrong -- while
+                    # the content type is a header the portal mostly
+                    # ignores, and discarding an otherwise usable
+                    # portal record over a strange one is the worse
+                    # trade. No real host sends 2048 characters here,
+                    # so this only ever bites on a value a third party
+                    # shaped, and then the replay is already theirs.
+                    "content_type": headers.get("content-type", "")[
+                        :MAX_FIELD],
                 })
 
     def _note_pac(self, host, target) -> None:
@@ -386,6 +444,42 @@ class Evidence(object):
         if status is None:
             return
         flow = _flow(packet)
+        # **The pending POST is asked first, because a portal accepts
+        # with a redirect.** `302` and `303` are in `_PORTAL_ACCEPTED`
+        # *and* in `_REDIRECTS`, and the redirect arm below `return`s --
+        # so those two values were unreachable and the canonical captive
+        # portal accept never set the flag. Measured through this
+        # module's own fixture, on a flow with a pending portal POST:
+        #
+        #     200 -> portal_answered=True
+        #     204 -> portal_answered=True
+        #     302 -> portal_answered=False
+        #     303 -> portal_answered=False
+        #
+        # A portal that answers the login POST with `302 Location:
+        # <where you were going>` is the standard shape, and it left
+        # `portal_answered` unset for the whole outage -- the bit that
+        # moves rung 2's crossing from 1 hour to **0**, feeds
+        # `p_detect`, reaches the rescue record and the operator's
+        # panel, and gates `egress portal`. The identical defect class
+        # the comment below describes being fixed one layer up,
+        # reproduced on the status half, with the tuple's own contents
+        # showing 302 and 303 were meant to count.
+        #
+        # The pending POST is what tells the two meanings of a redirect
+        # apart, and it needs nothing new: a response on a flow this
+        # host just POSTed a portal form on **is** the answer to that
+        # form; a redirect on a flow with nothing pending is a login
+        # page being offered.
+        pending = self._portal_pending.pop(flow, None)
+        if pending is not None:
+            if status in _PORTAL_ACCEPTED:
+                # The host got *past* a portal. That is what makes the
+                # answer worth replaying; a redirect on its own is a
+                # login page.
+                self.portal = pending
+                self.portal_answered = True
+            return
         if status in _REDIRECTS:
             host = _netloc(headers.get("location", ""))
             # Only a portal on the network the host is being held off. A
@@ -394,8 +488,59 @@ class Evidence(object):
             # request to somebody else's canary URL from the one host that
             # cannot afford to make one. Keyed by the flow the host would
             # answer it on, which is this response's reverse.
-            if host and _is_local(host):
+            if host and _is_local(host) and self._to_the_host(packet):
                 _remember(self._portal_host, _reverse_flow(packet), host)
+                # **And by the host it named, not only by this flow.**
+                # Keyed on the flow alone, the portal arm could only
+                # fire when the redirect, the POST and the 2xx all
+                # shared one 4-tuple -- and the canonical captive
+                # portal does not: the host browses to a public
+                # address, the interception point answers
+                # `302 Location: http://portal.lan/login`, and the
+                # client opens a **new connection**, to a different
+                # address from a fresh ephemeral port, to fetch and
+                # submit the form. Measured: that sequence set nothing,
+                # and so did a same-origin redirect once the connection
+                # was not reused, which a browser guarantees across an
+                # origin change and a close.
+                #
+                # So `portal_answered` -- the bit that moves rung 2's
+                # crossing from 1 hour to **0** and feeds `p_detect` --
+                # could essentially never set, while
+                # `docs/WAY_OUT.md` advertised it without qualification
+                # and the only shape that worked was the one the test
+                # fixture and the bench both played.
+                #
+                # The narrowing that matters is kept: the POST must go
+                # to a host **the host itself was redirected to**, that
+                # host must be on this network (`_is_local` above), and
+                # the body is still capped.
+                #
+                # **And the redirect must be addressed to the host.**
+                # This comment used to end "Every frame here is already
+                # `_from_the_host`, so this set cannot be filled by
+                # anyone the anchor does not cover", and that is not
+                # true of `_http_response` at all -- it is deliberately
+                # **not** gated on the sender, because a portal's answer
+                # comes from the portal. Measured with the strongest
+                # anchor the design has, the bridge naming exactly one
+                # MAC: a stranger's single `302 Location:
+                # http://sso.corp.local/login` put that name in this
+                # set, the host's own form POST to it was then captured
+                # verbatim -- `user=alice&pass=Hunter2!` -- and a
+                # stranger's `200` set `portal_answered`.
+                #
+                # `_to_the_host` is what can be required here, and it is
+                # worth requiring: a response *to* the host carries the
+                # host's MAC as its destination, so a neighbouring
+                # machine's own portal redirect no longer nominates
+                # anything. What it does **not** stop is a deliberate
+                # forger, who reads the host's address off the wire and
+                # writes it in -- the residual this design states on its
+                # page rather than implying, because no reading of an
+                # address can tell a forged frame from a real one once
+                # rung 4 has the bridge wearing that same MAC.
+                _remember(self._portal_seen, host, True, limit=MAX_ENTRIES)
             return
         if status == 407:
             # The proxy demanded authentication. That is what makes a
@@ -404,12 +549,6 @@ class Evidence(object):
             if proxy:
                 _remember(self._refused_by, proxy, True, limit=MAX_ENTRIES)
             return
-        pending = self._portal_pending.pop(flow, None)
-        if pending is not None and status in _PORTAL_ACCEPTED:
-            # The host got *past* a portal. That is what makes the answer
-            # worth replaying; a redirect on its own is a login page.
-            self.portal = pending
-            self.portal_answered = True
 
     def _note_credential(self, headers, where) -> None:
         if where not in self._refused_by:
@@ -442,6 +581,26 @@ class Evidence(object):
         self._add_credential("proxy-basic", user, secret, where)
 
     def _add_credential(self, kind, user, secret, where) -> None:
+        """One credential, with every field bounded. See `MAX_FIELD`.
+
+        **`_append`'s bound inspects `str` items and this passes a
+        dict**, so all four fields were unbounded: measured, one
+        `Proxy-Authorization: Basic` header off the wire produced a
+        40,005-character `user`, a 40 kB borrow file, and -- because
+        `_egress_credential`'s success answer interpolates the account
+        name -- a 40,185-character `outcome` on the **append-only
+        trail**, which nothing removes and which `docs/WAY_OUT.md`
+        tells the operator to read first. At `MAX_ENTRIES` the private
+        half alone measured 9.8 MB.
+
+        Refused whole and not truncated, for `_append`'s reason: half a
+        secret is not a shorter secret, and half an account name is a
+        different account. A credential with a field this long is not a
+        true reading of anything.
+        """
+        for field in (kind, user, secret, where):
+            if isinstance(field, str) and len(field) > MAX_FIELD:
+                return
         _append(self.credentials, {"kind": kind, "user": user,
                                    "secret": secret, "where": where})
 
@@ -467,6 +626,33 @@ class Evidence(object):
                 _append(self.tls_destinations, name)
 
     # ── identity ──
+
+    def _to_the_host(self, packet) -> bool:
+        """Whether this frame is addressed to a MAC the host's port has.
+
+        The mirror of `_from_the_host`, for the one reader that cannot
+        use it: `_http_response` is deliberately ungated on the sender,
+        because a portal's answer comes from the portal. What it can ask
+        is who the answer is *for*.
+
+        Same anchor, same limit, and the same honesty about it: a
+        forger reads the host's address off the wire and writes it into
+        the destination, so this excludes a neighbour's own traffic and
+        not an attacker's. With no anchor at all it falls back to the
+        first-sender latch, and with neither it admits everything --
+        which is what the reader did before.
+        """
+        try:
+            mac = str(packet[Ether].dst or "").lower()
+        except Exception:
+            return False
+        if not mac:
+            return False
+        if self.host_macs is not None:
+            return mac in self.host_macs
+        if self.host_mac is None:
+            return True
+        return mac == self.host_mac
 
     def _from_the_host(self, packet) -> bool:
         """Whether this frame's sender is one the host's port has.
@@ -690,6 +876,15 @@ def _append(sequence: list, item) -> None:
     a host used are the ones a rung wants, and a flood arriving later must
     not be able to push them out.
     """
+    if isinstance(item, str) and len(item) > MAX_FIELD:
+        # **Refused, not truncated.** Every one of these is replayed or
+        # dialled by a rung -- a resolver, a proxy, a PAC URL, an SNI
+        # name -- and half of a hostname is not a shorter hostname, it
+        # is a different one. A truncated `10.7.0.5:3128` could name a
+        # host nobody meant. The count ceiling's own argument applies:
+        # what a flood must not do is displace a true reading, and a
+        # 60 KB "hostname" is not a true reading.
+        return
     if item in sequence or len(sequence) >= MAX_ENTRIES:
         return
     sequence.append(item)
@@ -708,7 +903,27 @@ def _remember(pending, key, value, limit=None) -> None:
     the segment at two frames an entry, which is how it got missed by the
     bounding pass and then added, unbounded, by the pass that narrowed
     the credential arm.
+
+    **And `MAX_FIELD` here too, which `_append` had and this did not.**
+    The ceilings above bound the count; the strings were unbounded, and
+    two of these five containers key and value on a `Location:`
+    authority, which `_http_response` deliberately accepts without
+    asking who sent it. Measured: **2068 crafted HTTP responses -- no
+    MAC spoofing, no access to the implant -- put 131.8 MB into
+    `_portal_host` and `_portal_seen`**, and one frame alone made a
+    60,000-character key. The module header's own argument is that the
+    OOM killer would then take the scout, the sniffer or the beacon on a
+    4 GB device that is also bridging and running the capture; its
+    `MAX_FIELD` comment claimed this was already closed.
+
+    Refused and not truncated, for `_append`'s reason: half of a
+    hostname is a different hostname, and a 60 KB "hostname" is not a
+    true reading. Checked on both sides, because `_portal_seen` keys on
+    the authority and `_portal_host` holds it as the value.
     """
+    for part in (key, value):
+        if isinstance(part, str) and len(part) > MAX_FIELD:
+            return
     pending[key] = value
     pending.move_to_end(key)
     ceiling = MAX_PENDING if limit is None else limit

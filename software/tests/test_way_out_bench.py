@@ -238,6 +238,196 @@ class TestTheCommandLine(unittest.TestCase):
         self.assertIn("thermals", text)
         self.assertIn("optimistic", text.lower())
 
+    def test_the_default_report_prints_the_whole_capture_path(self):
+        """The dict gained two keys and this line did not.
+
+        `measure_parse` was split into the parser's own cost and the
+        dissection in front of it precisely because the first was being
+        read as the whole -- its own docstring says so. The default,
+        human-readable report went on printing only the parser's half,
+        labelled "us CPU per packet": ~24 µs where `docs/WAY_OUT.md`
+        quotes ~122 µs, with neither of the two halves it also quotes
+        appearing anywhere in the output. Measured in the bench's own
+        arm64 container at `--cpus 4 --memory 4g`.
+
+        Read from the measurement rather than against a literal, so
+        this says nothing about how fast the machine running it is.
+        """
+        from io import StringIO
+
+        got = None
+        real = bench._print
+
+        def capture(answer):
+            nonlocal got
+            got = answer
+            real(answer)
+
+        out = StringIO()
+        with mock.patch("sys.stdout", out), \
+                mock.patch.object(bench, "_print", capture):
+            bench.main(["--packets", "60", "--rounds", "20"])
+        text = out.getvalue()
+
+        self.assertIsNotNone(got)
+        for key, what in (
+                ("cpu_us_per_packet_capture_path", "the whole capture path"),
+                ("cpu_us_per_packet_dissect", "libpcap's dissection"),
+                ("cpu_us_per_packet", "the parser's own half")):
+            with self.subTest(key=key):
+                self.assertIn(
+                    "%.2f" % got["parse"][key], text,
+                    "the report does not print %s, which is the number "
+                    "the page quotes" % what)
+        # **And beside the right words.** Three numbers in one block
+        # that merely all appear is a check two of them can be swapped
+        # under: the dissection is the larger half -- ~94 µs against
+        # ~28 µs, measured -- and reading them the other way round is
+        # exactly the misunderstanding the split was made to end.
+        self.assertIn(
+            "of which %.2f us in libpcap's dissection and %.2f us in the "
+            "parser" % (got["parse"]["cpu_us_per_packet_dissect"],
+                        got["parse"]["cpu_us_per_packet"]),
+            text, "the two halves are printed under each other's labels")
+
+
+class TestTheParseIsMeasuredAsTheScoutPaysIt(unittest.TestCase):
+    """Both halves of the capture path, because the scout pays both.
+
+    This reported `Evidence.observe` alone -- accurately, and labelled
+    as such -- and the design read it as the scout's cost per packet
+    ("about 2.4% of one core at 1000 packets/s"). The scout's loop is
+    `sniff(prn=observe)`, and `sniff` builds a scapy object out of
+    libpcap's bytes **before** calling `observe`. Measured over the
+    same 4000 frames: ~94 µs for that construction against ~28 µs for
+    `observe`, so the published share of a core was understated more
+    than fourfold.
+    """
+
+    def test_both_halves_are_reported(self):
+        answer = bench.measure_parse(200)
+        for key in ("cpu_us_per_packet", "cpu_us_per_packet_dissect",
+                    "cpu_us_per_packet_capture_path"):
+            self.assertIn(key, answer, answer)
+            self.assertGreater(answer[key], 0.0, key)
+        self.assertAlmostEqual(
+            answer["cpu_us_per_packet_capture_path"],
+            answer["cpu_us_per_packet"] + answer["cpu_us_per_packet_dissect"],
+            places=1,
+            msg="the total is not the sum of the halves: %r" % (answer,))
+
+    def test_the_dissection_half_is_not_the_smaller_one(self):
+        # The whole reason the reading was wrong: the half that was
+        # reported is the smaller of the two. If that ever stops being
+        # true the design's sentence has to be re-derived, and this is
+        # what would say so.
+        answer = bench.measure_parse(400)
+        self.assertGreater(
+            answer["cpu_us_per_packet_dissect"],
+            answer["cpu_us_per_packet"],
+            "the dissection is no longer the dominant half, so the "
+            "design's reading of these numbers needs re-deriving: %r"
+            % (answer,))
+
+    def test_the_readings_still_prove_the_parser_ran(self):
+        # The split must not cost what the figure is for: the frames
+        # have to be read, not merely counted.
+        answer = bench.measure_parse(400)
+        self.assertEqual(sorted(answer["flags"]),
+                         ["dot1x_seen", "portal_answered"])
+        self.assertGreater(answer["resolvers"], 1)
+        self.assertGreater(answer["tls_destinations"], 1)
+
+
+class TestOneRaiseDoesNotHideTheRatio(unittest.TestCase):
+    """`note` was latched, and the ratio is the measurement.
+
+    It was assigned inside the loop's `except` and never cleared, and
+    the report printed `note or <the ratio>` -- so one transient
+    failure out of twelve printed that failure and dropped the
+    acceptance ratio, which is what this function exists to measure and
+    what the design publishes.
+    """
+
+    def test_a_raise_on_one_ask_keeps_the_ratio(self):
+        from software.scout import model as model_mod
+
+        calls = {"n": 0}
+
+        def flaky(block, state, tap):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("a transient failure")
+            return {"verb": "rediscover", "argument": "", "why": "x",
+                    "p_success": None}
+
+        with mock.patch.object(model_mod, "ask", flaky):
+            out = bench.measure_model("qwen", "http://127.0.0.1:11434", 5,
+                                      asks=3)
+        self.assertEqual(out["accepted"], 2)
+        self.assertIn("accepted 2 of 3", out["note"], out["note"])
+        self.assertIn("ask 2 raised", out["note"], out["note"])
+
+    def test_no_raise_says_only_the_ratio(self):
+        from software.scout import model as model_mod
+
+        with mock.patch.object(
+                model_mod, "ask",
+                lambda *a, **k: {"verb": "rediscover", "argument": "",
+                                 "why": "x", "p_success": None}):
+            out = bench.measure_model("qwen", "http://127.0.0.1:11434", 5,
+                                      asks=3)
+        self.assertEqual(out["note"], "the validator accepted 3 of 3")
+
+
+class TestTheBenchsScratchIsTheSuitesTwin(unittest.TestCase):
+    """Two copies of one rule, held to the same answer.
+
+    `software/tests/way_out_scratch.py` and the bench's `_scratch` exist
+    for the same measured finding: a state directory under `/tmp` makes
+    `read_way_out_policy` refuse the block by name, so a harness that
+    used a bare `mkdtemp` measured the feature **disabled** and reported
+    the ungated numbers as results. It happened twice -- once to this
+    suite (77 CI failures and the rest passing for the wrong reason) and
+    once to the bench.
+
+    They are copies because `tools/` is not importable from a test, and
+    they already differ in their override, their prefix and the
+    exception they raise. The scratch helper's docstring called them
+    "the same function", which was false; this is the property that
+    actually has to hold of both, so the two cannot drift apart on the
+    thing they were written for.
+    """
+
+    def test_both_scratch_directories_are_accepted_by_the_reader(self):
+        from software.c2.beacon import read_way_out_policy
+        from software.tests import way_out_scratch
+
+        made = []
+
+        class Probe(unittest.TestCase):
+            def runTest(self):
+                pass
+
+        probe = Probe()
+        made.append(("the suite's", way_out_scratch.scratch(
+            probe, "raccoon-twin-")))
+        made.append(("the bench's", bench._scratch()))
+        self.addCleanup(probe.doCleanups)
+        for whose, where in made:
+            with self.subTest(whose=whose):
+                self.assertFalse(
+                    where.startswith("/tmp/"),
+                    "%s scratch is under /tmp, which the reader refuses "
+                    "by name: %r" % (whose, where))
+                policy = read_way_out_policy({"enabled": True,
+                                              "state_dir": where})
+                self.assertTrue(
+                    policy["enabled"],
+                    "%s scratch (%r) is refused, so a harness using it "
+                    "measures a disabled feature" % (whose, where))
+                self.assertEqual(policy["state_dir"], where)
+
 
 if __name__ == "__main__":
     unittest.main()

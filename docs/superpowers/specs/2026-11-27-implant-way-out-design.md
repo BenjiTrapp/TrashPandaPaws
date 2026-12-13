@@ -342,9 +342,15 @@ part of the rung, not a follow-up.
 
 **4. Take an identity — which already exists.** `software/nac_bypass.py`
 does exactly this, in three phases: forward EAPOL so the downstream device
-stays authenticated, learn its MAC, IP and the gateway's MAC from the
-bridge, then originate the implant's own traffic under that identity while
-still forwarding the victim's. It ships `enabled: false`
+stays authenticated, learn its MAC and its IPv4 address from one frame of
+its own traffic, then originate the implant's own traffic under that MAC
+while still forwarding the victim's. (The gateway was in this sentence and
+is not any more: a capture cannot determine the host's netmask, so seven
+review rounds each defeated the test for "which MAC forwards" — the router
+comes from DHCP option 3. And the implant takes a lease of its own rather
+than sharing the host's address, because putting the host's MAC on the
+bridge to separate the two at L2 took the host off the network entirely,
+measured at 100% packet loss.) It ships `enabled: false`
 (`configs/raccoon.yaml:15-18`) and is started as a component of `main.py`.
 
 So rung 4 is **a trigger, not an implementation**. The predecessor design
@@ -584,7 +590,7 @@ the two is not something anybody in this project can pin down.
 
 | What | Number | Reading |
 |---|---|---|
-| The scout's parse | **24.2 µs CPU per packet** over 4000 replayed frames | At 1000 packets/s through the filter that is about 2.4% of one core. Every row of the evidence table, TLS included, with a **distinct** destination, resolver and flow per round: the run read both flags, 256 resolvers, 256 TLS destinations, one proxy and one credential, and ended with 333 unanswered CONNECTs and 334 unanswered ClientHellos still waiting. So this is the cost of reading at a real tap's cardinality -- the first version of this measurement replayed seven frames in a loop and reported 14.3 µs, which was the cost of the loop |
+| The scout's capture path | **~122 µs CPU per packet** over 4000 replayed frames, in two halves: **~94 µs** building a scapy object out of libpcap's bytes and **~28 µs** through `Evidence.observe` | At 1000 packets/s that is about **12% of one core**, not the 2.4% this row claimed for two months. The claim was a reading error, not a measurement error: the bench reported `observe` alone -- accurately, and labelled as such -- and this row read it as the scout's cost per packet. The scout's loop is `sniff(prn=observe)`, and `sniff` pays the dissection **before** `observe` is called, so the two halves are both the scout's. A review found it; the bench now reports `cpu_us_per_packet`, `cpu_us_per_packet_dissect` and `cpu_us_per_packet_capture_path` so the mistake cannot be made again. (A *forced* full dissection is ~168 µs, and neither `sniff` nor `observe` does that, so it is not the figure either.) Every row of the evidence table, TLS included, with a **distinct** destination, resolver and flow per round: the run read both flags, 256 resolvers, 256 TLS destinations, one proxy and one credential, and ended with 333 unanswered CONNECTs and 334 unanswered ClientHellos still waiting. So this is the cost of reading at a real tap's cardinality -- the first version of this measurement replayed seven frames in a loop and reported 14.3 µs, which was the cost of the loop |
 | The handoff | **1000 µs per write-and-read round**, 500 rounds | Includes an `fsync`, so it measures the bench's storage as much as the code, and it moved between 697 and 1286 µs across runs on a loaded machine for that reason. Against a 300 s beacon interval it is noise either way |
 | The arithmetic | **4.2 µs per decision**, 500 rounds | The gate costs nothing worth naming |
 | Fresh-or-ignore | all three rules hold: a fresh document is read, a stale one is ignored, one from the future is ignored | This is the property that makes a dead scout -- or a model too slow for the hardware -- harmless |

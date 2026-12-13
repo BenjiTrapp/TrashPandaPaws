@@ -234,7 +234,19 @@ def way_out_identity_poller(config):
     # never does, which is `nac_bypass`'s own documented failure mode and
     # is often *why* the port went quiet. Generous, and bounded, because
     # the answer is written into the one record of an irreversible move.
-    _SEQUENCE_DEADLINE = 180
+    #
+    # **Larger than the sequence's own worst case, which it was not.**
+    # The steps are fixed by `nac_bypass`'s own caps and do not grow
+    # with `discovery_timeout`: `_NAC_AUTH_PAUSE` = 10 s for the 802.1X
+    # pause, up to 30 s for the SYN capture, and up to
+    # `_NAC_DHCP_TIMEOUT` = 90 s for `dhclient -1` -- **130 s**. It was
+    # 180 against a sum of 190, so the poller recorded a failure while
+    # the sequence was still running, which is the same species as
+    # writing a success while it still was; the 60-second ARP capture
+    # has since gone with the gateway arm it fed. `test_nac_bypass`
+    # computes the sum from those constants and fails if this stops
+    # covering it.
+    _SEQUENCE_DEADLINE = 240
 
     def poll():
         if attempt["bypass"] is not None:
@@ -375,9 +387,26 @@ def way_out_identity_poller(config):
         # teardown does not overwrite: it is set where the host is
         # discovered and nothing clears it.
         phase = getattr(bypass, "_phase", "?")
-        if getattr(bypass, "_rewrite_attempted", False):
-            why = ("the host was found and the bridge would not take its "
-                   "address, so nothing was rewritten")
+        if getattr(bypass, "_rules_applied", False):
+            # **The rules really went in, which is not the same
+            # failure.** This arm read `_rewrite_attempted`, which is
+            # set before any rule is installed and so covers both "the
+            # sequence refused before it wrote anything" and "six rules
+            # went in and DHCP then gave the bridge no address".
+            # Measured through the real sequence on a real bridge: the
+            # record said "nothing was rewritten" while the journal two
+            # screens above named the rules that had gone in and come
+            # back out. Both halves false, in the one durable statement
+            # about this rung -- so whoever recovers the device is told
+            # the port never saw this implant's frames under the host's
+            # MAC.
+            why = ("the rewrite rules went in, so the switch has seen "
+                   "this implant's frames under the host's MAC, and then "
+                   "DHCP gave the bridge no address to use them with: the "
+                   "rules were put back")
+        elif getattr(bypass, "_rewrite_attempted", False):
+            why = ("the host was found and the sequence refused before it "
+                   "wrote any rule, so nothing was rewritten")
         elif getattr(bypass, "victim_mac", None):
             why = ("the host was found and the sequence did not reach the "
                    "rewrite rules, so the bridge was never asked for its "
@@ -443,7 +472,8 @@ def way_out_identity_poller(config):
         disarmed, which `_watch`'s own comment calls "a second one is
         what a port-security violation is". And
         `raccoon-implant.service` is `Restart=always, RestartSec=10`,
-        so a crash or a `systemctl restart` within 180 s of rung 4
+        so a crash or a `systemctl restart` within `_SEQUENCE_DEADLINE`
+        of rung 4
         firing re-runs the one irreversible move by itself, up to the
         unit's burst limit, with a reboot resetting the counter.
 

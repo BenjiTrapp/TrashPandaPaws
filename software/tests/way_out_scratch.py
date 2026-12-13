@@ -20,8 +20,16 @@ wrong reason, on the one platform the implant ships on.
 This is the second time that rule has caught a harness rather than a
 bug: `tools/way_out_bench.py` measured a disabled feature on its first
 container run and reported the ungated numbers as if they were results.
-The bench's `_scratch` is the same function as this one, and the design's
-`## Measurements` records that finding. This file is the test suite
+The bench's `_scratch` is a **copy** of this one, not the same function:
+`tools/` is not importable from a test, which is the same reason
+`beacon.py` carries copies of `safety`'s rows. The two already differ --
+the bench's takes a `WAY_OUT_BENCH_DIR` override, uses its own prefix and
+raises `RuntimeError` where this one raises `AssertionError` -- so
+calling them one function was false, in the one file whose entire
+subject is a harness that measured a disabled feature because nobody
+checked. `test_way_out_bench` holds the property both must have:
+whatever each returns, `read_way_out_policy` accepts it. The design's
+`## Measurements` records that finding, and this file is the test suite
 finally learning it.
 
 The other half of the lesson is `assert_live` below: every helper that

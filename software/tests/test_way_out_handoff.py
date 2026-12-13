@@ -1254,6 +1254,76 @@ class TestTheLeaseReaderIsOneReading(WayOutCase):
         BARE_BLOCK_RENEWAL,
     )
 
+    # One shape per guard in the reader, because the agreement test
+    # above cannot see a guard at all: both readers are the same copy,
+    # so a guard dropped from both leaves them agreeing. Five of the
+    # six survived their own mutation under this whole file.
+    GUARDS = (
+        ("a router that is not an address",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.0;\n"
+         "  option routers not-a-gateway;\n}\n",
+         ("10.0.0.9", 24, ""),
+         "`ip route replace default via not-an-address` is refused by "
+         "the kernel -- measured, \"any valid address is expected\" -- so "
+         "the rung must read this as no gateway and not as one"),
+        ("a mask of no bits at all",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 0.0.0.0;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "the kernel **accepts** `ip addr replace 10.0.0.9/0` -- measured, "
+         "exit 0, `inet 10.0.0.9/0 scope global` -- and then refuses the "
+         "gateway with \"Nexthop has invalid gateway\", so a /0 is an "
+         "address claimed with no way out behind it"),
+        ("a mask with more than four parts",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.255.255;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "40 bits reaches `ip addr replace 10.0.0.9/40`, which the kernel "
+         "refuses -- measured, \"any valid prefix is expected\" -- leaving "
+         "the bridge with no address at all"),
+        ("a mask that is not numbers",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask broken;\n"
+         "  option routers 10.0.0.1;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "the unparseable line is skipped and the **rest of the block "
+         "still read**: stopping there would drop the router that "
+         "follows it, and a half-read lease is how an address arrives "
+         "with no gateway"),
+        ("several routers offered",
+         "lease {\n  fixed-address 10.0.0.9;\n"
+         "  option subnet-mask 255.255.255.0;\n"
+         "  option routers 10.0.0.1, 10.0.0.2;\n}\n",
+         ("10.0.0.9", 24, "10.0.0.1"),
+         "option 1 is a *list* in preference order, and the first entry "
+         "is the one the host itself would use"),
+    )
+
+    def test_each_guard_in_the_reader_answers_the_same_in_both(self):
+        """The guards, pinned per answer and in both copies.
+
+        The agreement test is blind to these: it compares the two
+        readers against each other, and they are the same fifteen lines
+        -- so a guard removed from both leaves them agreeing on the
+        wrong answer. Each shape here is a thing a real DHCP server or
+        a torn file produces, and each expected answer was measured
+        against what the kernel does with the value the guard refuses.
+        """
+        from software import nac_bypass
+
+        for label, text, expected, why in self.GUARDS:
+            for reader in (beacon_mod._radio_lease,
+                           nac_bypass._lease_fields):
+                with self.subTest(reader=reader.__name__, shape=label):
+                    path = os.path.join(self.root, "lease")
+                    with open(path, "w") as handle:
+                        handle.write(text)
+                    self.assertEqual(reader(path), expected,
+                                     "%s: %s" % (label, why))
+
     def test_both_readers_answer_the_same_for_every_shape(self):
         from software import nac_bypass
 
@@ -1990,13 +2060,253 @@ class TestTheWayOutBlock(WayOutCase):
                  "loopback"),
                 ({"model": {"endpoint": "http://127.0.0.1.evil.lan"}},
                  "loopback"),
-                ({"model": {"timeout_seconds": 0}}, "timeout_seconds")):
+                ({"model": {"timeout_seconds": 0}}, "timeout_seconds"),
+                # **And a deadline longer than the publishing interval
+                # it runs on.** The scout asks on the thread that
+                # publishes, every `document_max_age_seconds / 2`, so a
+                # longer deadline stops the scout publishing at all --
+                # the beacon's document goes stale, the freshness
+                # window ignores it, and the ladder drops silently to
+                # the five lines of evidence the decider already had.
+                # The setting had a floor of 1 and no ceiling.
+                # **An enabled model**, because the bound is only a
+                # reason to refuse when something will actually ask: the
+                # shipped block writes `timeout_seconds` explicitly
+                # with `enabled: false`, and refusing that switched the
+                # whole way out off.
+                ({"model": {"enabled": True, "name": "m",
+                            "timeout_seconds": 436}},
+                 "leaves 435 seconds"),
+                ({"document_max_age_seconds": 60,
+                  "model": {"enabled": True, "name": "m",
+                            "timeout_seconds": 16}},
+                 "leaves 15 seconds")):
             with self.subTest(block=block):
                 self.logged.records = []
                 block = dict(block)
                 block.update({"enabled": True,
                               "state_dir": "/opt/raccoon/state"})
                 self.assertIn(needle, self.refused(block))
+
+    def test_a_deadline_inside_the_publishing_cycle_is_kept(self):
+        # The other side, so the ceiling cannot be "refuse everything".
+        # The bound is half the window **less one capture slice**: at
+        # exactly half, the cycle is `interval + ask` = the whole
+        # window, so every document is stale the moment the beacon
+        # reads it -- the ceiling sat on the value where the thing it
+        # protects stops working.
+        policy = self.read({"enabled": True,
+                            "state_dir": "/opt/raccoon/state",
+                            "model": {"timeout_seconds": 435}})
+        self.assertEqual(policy["model"]["timeout_seconds"], 435)
+        shipped = self.read({"enabled": True,
+                             "state_dir": "/opt/raccoon/state"})
+        self.assertLessEqual(
+            shipped["model"]["timeout_seconds"],
+            shipped["document_max_age_seconds"] // 2
+            - beacon_mod._WAY_OUT_CAPTURE_SLICE,
+            "the shipped default is outside the bound this validator "
+            "enforces, so a default build would be refused")
+
+    def test_a_default_that_does_not_fit_is_lowered_and_not_refused(self):
+        # **The way out stayed on.** The ceiling was applied to the
+        # *default* too, and `read_way_out_policy` turns a `ValueError`
+        # into `_way_out_disabled()` -- so any
+        # `document_max_age_seconds` between 30 and 239 plus any `model`
+        # mapping at all, including the shipped spelling
+        # `model: {enabled: false}`, switched off all four rungs, the
+        # handoff and the trail. Measured. The operator never wrote the
+        # number they were blamed for, and the one feature that exists
+        # for an implant with no channel was the thing turned off.
+        for extra in ({"document_max_age_seconds": 60},
+                      {"document_max_age_seconds": 60, "model": {}},
+                      {"document_max_age_seconds": 60,
+                       "model": {"enabled": False}},
+                      {"document_max_age_seconds": 60,
+                       "model": {"name": "qwen2.5:0.5b"}},
+                      {"document_max_age_seconds": 239}):
+            with self.subTest(block=extra):
+                block = {"enabled": True, "state_dir": "/opt/raccoon/state"}
+                block.update(extra)
+                policy = self.read(block)
+                self.assertTrue(
+                    policy["enabled"],
+                    "the way out was switched off over a default nobody "
+                    "wrote: %r" % (extra,))
+                ceiling = max(
+                    1, policy["document_max_age_seconds"] // 2
+                    - beacon_mod._WAY_OUT_CAPTURE_SLICE)
+                self.assertLessEqual(
+                    policy["model"]["timeout_seconds"], ceiling,
+                    "the default was kept above the bound")
+
+    def test_an_explicit_deadline_that_does_not_fit_is_still_refused(self):
+        # The distinction: a number the operator wrote is a mistake they
+        # can see and fix, so it is refused by name -- **for an enabled
+        # model**. A default they did not write is lowered, and a
+        # disabled model refuses nothing at all.
+        self.assertIn(
+            "leaves", self.refused({"enabled": True,
+                                    "state_dir": "/opt/raccoon/state",
+                                    "document_max_age_seconds": 60,
+                                    "model": {"enabled": True,
+                                              "name": "qwen2.5:0.5b",
+                                              "timeout_seconds": 400}}))
+
+    def test_the_floor_bites_exactly_where_the_arithmetic_says(self):
+        # `ceiling = age // 2 - slice`, so age 50 leaves exactly the
+        # floor (accepted, by the deadline rule rather than the floor)
+        # and age 48 leaves less (refused by the floor). One refusal per
+        # test, because the warning recorder accumulates across calls.
+        self.assertIn("leaves 10 second", self.refused(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "document_max_age_seconds": 50,
+             "model": {"enabled": True, "name": "qwen2.5:0.5b",
+                       "timeout_seconds": 120}}))
+
+    def test_a_window_under_the_floor_names_the_measurement(self):
+        self.assertIn("0.49-3.34", self.refused(
+            {"enabled": True, "state_dir": "/opt/raccoon/state",
+             "document_max_age_seconds": 48,
+             "model": {"enabled": True, "name": "qwen2.5:0.5b",
+                       "timeout_seconds": 120}}))
+
+    def test_the_shipped_model_block_never_switches_the_way_out_off(self):
+        # **The configuration every deployment has.**
+        # `configs/raccoon.yaml` writes `timeout_seconds: 120`
+        # *explicitly*, inside a `model:` mapping that ships
+        # `enabled: false` -- and so does the copy-paste block on the
+        # operator page. So every real deployment was on the *refuse*
+        # path and not the clamp path the previous fix was measured
+        # against, and `read_way_out_policy` turns that refusal into
+        # `_way_out_disabled()`: measured, any
+        # `document_max_age_seconds` under 270 switched off all four
+        # rungs, the handoff, the trail and `main.py`'s rung-4 poller,
+        # over one log line on a device nobody can reach.
+        #
+        # A deadline for a question nobody asks cannot be a reason to
+        # refuse anything, so a **disabled** model clamps and never
+        # raises.
+        shipped = {"enabled": False, "endpoint": "http://127.0.0.1:11434",
+                   "name": "", "timeout_seconds": 120}
+        for age in (30, 31, 60, 120, 180, 239, 269, 270, 900, 3600):
+            with self.subTest(document_max_age_seconds=age):
+                policy = self.read({"enabled": True,
+                                    "state_dir": "/opt/raccoon/state",
+                                    "document_max_age_seconds": age,
+                                    "model": dict(shipped)})
+                self.assertTrue(
+                    policy["enabled"],
+                    "the shipped model block switched the way out off at "
+                    "document_max_age_seconds = %d" % age)
+                self.assertFalse(policy["model"]["enabled"])
+
+    def test_the_shipped_file_itself_reads_at_every_legal_window(self):
+        # Read off `configs/raccoon.yaml`, so the test cannot drift from
+        # the file the way a hand-written copy of its block can. The
+        # previous version of this check read the real file at the
+        # shipped 900 only -- one dimension of a property with two.
+        import yaml
+
+        whole = yaml.safe_load(
+            (REPO_ROOT / "configs" / "raccoon.yaml").read_text())
+        block = dict(whole["c2"]["way_out"])
+        self.assertIn("model", block,
+                      "the shipped file no longer carries a model block, so "
+                      "this test proves nothing")
+        self.assertIn("timeout_seconds", block["model"],
+                      "the shipped file no longer writes timeout_seconds "
+                      "explicitly; if that was deliberate, this test is "
+                      "what should change with it")
+        self.assertFalse(
+            block["model"]["enabled"],
+            "the shipped file now enables the model; the sweep below is "
+            "about a disabled one and has to change with it")
+        # **Read without a refusal**, which is the property -- the file
+        # ships `way_out.enabled: false`, so `policy["enabled"]` is
+        # false for the right reason and cannot be the assertion. What
+        # the previous round broke was the *refusal*: a shipped block
+        # with an explicit `timeout_seconds` was rejected and turned
+        # into `_way_out_disabled()`, which an operator who switches
+        # `enabled: true` would then get as "off, with one log line".
+        for age in (30, 60, 180, 269, 270, block["document_max_age_seconds"]):
+            with self.subTest(document_max_age_seconds=age):
+                shipped = dict(block)
+                shipped["document_max_age_seconds"] = age
+                self.logged.warnings[:] = []
+                read_way_out_policy(dict(shipped))
+                self.assertEqual(
+                    self.logged.warnings, [],
+                    "the shipped file is refused at "
+                    "document_max_age_seconds = %d" % age)
+                # And with the feature switched on, which is what an
+                # operator does next.
+                live = dict(shipped)
+                live["enabled"] = True
+                self.assertTrue(
+                    self.read(live)["enabled"],
+                    "the shipped file with the way out switched on is "
+                    "refused at document_max_age_seconds = %d" % age)
+
+    def test_an_enabled_model_with_no_room_to_answer_is_refused(self):
+        # The clamp's other edge: at `document_max_age_seconds: 30` it
+        # produced a **one second** deadline and said so at `INFO`, so
+        # an enabled model timed out on every cycle while the
+        # configuration reported itself working. Measured on a real
+        # `qwen2.5:0.5b` in an arm64 container: 0.49-3.34 s per ask, so
+        # the floor is three times the worst case.
+        said = self.refused({"enabled": True,
+                             "state_dir": "/opt/raccoon/state",
+                             "document_max_age_seconds": 30,
+                             "model": {"enabled": True,
+                                       "name": "qwen2.5:0.5b"}})
+        self.assertIn("0.49-3.34", said, said)
+        self.assertIn("document_max_age_seconds", said, said)
+        # And the window where it does fit is accepted.
+        policy = self.read({"enabled": True,
+                            "state_dir": "/opt/raccoon/state",
+                            "document_max_age_seconds": 900,
+                            "model": {"enabled": True,
+                                      "name": "qwen2.5:0.5b"}})
+        self.assertTrue(policy["enabled"])
+        self.assertGreaterEqual(policy["model"]["timeout_seconds"],
+                                beacon_mod._WAY_OUT_MODEL_FLOOR)
+        # **The floor is pinned absolutely**, because the two
+        # assertions above move with it: lowering it to 2 keeps them
+        # both true and quietly re-admits a deadline a real model
+        # cannot answer inside. 10 is three times the measured worst
+        # case of 3.34 s.
+        self.assertEqual(
+            beacon_mod._WAY_OUT_MODEL_FLOOR, 10,
+            "the model floor moved; the measurement behind it is "
+            "0.49-3.34 s per ask on a real qwen2.5:0.5b, so a change "
+            "needs a new measurement")
+
+
+    def test_a_block_with_no_model_key_goes_through_the_same_bound(self):
+        # `_way_out_model(None, ...)` is what a file with no `model:`
+        # key produces, which is most files -- and it early-returned the
+        # defaults **unchecked**, so that one construction kept a 120 s
+        # deadline on a window that leaves 15. The bound enforced on one
+        # path and not its sibling.
+        policy = self.read({"enabled": True,
+                            "state_dir": "/opt/raccoon/state",
+                            "document_max_age_seconds": 60})
+        self.assertEqual(policy["model"]["timeout_seconds"], 15)
+
+    def test_the_capture_slice_is_the_scouts_own(self):
+        # A declared copy, like `_RESCUE_CLASSES` and the gate rows:
+        # `beacon.py` is served to a target as source text and may
+        # import nothing from this repository, so the number is written
+        # twice and held together here.
+        from software.scout import scout as scout_mod
+
+        self.assertEqual(beacon_mod._WAY_OUT_CAPTURE_SLICE,
+                         scout_mod._CAPTURE_SLICE,
+                         "the beacon's copy of the scout's capture slice "
+                         "has drifted")
+        self.assertEqual(beacon_mod._WAY_OUT_CAPTURE_SLICE, 15,
+                         "the copy moved on both sides at once")
 
     def test_the_model_ships_off(self):
         policy = self.read({"enabled": True,

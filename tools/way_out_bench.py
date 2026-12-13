@@ -176,8 +176,24 @@ def _replay(count):
     # because the rung would point the implant's whole channel at it.
     host, gateway = "10.0.0.50", "10.0.0.1"
 
+    HOST_MAC, OTHER_MAC = "aa:bb:cc:dd:ee:ff", "11:22:33:44:55:66"
+
     def tcp(src, dst, sport, dport, payload):
-        return (Ether(src="aa:bb:cc:dd:ee:ff", dst="11:22:33:44:55:66")
+        """One frame, with its MACs following its IP direction.
+
+        **Both MACs, not just the source.** This put the host's address
+        on every frame it built, responses included -- so a portal's
+        `302` arrived with the host as its *sender* and with a
+        destination that was nobody. The scout's redirect arm asks who
+        the answer is **for** (`_to_the_host`), because it cannot ask
+        who it is from, and a fixture where no response is addressed to
+        the host measures a reader that never fires. The same species
+        as the `Ether()` mistake this file's sibling comment records,
+        on the other end of the frame.
+        """
+        from_host = src == host
+        return (Ether(src=HOST_MAC if from_host else OTHER_MAC,
+                      dst=OTHER_MAC if from_host else HOST_MAC)
                 / IP(src=src, dst=dst) / TCP(sport=sport, dport=dport)
                 / Raw(payload))
 
@@ -203,11 +219,11 @@ def _replay(count):
                                     1 + (index % 250))
         port = 20000 + (index % 40000)
         out.extend([
-            (Ether(src="aa:bb:cc:dd:ee:ff", dst="01:80:c2:00:00:03",
+            (Ether(src=HOST_MAC, dst="01:80:c2:00:00:03",
                    type=0x888E) / Raw(b"\x01\x01\x00\x00")),
             (host_frame(resolver, UDP, sport=port, dport=53)
              / DNS(rd=1, id=index % 65535, qd=DNSQR(qname=name))),
-            (Ether(src="11:22:33:44:55:66", dst="aa:bb:cc:dd:ee:ff")
+            (Ether(src=OTHER_MAC, dst=HOST_MAC)
              / IP(src=resolver, dst=host) / UDP(sport=53, dport=port)
              / DNS(qr=1, id=index % 65535, qd=DNSQR(qname=name),
                    an=DNSRR(rrname=name, rdata="93.184.216.34"))),
@@ -262,21 +278,58 @@ def _beacon(state_dir, hours_dark=0.0, flags=()):
 
 
 def measure_parse(packets=2000):
-    """CPU time per packet through `Evidence.observe`.
+    """CPU time per packet, in **two halves**, because the scout pays both.
 
     `process_time` and not a wall clock: what this is about is the cost the
     scout adds to a device that is already bridging, and a wall clock on a
     shared container measures the host's other tenants too.
+
+    **Two numbers, because one of them was being read as the whole.** This
+    reported only `Evidence.observe`, which is accurate about what it
+    measures -- and the design then read it as the scout's cost per packet
+    ("about 2.4% of one core at 1000 packets/s"). The scout's loop is
+    `sniff(prn=observe)`, and `sniff` builds a scapy object out of
+    libpcap's bytes **before** calling `observe`. Measured over the same
+    4000 frames on one machine:
+    `Ether(raw)` construction **84.2 µs/packet**, `observe` on the result
+    **23.2 µs/packet**. So the capture path costs about 107 µs and not 24,
+    and the published share of a core was understated more than fourfold.
+    (A *forced* full dissection -- `repr(Ether(raw))` -- is 167.7 µs, and
+    neither `sniff` nor `observe` does that, so it is not the figure
+    either.)
     """
+    from scapy.all import Ether
+
     replay = _replay(packets)
+    raws = [bytes(frame) for frame in replay]
+    # The half `sniff` pays. Timed on its own, because a reader needs to
+    # know which of the two a number is.
+    started = time.process_time()
+    rebuilt = [Ether(raw) for raw in raws]
+    dissect = time.process_time() - started
+    # **`rebuilt` and not `replay`, and this line is unpinned --
+    # recorded rather than left looking tested.** Timing the objects
+    # built in this process instead is behaviourally identical:
+    # measured, every reading (flags, resolvers, TLS destinations,
+    # proxies, credentials and all four pending counts) comes out the
+    # same, so the only observable difference is a duration and a test
+    # must not assert one. A structural discriminator was tried and
+    # does not exist either -- `.original` is set on a built frame too.
+    # So the mutation that swaps this name survives, honestly, and the
+    # two halves above are what the finding was about and what the
+    # tests pin.
     evidence = Evidence()
     started = time.process_time()
-    for packet in replay:
+    for packet in rebuilt:
         evidence.observe(packet)
     spent = time.process_time() - started
     return {
         "packets": packets,
         "cpu_us_per_packet": round(spent / max(1, packets) * 1e6, 2),
+        "cpu_us_per_packet_dissect": round(
+            dissect / max(1, packets) * 1e6, 2),
+        "cpu_us_per_packet_capture_path": round(
+            (dissect + spent) / max(1, packets) * 1e6, 2),
         "cpu_seconds_total": round(spent, 4),
         "flags": evidence.flags(),
         # What was actually read, so the number cannot be the cost of
@@ -449,17 +502,23 @@ def measure_model(name="", endpoint="http://127.0.0.1:11434", timeout=120,
     # bench that asked once could not produce it -- the design's own
     # numbers had to be collected by running the command twelve times,
     # which is not what the command said.
-    note = ""
+    # **Raises are collected, not latched.** `note` was assigned inside
+    # the `except` and never cleared, and the report printed
+    # `note or <the ratio>` -- so one transient failure out of twelve
+    # printed that failure and **dropped the acceptance ratio**, which
+    # is the measurement this function exists for and which the design
+    # publishes ("the validator accepted eleven of twelve").
+    raised = []
     answer = None
     seconds = []
     verbs = []
     accepted = 0
-    for _ in range(max(1, int(asks))):
+    for index in range(max(1, int(asks))):
         started = time.time()
         try:
             answer = model_mod.ask(block, state, tap)
         except Exception as exc:
-            note = "the call raised: %s" % exc
+            raised.append("ask %d raised: %s" % (index + 1, exc))
             answer = None
         seconds.append(time.time() - started)
         if answer:
@@ -477,8 +536,9 @@ def measure_model(name="", endpoint="http://127.0.0.1:11434", timeout=120,
         "seconds_max": round(max(seconds), 2),
         "validated": answer is not None,
         "caveat": OPTIMISTIC,
-        "note": note or ("the validator accepted %d of %d"
-                         % (accepted, max(1, int(asks)))),
+        "note": "; ".join(
+            ["the validator accepted %d of %d"
+             % (accepted, max(1, int(asks)))] + raised),
     }
     if answer:
         out.update({"verb": answer["verb"], "argument": answer["argument"],
@@ -510,8 +570,23 @@ def _print(got):
              got["bench"]["python"]))
     print()
     print("measurable, and fully")
-    print("  parse       %.2f us CPU per packet over %d frames; read: %s"
-          % (got["parse"]["cpu_us_per_packet"], got["parse"]["packets"],
+    # **All three numbers, because one of them was being read as the
+    # whole.** `measure_parse` reports the parser's own cost, the
+    # dissection in front of it, and their sum -- the figure the page
+    # quotes, because that is what the scout pays per packet -- and
+    # this line printed only the first, under the label "us CPU per
+    # packet". That is the exact misreading the measurement was split
+    # to end: the dict gained two keys and the report did not, so the
+    # human-readable output named ~24 µs where the page says ~122 µs,
+    # and neither half it quotes appeared anywhere.
+    print("  parse       %.2f us CPU per packet over %d frames, the scout's "
+          "whole capture path"
+          % (got["parse"]["cpu_us_per_packet_capture_path"],
+             got["parse"]["packets"]))
+    print("              of which %.2f us in libpcap's dissection and "
+          "%.2f us in the parser; read: %s"
+          % (got["parse"]["cpu_us_per_packet_dissect"],
+             got["parse"]["cpu_us_per_packet"],
              ", ".join(got["parse"]["flags"]) or "no flags"))
     print("              %d resolver(s), %d TLS destination(s), %d proxy(s), "
           "%d credential(s); waiting: %s (bounds %s)"

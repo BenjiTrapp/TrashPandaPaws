@@ -312,8 +312,12 @@ def clamp_llm_adjustment(prior, proposed):
 
     The gate runs in the router, not as a tool, so the model cannot skip it —
     but it can still propose numbers. Clamping keeps a proposal advisory
-    rather than authoritative. A proposal that is not a finite number is
-    discarded in favour of the prior.
+    rather than authoritative. A proposal that is not a **number** is
+    discarded in favour of the prior -- a string, a list, None, NaN.
+    `+-inf` is clamped like any out-of-range proposal and lands on
+    `prior +- _CLAMP_SPAN`, which is where 0.99 and 0.01 land too; this
+    sentence said "finite" and the code has always done the latter, as
+    `test_infinite_proposals_are_clamped_not_trusted` records.
     """
     try:
         value = float(proposed)
