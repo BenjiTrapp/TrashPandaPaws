@@ -531,6 +531,39 @@ it behind. The cost when there is nothing to sweep is one `ip rule show`.
 
 ### 4. Take an identity — once per deployment
 
+> **This rung has not been run on real hardware.** Everything below was
+> measured — on real kernels, with real `ebtables`, `arptables`,
+> `iproute2` and a real `isc-dhcp-server`, on real bridges with real
+> `veth` pairs in network namespaces — but **not on a switch**. Three
+> things decide whether this rung works in the field and none of them
+> exists in a container:
+>
+> - a port running **802.1X** with a real supplicant on the other side
+>   of the bridge, and whatever **port security** or sticky-MAC policy
+>   that switch carries;
+> - **DHCP snooping** with `verify mac-address`, which this page names
+>   as the residual that drops this rung's own lease (the exchange
+>   leaves under the host's MAC while the BOOTP `chaddr` field carries
+>   the bridge's own — measured, and the server records the second);
+> - a **real boot** of the shipped image, where
+>   `raccoon-macspoof.service` randomises both member MACs before this
+>   component starts.
+>
+> One claim on this page is marked as *not measured* for the same
+> reason: that `disable_ipv6=1` stops the neighbour and multicast
+> frames an enslaved member port sends under its own MAC. That the
+> frames exist was measured; that the flag silences them is the
+> kernel's documented behaviour and could not be staged here, because
+> an enslaved port in the container emitted no IPv6 at all with the
+> flag either way.
+>
+> Sixty-one hostile review rounds have each found at least one defect
+> in this rung, and every one was an assumption about an environment
+> rather than a mistake in the code. **Rungs 1 to 3 are the way out**;
+> they have had no defect of that class in any round.
+>
+> Turn this one on when you can watch the port.
+
 `egress identity` asks this host's **own main process** to start
 `software/nac_bypass.py`, which forwards EAPOL so the downstream device stays
 authenticated, learns its MAC and its IPv4 address from one frame of its own
@@ -634,13 +667,79 @@ the state directory and `software/main.py` polls it.
   delete-before-add removed neither of the first boot's pair, the
   teardown reported nothing, and when the segment's DHCP recycled that
   address to the authenticated host the host lost the network in both
-  directions. The sweep deletes every `dnat` rule in that chain that
-  points at **this bridge's own MAC** — a member port's address, which
-  survives a reboot — and leaves an operator's `dnat` to any other MAC
-  alone. Measured end to end across two boots with a changing lease:
-  the implant 0% packet loss, the operator's management address 0%, the
+  directions.
+
+  **The key is the host's MAC and the rule's shape, and the first
+  attempt keyed it on the bridge's own MAC — which this image changes
+  at every boot.** `raccoon-macspoof.service`, which both setup
+  scripts install *and* `systemctl enable`, runs `macchanger -m
+  <OUI>:$(openssl rand -hex 3)` on both member ports before
+  `network-pre.target`. Measured over two boots: boot 1's four `dnat`
+  rules **and** its two source rewrites all survived boot 2's
+  delete-before-add, stood first in their chains — where they are the
+  ones that win — and the implant's own lease and the operator's
+  management address were both at 100% packet loss while the record
+  said `active`. Control: deleting just those four rules restored 0%.
+
+  The host's MAC is in every one of the six rules (the two source
+  rewrites rewrite *to* it, the two inbound rules match on it, the two
+  ARP manglings mangle *to* it), it is the identity this rung exists to
+  borrow, and no boot of this device changes it. The shape is what
+  keeps the key from being a blanket: an operator's own `dnat` to this
+  bridge for a listener on it names neither, and measured against the
+  shape it survives a sweep that the previous key deleted it with. A
+  process that never climbed reads the identity **off the rules
+  themselves** — a source rewrite on this bridge or its switch-facing
+  port names the MAC this device borrowed — which is what lets the
+  teardown of a fresh object, the one `main.py` holds on every
+  shutdown, delete a previous one's rules at all.
+
+  Measured end to end across two boots with a changing lease: the
+  implant 0% packet loss, the operator's management address 0%, the
   host 0%, and the host's own second address 0% once that lease had
   moved on.
+
+  **And none of that holds by itself, so something has to hold it.**
+  Everything this rung buys lives in kernel state that other things
+  change, and nothing looked again: this device's own boot
+  re-randomises the bridge's MAC; `dhclient`'s daemon renews, and `-1`
+  does not prevent that — measured, the client is still running with
+  `ppid 1` and renewing; an address the bridge takes **after** the
+  install has no inbound pair at all; and `watchdog.restart_bridge`
+  deletes and re-adds the bridge, which takes the lease, the address
+  and the default route with it. Four measured faults, one missing
+  component.
+
+  So the sequence's own thread holds the rung: every ten seconds it
+  asks the **kernel** — which MAC the bridge wears, which addresses it
+  holds, which of this rung's rules are in the chains, whether the
+  default route is there — and makes them agree. A changed bridge MAC
+  is swept and the rules re-keyed. A renewal onto another address moves
+  the bridge's address with it, because squatting an address the server
+  has freed is how the authenticated host loses it when the segment
+  hands it over — measured: the host could not use its new address at
+  all while this implant answered its ICMP and ARP. An address that
+  appeared gets its pair; one that went takes its pair with it. An
+  address or route the bridge lost is put back from the lease the
+  client still holds, in one `ip addr replace` and with **no second
+  DHCP transaction** — nothing new on the wire, and nothing that could
+  block the timer for the ninety seconds a `dhclient` run may take. A
+  lease this rung never got is not acquired there either: that is the
+  one attempt the ladder priced.
+
+  Nothing is remembered that can be asked. A reconciler trusting its
+  own bookkeeping would be the same defect one level up, and asking
+  makes it idempotent — a process that restarts into a
+  half-configured device converges instead of accumulating.
+
+  `status` reports that reading rather than a memory: the address this
+  implant holds, which addresses are covered, which are **not**, how
+  many of this rung's rules are in the chains, any chain that could not
+  be read, how often the bridge's MAC has moved under them, when the
+  kernel was last asked, what the last pass had to change — and
+  `intact`, the whole question in one word. Before this, a bridge the
+  watchdog had deleted left `phase: active` with a router there was no
+  route to, and nothing in the implant observed it.
 
   So this rung no longer shares the host's IPv4 address, and the three
   `iptables -t nat … SNAT` rules that did are gone with it. It takes a

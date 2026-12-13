@@ -122,10 +122,10 @@ class BridgeTap:
     def _sync_bridge_nf(self):
         """Set bridge-nf-call-iptables based on whether NAC bypass needs it.
 
-        NAC bypass Phase 3 raises bridge-nf-call-iptables=1 so that the
-    host's forwarded traffic reaches this device's iptables chains.
-    (It was raised for three `iptables -t nat SNAT` rules of its own,
-    which no longer exist.)
+        NAC bypass Phase 3 raises bridge-nf-call-iptables=1 so that
+        the host's forwarded traffic reaches this device's iptables
+        chains. (It was raised for three `iptables -t nat SNAT` rules
+        of its own, which no longer exist.)
         When NAC bypass is not active, keep it at 0 for transparent bridging.
         This is called from setup_bridge and can be called by the watchdog.
         """

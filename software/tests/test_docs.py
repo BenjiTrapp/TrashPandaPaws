@@ -374,6 +374,29 @@ class TestTheDeadlineThresholdsAreStatedCorrectly(_DocCase):
                            "the nearly-spent token figure")
 
 
+class TestTheReadmeSaysWhatRungFourIs(unittest.TestCase):
+    """The first page an evaluator reads may not oversell this rung.
+
+    The feature row listed four rungs as one thing. Rung 4 takes an
+    authenticated host's identity on an 802.1X port, is one-shot, and
+    has never been run on a switch -- so the row that invites somebody
+    to turn the feature on has to say which part of it is which.
+    """
+
+    def test_the_feature_row_names_what_is_untested(self):
+        row = [line for line in README.read_text().splitlines()
+               if "A way out it finds itself" in line]
+        self.assertEqual(len(row), 1, "the way out's feature row is gone")
+        said = row[0].lower()
+        for phrase in ("rungs 1 to 3 are the way out",
+                       "has not been run on a switch"):
+            self.assertIn(
+                phrase, said,
+                "the README's one line about this feature does not say "
+                "%r, so somebody turns rung 4 on without reading its "
+                "page: %r" % (phrase, row[0]))
+
+
 class TestTheReadmeCountsTheDemoSections(unittest.TestCase):
     """The README advertised "22 sections" while the tour had 23.
 
@@ -4289,10 +4312,62 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "a port-security violation takes the\n  authenticated "
                    "host's network down",
                    "why the safe direction is to keep the rewrite")
-        self.claim("the sweep deletes every `dnat` rule in that chain "
-                   "that\n  points at **this bridge's own mac**",
-                   "leaves an operator's `dnat` to any other mac\n  alone",
-                   "how a previous boot's inbound rules are removed")
+        # **And that this rung is not field-tested**, which is the one
+        # claim an operator has to read before the switch does.
+        self.claim("**this rung has not been run on real hardware.**",
+                   "but **not on a switch**",
+                   "what was and was not measured about rung 4")
+        self.claim("three\n> things decide whether this rung works in the "
+                   "field",
+                   "a **real boot** of the shipped image",
+                   "which parts of the environment are untested")
+        self.claim("**rungs 1 to 3 are the way out**",
+                   "no defect of that class in any round",
+                   "what carries the way out while rung 4 waits")
+        self.claim("turn this one on when you can watch the port",
+                   "turn this one on",
+                   "what to do with rung 4 until it has been watched")
+        self.claim("the key is the host's mac and the rule's shape",
+                   "`macchanger -m <oui>:$(openssl rand -hex 3)` on both "
+                   "member ports",
+                   "why the sweep is not keyed on the bridge's own MAC")
+        # The bold sentence that states *why* the reconciler exists is
+        # its own sentence, so it is pinned as one: a review inverted
+        # six of this page's bold claims one at a time and nothing went
+        # red, which is what `sentence` was written for.
+        self.sentence("**And none of that holds by itself, so something "
+                      "has to hold it.**")
+        self.claim("a process that never climbed reads the identity "
+                   "**off the rules\n  themselves**",
+                   "the one `main.py` holds on every\n  shutdown",
+                   "how a fresh process finds rules it never installed")
+        self.claim("everything this rung buys lives in kernel state that "
+                   "other things\n  change",
+                   "nothing looked again",
+                   "why this rung needs a reconciler at all")
+        self.claim("so the sequence's own thread holds the rung",
+                   "asks the **kernel**",
+                   "what the reconciler does and how often")
+        self.claim("and with **no second\n  dhcp transaction**",
+                   "nothing that could\n  block the timer",
+                   "what the reconciler will not do")
+        self.claim("a lease this rung never got is not acquired there "
+                   "either",
+                   "the one attempt the ladder priced",
+                   "that the reconciler takes no second lease")
+        self.claim("a reconciler trusting its\n  own bookkeeping would be "
+                   "the same defect one level up",
+                   "converges instead of accumulating",
+                   "why the reconciler keeps no bookkeeping")
+        self.claim("`status` reports that reading rather than a memory",
+                   "`intact`, the whole question in one word",
+                   "what an operator can read about a live rung")
+        self.claim("the shape is what\n  keeps the key from being a "
+                   "blanket",
+                   "it survives a sweep that the previous key deleted it "
+                   "with",
+                   "how a previous boot's rules are told from an "
+                   "operator's")
         self.claim("**and a later process sweeps what it cannot name.**",
                    "the next\n  process does not know which addresses the "
                    "bridge held",

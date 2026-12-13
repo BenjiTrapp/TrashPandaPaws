@@ -816,10 +816,12 @@ class Scout(object):
 
         Nothing else writes the bridge's address: `network.bridge_mac`
         has no reader anywhere in the tree. One state can say "taken"
-        falsely all the same -- `stop()` restores the address explicitly,
-        which sets `addr_assign_type` and stops the kernel tracking the
-        ports for the rest of the boot, so a port's address changing
-        afterwards leaves the bridge wearing neither port's. What that
+        falsely all the same -- *any* explicit `ip link set dev <bridge>
+        address` sets `addr_assign_type` and stops the kernel tracking
+        the ports for the rest of the boot, so a port's address changing
+        afterwards leaves the bridge wearing neither port's. (Rung 4 no
+        longer makes that write; `raccoon-macspoof.service` changes both
+        member MACs at every boot, before the bridge exists.) What that
         costs is bounded by the capture: with `inbound` filtering, a
         wrongly-added address is one nothing can arrive from, and no
         learned address is ever removed.
