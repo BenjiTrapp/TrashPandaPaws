@@ -295,6 +295,15 @@ def scenario_happy():
     lease = leased(nac)
     if not lease:
         raise Fail("this rung took no address of its own")
+    # **The cache is flushed first.** The readiness check and the
+    # operator's own address both taught the router an entry *before*
+    # this rung fired, and a neighbour cache keeps what it learned until
+    # it expires -- so reading it without flushing asks what the router
+    # remembers rather than what the port shows it now. Measured: this
+    # scenario passed on one machine and failed on a CI runner over
+    # exactly that, which is the "a test whose verdict depends on the
+    # machine" species this project keeps finding in its own tests.
+    sh("ip neigh flush all", ns=RT_NS)
     checks = {
         "the host reaches the router": loss(ROUTER, ns=HO_NS),
         "the router reaches the host": loss(HOST_IP, ns=RT_NS),
@@ -317,8 +326,13 @@ def scenario_happy():
             if "lladdr" in parts:
                 macs.add(parts[parts.index("lladdr") + 1])
     if macs != {HOST_MAC}:
-        raise Fail("the router sees %s for this segment's addresses, not "
-                   "one MAC: %s" % (sorted(macs) or "nothing", neigh.strip()))
+        raise Fail("with its cache flushed, the router re-learned %s for "
+                   "this segment's addresses rather than one MAC: %s"
+                   % (sorted(macs) or "nothing", neigh.strip()))
+    if len([line for line in neigh.splitlines() if "lladdr" in line]) < 3:
+        raise Fail("the router learned fewer than three of this "
+                   "segment's addresses, so the one-MAC claim is about "
+                   "almost nothing: %s" % neigh.strip())
     counts = rules_of_this_rung()
     if counts != {"POSTROUTING": 2, "PREROUTING": 4, "OUTPUT": 2}:
         raise Fail("the chains hold %r, not two source rewrites, two ARP "
