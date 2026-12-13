@@ -238,3 +238,42 @@ jobs:
       # this runner it is present, so a 2 here is itself a finding.
       - name: Every scenario
         run: python3 tools/e2e_lab.py
+
+  # The way out's rung 4, against a real kernel.
+  #
+  # **This job exists because every Critical that rung produced was found
+  # by hand.** Eleven consecutive review rounds each found one, always in
+  # the code written in the round before, and not one of them was
+  # something a unit test could see: they were assumptions about a
+  # kernel. Each was measured in half an hour with `veth` pairs, three
+  # namespaces and a real DHCP server -- and then nothing kept measuring
+  # it. Every scenario in the driver is one of those findings.
+  #
+  # In a container, which the driver arranges itself: `configure_network`
+  # runs `ip route replace default`, and on this runner that is the
+  # connection the job is reported over.
+  #
+  # Separate from the suite and from the end-to-end lab, because a red
+  # one of these means something different from either: it means the rung
+  # does something to a kernel that it did not do yesterday.
+  way_out:
+    name: way out rung 4 (real kernel, linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.9"
+
+      - name: What docker is here
+        run: |
+          docker --version
+          echo "arch: $(uname -m)"
+
+      # Exit 2 means "I could not run" and is distinct from 1, "it
+      # failed" -- `tools/e2e_lab.py`'s convention. On this runner Docker
+      # is present, so a 2 here is itself a finding.
+      - name: Every scenario
+        run: python3 tools/way_out_lab.py

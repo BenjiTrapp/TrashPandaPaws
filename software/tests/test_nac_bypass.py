@@ -1506,13 +1506,56 @@ class TestTheSixRulesAndWhatTheyRewrite(unittest.TestCase):
 
         nac = _make_nac()
         self.assertIsNone(nac.victim_mac)
-        with patch.object(nac_mod, "_run",
-                          self._fingerprint(post=0, arp=2)):
+        # The inbound pair is the arm that carries this: it names the
+        # switch-facing port, a MAC and an address this bridge holds,
+        # together, which is the one rule nobody writes by accident.
+        printed = ("Bridge chain: PREROUTING, entries: 2, policy: ACCEPT\n"
+                   "-p IPv4 -d aa:bb:cc:dd:ee:ff -i eth0 "
+                   "--ip-dst 10.20.9.10 -j dnat --to-dst %s "
+                   "--dnat-target ACCEPT\n"
+                   "-p ARP -d aa:bb:cc:dd:ee:ff -i eth0 "
+                   "--arp-ip-dst 10.20.9.10 -j dnat --to-dst %s "
+                   "--dnat-target ACCEPT\n"
+                   % (_BRIDGE_OWN_MAC, _BRIDGE_OWN_MAC))
+        arp = ("-A OUTPUT -j mangle -o br0 --opcode 1 "
+               "--mangle-mac-s aa:bb:cc:dd:ee:ff\n"
+               "-A OUTPUT -j mangle -o br0 --opcode 2 "
+               "--mangle-mac-s aa:bb:cc:dd:ee:ff\n")
+
+        def read(command, *a, **k):
+            if command.endswith("-L PREROUTING"):
+                return _completed(stdout=printed)
+            if command.endswith("-S OUTPUT"):
+                return _completed(stdout=arp)
+            return _completed()
+
+        with patch.object(nac_mod, "_run", read):
             left = nac._identity_rules_left()
         self.assertTrue(
             [s for s in left if "aa:bb:cc:dd:ee:ff" in s],
             "four rules under an authenticated host's MAC are in the "
             "chains and the teardown names none of them: %r" % (left,))
+
+    def test_an_operators_own_rules_are_not_this_rungs_residue(self):
+        """What a real lab run found on its first pass.
+
+        An operator with a source rewrite and two ARP manglings of
+        their own on this bridge made a teardown that had installed
+        **nothing** answer with two residue sentences -- and `main.py`
+        turns a non-empty list into `"failed"`, so somebody is sent to
+        recover a device nothing touched.
+        """
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        self.assertIsNone(nac.victim_mac)
+        with patch.object(nac_mod, "_run",
+                          self._fingerprint("06:01:02:03:04:05",
+                                            post=1, arp=2)):
+            self.assertEqual(
+                nac._identity_rules_left(), [],
+                "an operator's own rules were reported as this rung's "
+                "residue")
 
 
     def test_a_chain_naming_no_identity_is_swept_of_nothing(self):
