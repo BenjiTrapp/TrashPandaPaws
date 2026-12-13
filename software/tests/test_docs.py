@@ -4327,6 +4327,12 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("turn this one on when you can watch the port",
                    "turn this one on",
                    "what to do with rung 4 until it has been watched")
+        self.claim("**what *is* watched, on every commit:**",
+                   "drives this component through discovery",
+                   "what the real-kernel lab covers")
+        self.claim("six scenarios, and **each one is a defect",
+                   "an operator's rules standing",
+                   "which defects the lab's scenarios stand for")
         self.claim("the key is the host's mac and the rule's shape",
                    "`macchanger -m <oui>:$(openssl rand -hex 3)` on both "
                    "member ports",

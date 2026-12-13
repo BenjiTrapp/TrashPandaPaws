@@ -707,10 +707,30 @@ class CiTests(unittest.TestCase):
                         "this repository's only Linux coverage is the "
                         "workflow at %s" % WORKFLOW.relative_to(REPO))
 
-    def test_the_workflow_parses_and_has_both_jobs(self):
-        # Two jobs, not one: they fail for different reasons and a reader
-        # should be able to tell which broke.
-        self.assertEqual(set(self.doc["jobs"]), {"tests", "lab"})
+    def test_the_workflow_parses_and_has_its_three_jobs(self):
+        """Three jobs, not one: each fails for a different reason.
+
+        `tests` is the suite; `lab` proves a beacon reports why its
+        transports cannot route; `way_out` drives rung 4 against a real
+        kernel. A reader should be able to tell which broke from the
+        name alone -- which is also why the shipped-image guard is a
+        workflow of its own.
+        """
+        self.assertEqual(set(self.doc["jobs"]),
+                         {"tests", "lab", "way_out"})
+
+    def test_the_way_out_job_runs_its_scenarios_in_a_container(self):
+        # The rung replaces the default route: on this runner that is
+        # the connection the job is reported over, so `--in-place` here
+        # would take the job's own network with it.
+        scripts = self._run_scripts("way_out")
+        self.assertIn("tools/way_out_lab.py", scripts,
+                      "the way-out job does not run the lab")
+        self.assertNotIn("--in-place", scripts,
+                         "the way-out job runs the scenarios on the "
+                         "runner itself")
+        self.assertIn("timeout-minutes", self.doc["jobs"]["way_out"],
+                      "a wedged lab would hold a runner for six hours")
 
     def _steps(self, job):
         """Every step of a job, as structure rather than as text.

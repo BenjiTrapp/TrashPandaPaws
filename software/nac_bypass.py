@@ -1905,6 +1905,14 @@ class NACBypass:
     # acceptable as *the identity* and then not sweepable.
     _ANY_MAC = "<any-mac>"
 
+    # Per chain, where a rule of this rung's shape names the identity.
+    _MAC = r"([0-9a-f]{2}(?::[0-9a-f]{2}){5})"
+    _IDENTITY_IN_CHAIN = {
+        "ebtables nat POSTROUTING": r"--to-src(?:ource)? " + _MAC,
+        "ebtables nat PREROUTING": r" -d " + _MAC,
+        "arptables OUTPUT": r"--mangle-mac-s " + _MAC,
+    }
+
     def _identity_candidates(self):
         """Every MAC a rule of this rung's *shape* rewrites to, by chain.
 
@@ -1943,14 +1951,52 @@ class NACBypass:
                     continue
                 if needs_any and not any(token in low for token in needs_any):
                     continue
-                found = re.search(
-                    r"--(?:to-src|to-source|mangle-mac-s) "
-                    r"([0-9a-f]{2}(?::[0-9a-f]{2}){5})", low)
+                # **Where the identity is written differs by chain**,
+                # which is why this is a map and not one pattern: the
+                # two source rewrites rewrite *to* it, the two ARP
+                # manglings mangle *to* it, and the inbound rules match
+                # `-d` on it -- their `--to-dst` is the *bridge's* MAC.
+                # One pattern over all three read the bridge's address
+                # as a candidate identity and the host's not at all.
+                found = re.search(self._IDENTITY_IN_CHAIN[name], low)
                 if found:
                     seen.setdefault(found.group(1), {})
                     seen[found.group(1)][name] = (
                         seen[found.group(1)].get(name, 0) + 1)
         return seen
+
+    def _identity_marks(self):
+        """Which candidate MACs a teardown of *this* rung may report.
+
+        **Between the sweep's question and none at all.** Reporting
+        every candidate was the first form, and a real lab run found
+        what it costs: an operator with a source rewrite and two ARP
+        manglings of their own on this bridge made a teardown that had
+        installed **nothing** answer with two residue sentences, which
+        `main.py` turns into `"failed"` -- an operator sent to recover a
+        device that was never touched.
+
+        So a candidate is reported when either
+
+          * its whole fingerprint is in the chains, which is what the
+            sweep deletes on; or
+          * it appears in a `PREROUTING dnat` of this rung's shape,
+            which is the one rule nobody writes by accident: it names
+            the switch-facing port, a MAC to match on, *and* an address
+            this bridge holds, together.
+
+        The second arm is what keeps the case the fingerprint cannot
+        see -- this rung's outbound half flushed, four rules left under
+        the host's MAC, and a fresh object's teardown answering
+        `torn-down` over them. Measured.
+        """
+        marks = []
+        for mac, chains in sorted(self._identity_candidates().items()):
+            whole = (chains.get("ebtables nat POSTROUTING", 0) >= 2
+                     and chains.get("arptables OUTPUT", 0) >= 2)
+            if whole or chains.get("ebtables nat PREROUTING", 0):
+                marks.append(mac)
+        return marks
 
     def _rewritten_identity(self):
         """The MAC *this rung's own* rules rewrite to, or None.
@@ -2639,7 +2685,7 @@ class NACBypass:
         # under the host's MAC -- `torn-down`, with nothing named.
         marks = [mark for mark in [(self.victim_mac or "").lower()] if mark]
         if not marks:
-            marks = sorted(self._identity_candidates())
+            marks = self._identity_marks()
         left = []
         for command, _kind, name in self._RULE_CHAINS:
             if not marks:
