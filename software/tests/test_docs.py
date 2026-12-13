@@ -4359,6 +4359,31 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                    "the same defect one level up",
                    "converges instead of accumulating",
                    "why the reconciler keeps no bookkeeping")
+        self.claim("**and it repairs both halves, which cost one round "
+                   "to learn.**",
+                   "put back only the inbound rules",
+                   "that the reconciler repairs the outbound half too")
+        self.claim("a second source address on the\n  authenticated port",
+                   "takes the host down with the implant",
+                   "what a missing source rewrite costs")
+        self.claim("**deleting needs attribution; reporting needs only "
+                   "suspicion.**",
+                   "read off the rules\n  themselves",
+                   "how a process that never climbed finds the identity")
+        self.claim("so the sweep answers only\n  on the whole fingerprint",
+                   "any proper\n  subset is somebody else's",
+                   "what the sweep requires before it deletes")
+        self.claim("**a reading that failed is not an answer.**",
+                   "deleted the inbound\n  rules on that reading",
+                   "what an unreadable address list used to mean")
+        self.claim("**and the default route is adopted before it is "
+                   "replaced**",
+                   "which the\n  three other `ip route replace default`",
+                   "that the reconciler adopts what it displaces")
+        self.claim("this one is a timer",
+                   "one route would have been\n  destroyed every ten "
+                   "seconds",
+                   "why a timer has to adopt what it displaces")
         self.claim("`status` reports that reading rather than a memory",
                    "`intact`, the whole question in one word",
                    "what an operator can read about a live rung")

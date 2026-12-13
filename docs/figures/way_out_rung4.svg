@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 420" width="900" height="420" role="img" aria-labelledby="t d">
+  <title id="t">Rung 4's six rules and its reconciler</title>
+  <desc id="d">What the rung installs and what keeps it true.</desc>
+
+  <style>
+    .bg   { fill: #ffffff; }
+    .box  { fill: #f6f8fa; stroke: #d0d7de; }
+    .box2 { fill: #ffffff; stroke: #d0d7de; }
+    .hot  { fill: #fff8c5; stroke: #d4a72c; }
+    .t    { fill: #1f2328; font-family: system-ui, sans-serif; }
+    .m    { fill: #656d76; font-family: system-ui, sans-serif; }
+    .c    { fill: #1f2328; font-family: ui-monospace, monospace; }
+    .line { stroke: #8c959f; fill: none; }
+    .bar  { fill: #0969da; }
+    .bar2 { fill: #bf3989; }
+    @media (prefers-color-scheme: dark) {
+      .bg   { fill: #0d1117; }
+      .box  { fill: #161b22; stroke: #30363d; }
+      .box2 { fill: #0d1117; stroke: #30363d; }
+      .hot  { fill: #272115; stroke: #9e6a03; }
+      .t    { fill: #e6edf3; }
+      .m    { fill: #8b949e; }
+      .c    { fill: #e6edf3; }
+      .line { stroke: #6e7681; }
+      .bar  { fill: #4493f8; }
+      .bar2 { fill: #db61a2; }
+    }
+  </style>
+  <rect class="bg" width="900" height="420" rx="6"/>
+  <text class="t" x="24" y="34" font-size="17" font-weight="600" text-anchor="start">Rung 4: six rules, and what holds them true</text>
+  <text class="m" x="24" y="56" font-size="12" font-weight="normal" text-anchor="start">The bridge keeps its OWN MAC. Nothing is written to the host, and nothing shares its address.</text>
+  <rect class="box" x="24" y="80" width="852" height="56" rx="5"/>
+  <text class="t" x="44" y="103" font-size="13" font-weight="600" text-anchor="start">outbound &#215;2</text>
+  <text class="c" x="44" y="123" font-size="12" font-weight="normal" text-anchor="start">ebtables -t nat POSTROUTING</text>
+  <text class="m" x="330" y="113" font-size="12" font-weight="normal" text-anchor="start">-s &lt;bridge MAC&gt; -o {port, bridge} &#8594; snat to the host's MAC</text>
+  <rect class="box" x="24" y="146" width="852" height="56" rx="5"/>
+  <text class="t" x="44" y="169" font-size="13" font-weight="600" text-anchor="start">ARP &#215;2</text>
+  <text class="c" x="44" y="189" font-size="12" font-weight="normal" text-anchor="start">arptables OUTPUT</text>
+  <text class="m" x="330" y="179" font-size="12" font-weight="normal" text-anchor="start">--opcode {request, reply} &#8594; mangle the sender to the host's MAC</text>
+  <rect class="box" x="24" y="212" width="852" height="56" rx="5"/>
+  <text class="t" x="44" y="235" font-size="13" font-weight="600" text-anchor="start">inbound &#215;2 per address</text>
+  <text class="c" x="44" y="255" font-size="12" font-weight="normal" text-anchor="start">ebtables -t nat PREROUTING</text>
+  <text class="m" x="330" y="245" font-size="12" font-weight="normal" text-anchor="start">-d &lt;host MAC&gt; --ip-dst &lt;an address this bridge holds&gt; &#8594; dnat back</text>
+  <rect class="hot" x="24" y="288" width="852" height="108" rx="5"/>
+  <text class="t" x="44" y="314" font-size="14" font-weight="600" text-anchor="start">The reconciler &#8212; every 10 s, in the sequence's own thread</text>
+  <text class="m" x="44" y="338" font-size="12" font-weight="normal" text-anchor="start">asks the KERNEL: which MAC the bridge wears, which addresses it holds, which of these rules are in the chains,</text>
+  <text class="m" x="44" y="358" font-size="12" font-weight="normal" text-anchor="start">whether the default route is there &#8212; and makes them agree. Nothing is remembered that can be asked.</text>
+  <text class="m" x="44" y="380" font-size="12" font-weight="normal" text-anchor="start">Because the boot re-randomises the bridge's MAC, dhclient renews, addresses appear, and the watchdog deletes the bridge.</text>
+</svg>

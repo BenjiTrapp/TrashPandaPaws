@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 402" width="900" height="402" role="img" aria-labelledby="t d">
+  <title id="t">The way out's ladder</title>
+  <desc id="d">Four rungs in cost order with the expected-value gate that opens each one.</desc>
+
+  <style>
+    .bg   { fill: #ffffff; }
+    .box  { fill: #f6f8fa; stroke: #d0d7de; }
+    .box2 { fill: #ffffff; stroke: #d0d7de; }
+    .hot  { fill: #fff8c5; stroke: #d4a72c; }
+    .t    { fill: #1f2328; font-family: system-ui, sans-serif; }
+    .m    { fill: #656d76; font-family: system-ui, sans-serif; }
+    .c    { fill: #1f2328; font-family: ui-monospace, monospace; }
+    .line { stroke: #8c959f; fill: none; }
+    .bar  { fill: #0969da; }
+    .bar2 { fill: #bf3989; }
+    @media (prefers-color-scheme: dark) {
+      .bg   { fill: #0d1117; }
+      .box  { fill: #161b22; stroke: #30363d; }
+      .box2 { fill: #0d1117; stroke: #30363d; }
+      .hot  { fill: #272115; stroke: #9e6a03; }
+      .t    { fill: #e6edf3; }
+      .m    { fill: #8b949e; }
+      .c    { fill: #e6edf3; }
+      .line { stroke: #6e7681; }
+      .bar  { fill: #4493f8; }
+      .bar2 { fill: #db61a2; }
+    }
+  </style>
+  <rect class="bg" width="900" height="402" rx="6"/>
+  <text class="t" x="24" y="34" font-size="17" font-weight="600" text-anchor="start">The ladder, in cost order</text>
+  <text class="m" x="24" y="56" font-size="12" font-weight="normal" text-anchor="start">ev = points &#215; p(success) &#8722; 33 &#215; p(detect)&#160;&#160;&#183;&#160;&#160;a rung opens when ev &gt; 0&#160;&#160;&#183;&#160;&#160;points = min(100, hours &#215; 5)</text>
+  <rect class="box" x="24" y="92" width="852" height="66" rx="5"/>
+  <text class="t" x="44" y="119" font-size="14" font-weight="600" text-anchor="start">Rung 2</text>
+  <text class="c" x="44" y="139" font-size="12" font-weight="normal" text-anchor="start">credential, gsocket, portal, proxy, rediscover</text>
+  <text class="t" x="300" y="119" font-size="12" font-weight="normal" text-anchor="start">p(success) 0.50&#160;&#160;&#183;&#160;&#160;p(detect) 0.35</text>
+  <rect class="bar" x="300" y="128" width="90" height="7" rx="3"/>
+  <rect class="bar2" x="300" y="140" width="63" height="7" rx="3"/>
+  <text class="t" x="540" y="119" font-size="13" font-weight="600" text-anchor="start">opens after 5 h dark</text>
+  <text class="m" x="540" y="139" font-size="12" font-weight="normal" text-anchor="start">25 points by then</text>
+  <rect class="box" x="24" y="170" width="852" height="66" rx="5"/>
+  <text class="t" x="44" y="197" font-size="14" font-weight="600" text-anchor="start">Rung 3</text>
+  <text class="c" x="44" y="217" font-size="12" font-weight="normal" text-anchor="start">radio</text>
+  <text class="t" x="300" y="197" font-size="12" font-weight="normal" text-anchor="start">p(success) 0.40&#160;&#160;&#183;&#160;&#160;p(detect) 0.50</text>
+  <rect class="bar" x="300" y="206" width="72" height="7" rx="3"/>
+  <rect class="bar2" x="300" y="218" width="90" height="7" rx="3"/>
+  <text class="t" x="540" y="197" font-size="13" font-weight="600" text-anchor="start">opens after 9 h dark</text>
+  <text class="m" x="540" y="217" font-size="12" font-weight="normal" text-anchor="start">45 points by then</text>
+  <rect class="hot" x="24" y="248" width="852" height="66" rx="5"/>
+  <text class="t" x="44" y="275" font-size="14" font-weight="600" text-anchor="start">Rung 4</text>
+  <text class="c" x="44" y="295" font-size="12" font-weight="normal" text-anchor="start">identity</text>
+  <text class="t" x="300" y="275" font-size="12" font-weight="normal" text-anchor="start">p(success) 0.50&#160;&#160;&#183;&#160;&#160;p(detect) 0.80</text>
+  <rect class="bar" x="300" y="284" width="90" height="7" rx="3"/>
+  <rect class="bar2" x="300" y="296" width="144" height="7" rx="3"/>
+  <text class="t" x="540" y="275" font-size="13" font-weight="600" text-anchor="start">opens after 11 h dark</text>
+  <text class="m" x="540" y="295" font-size="12" font-weight="normal" text-anchor="start">55 points by then</text>
+  <text class="t" x="730" y="275" font-size="12" font-weight="600" text-anchor="start">one-shot</text>
+  <text class="m" x="730" y="295" font-size="12" font-weight="normal" text-anchor="start">not reversible</text>
+  <text class="m" x="24" y="358" font-size="12" font-weight="normal" text-anchor="start">A louder rung never opens before a quieter one: the hours rise with p(detect), and that is the ordering, not a list.</text>
+  <text class="m" x="24" y="378" font-size="12" font-weight="normal" text-anchor="start">Evidence from the tap moves p(detect): 802.1X seen raises it, a portal the host answered lowers it.</text>
+</svg>
