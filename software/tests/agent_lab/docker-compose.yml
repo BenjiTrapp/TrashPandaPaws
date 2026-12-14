@@ -177,10 +177,14 @@ services:
       # and gains no row on a hit.
       - AGENT_DB_PATH=/data/raccoon-agent/agent.db
     volumes:
-      # The directory, not the file: the agent insists the key file is
-      # readable by its owner only, and a bind mount of a single file
-      # cannot carry that. Read-only, so the container cannot rewrite it.
-      - ${AGENT_SECRET_DIR:-./secrets}:/run/secrets:ro
+      # A named volume, not a host path. Measured: a mode-600 file owned
+      # by the host user cannot be read by uid 1000 inside the container,
+      # and the agent refuses a key file that is group- or world-readable
+      # (software/agent/secret.py:69) -- so a bind mount cannot satisfy
+      # both at once. tools/agent_lab.py fills this volume over stdin
+      # before the agent starts, so the key reaches no command line and
+      # no `docker inspect`. Read-only here: the agent only reads it.
+      - agent-secrets:/run/secrets:ro
     tmpfs:
       # Same reason as the team server's: root-owned by default, and this
       # image also runs as uid 1000.
@@ -194,6 +198,11 @@ services:
     networks:
       - c2-net
       - egress-net
+
+volumes:
+  # Holds exactly one file, written by the driver and removed with
+  # `down -v`. Nothing else in the lab mounts it.
+  agent-secrets:
 
 networks:
   # Carries the victim and the beacon's attacking side. Internal: the

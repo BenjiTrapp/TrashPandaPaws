@@ -458,6 +458,26 @@ class AgentImageTests(unittest.TestCase):
         for mount in key_mounts:
             self.assertTrue(str(mount).endswith(":ro"), mount)
 
+    def test_the_key_lives_in_a_volume_and_not_on_a_host_path(self):
+        # Measured: a mode-600 file owned by the host user cannot be read
+        # by uid 1000 inside the container, and the agent refuses a file
+        # that is group- or world-readable (secret.py:69). A host bind
+        # mount therefore cannot satisfy both at once. A named volume the
+        # driver fills can.
+        mounts = self.compose["services"]["agent"].get("volumes") or []
+        key_mounts = [str(m) for m in mounts if "secret" in str(m)]
+        for mount in key_mounts:
+            source = mount.split(":")[0]
+            self.assertFalse(source.startswith((".", "/", "$")), mount)
+        self.assertIn("agent-secrets", self.compose.get("volumes") or {})
+
+    def test_the_driver_loads_the_key_without_putting_it_on_a_command_line(self):
+        src = DRIVER.read_text()
+        self.assertIn("load_api_key", src)
+        # The key arrives on stdin. A value in argv is visible in `ps` to
+        # every user on the host, and in `docker inspect` afterwards.
+        self.assertNotRegex(src, r"AGENT_API_KEY\s*=\s*%s")
+
 
 class DriverTests(unittest.TestCase):
     """The driver, judged without running Docker."""
@@ -601,15 +621,14 @@ class CampaignTests(unittest.TestCase):
                         self.src.index("run_campaign("))
 
     def test_the_secret_directory_never_defaults_into_the_repository(self):
-        # The compose file resolves ${AGENT_SECRET_DIR:-./secrets}
-        # against its own directory, and Docker silently creates a
-        # missing bind-mount source. Left to the default, a run would
-        # drop an empty `secrets/` into the working tree.
-        env = self.driver.lab_environment()
-        self.assertIn("AGENT_SECRET_DIR", env)
-        path = Path(env["AGENT_SECRET_DIR"])
-        self.assertTrue(path.is_absolute(), path)
-        self.assertNotIn(REPO, path.parents)
+        # Was: AGENT_SECRET_DIR defaulted to ./secrets, which compose
+        # resolves against its own directory while Docker silently
+        # creates a missing bind-mount source -- a run would drop an
+        # empty `secrets/` into the working tree. Now there is no host
+        # path at all, and this pins that it stays that way.
+        text = LAB_COMPOSE.read_text()
+        self.assertNotIn("AGENT_SECRET_DIR", text)
+        self.assertNotIn("./secrets", text)
 
 
 class ObservationTests(unittest.TestCase):

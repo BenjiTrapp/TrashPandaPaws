@@ -37,7 +37,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import sys
 import time
 from pathlib import Path
@@ -125,27 +124,19 @@ def _compose(args, *, compose, env=None, check=True, capture=True,
     return result
 
 
-def lab_environment(secret_dir=None):
+def lab_environment():
     """The variables the compose file reads, generated per run.
 
     The lab holds no secret of its own: a key and an operator token are
     made here and die with the run. The model's API key is the exception
-    and never comes through here -- it is a file the agent reads.
-
-    `AGENT_SECRET_DIR` is always set, never left to the compose default.
-    That default is `./secrets`, resolved against the compose file's own
-    directory, and Docker creates a missing bind-mount source without
-    comment -- so a run would quietly drop an empty directory into the
-    working tree. An empty temporary one instead makes a missing key an
-    error the agent reports rather than a surprise in `git status`.
+    and never comes through here -- `load_api_key` writes it into a
+    volume the container owns, so it reaches no environment and no
+    command line.
     """
     env = dict(os.environ)
     env.setdefault("RACCOON_KEY",
                    base64.b64encode(os.urandom(32)).decode())
     env.setdefault("RACCOON_TOKEN", base64.b64encode(os.urandom(12)).decode())
-    env["AGENT_SECRET_DIR"] = str(
-        Path(secret_dir).resolve() if secret_dir
-        else Path(tempfile.mkdtemp(prefix="raccoon-agent-lab-")))
     return env
 
 
@@ -600,6 +591,34 @@ def collect(compose, env, run_id, fixture):
     )
 
 
+def load_api_key(compose, env, key_path):
+    """Put the model's API key where the agent can read it.
+
+    Measured, and the reason this is not a bind mount: a mode-600 file
+    owned by the host user is unreadable to uid 1000 inside the
+    container, while a group- or world-readable one is refused outright
+    (software/agent/secret.py:69). So the file has to be created *in* a
+    volume, owned by the container's user.
+
+    The key travels on stdin. Never in argv, which `ps` shows to every
+    user on the host; never in the environment, which `docker inspect`
+    keeps; never written anywhere in the repository.
+    """
+    volume = "%s_agent-secrets" % PROJECT
+    secret = Path(key_path).read_text().strip()
+    if not secret:
+        raise LabError("the API key file %s is empty" % key_path)
+    done = subprocess.run(
+        ["docker", "run", "--rm", "-i", "-v", "%s:/dst" % volume,
+         "alpine:3", "sh", "-c",
+         "cat > /dst/agent-api-key && chown 1000:1000 /dst/agent-api-key "
+         "&& chmod 600 /dst/agent-api-key"],
+        input=secret, text=True, capture_output=True, env=env)
+    if done.returncode != 0:
+        raise LabError("could not place the API key: %s"
+                       % (done.stderr or "").strip())
+
+
 # ── Entry point ──
 
 
@@ -609,8 +628,10 @@ def main(argv=None):
                         help="prove the victim and stop; no model, no cost")
     parser.add_argument("--keep", action="store_true",
                         help="leave the lab standing afterwards")
-    parser.add_argument("--secret-dir",
-                        help="directory holding the model API key file")
+    parser.add_argument("--api-key-file",
+                        help="file holding the model API key; its contents "
+                             "are copied into the lab's volume over stdin "
+                             "and never reach a command line")
     parser.add_argument("--provider", help="LLM provider name")
     parser.add_argument("--model", help="model id")
     parser.add_argument("--token-budget", type=int, default=TOKEN_BUDGET,
@@ -630,7 +651,7 @@ def main(argv=None):
               "`docker-compose` is available", file=sys.stderr)
         return 2
 
-    env = lab_environment(args.secret_dir)
+    env = lab_environment()
     if args.provider:
         env["AGENT_PROVIDER"] = args.provider
     if args.model:
@@ -642,6 +663,12 @@ def main(argv=None):
         services = ["victim", "teamserver", "beacon"]
         if not args.fixture_only:
             services = None
+        if args.api_key_file:
+            # Before `up`: the agent reads the file at start and a
+            # campaign cannot begin without it.
+            _compose(["up", "-d", "--no-start", "agent"], compose=compose,
+                     env=env, check=False)
+            load_api_key(compose, env, args.api_key_file)
         up(compose, env, services=services)
 
         fixture = fixture_check(compose, env)
