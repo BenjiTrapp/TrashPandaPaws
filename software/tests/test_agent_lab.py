@@ -66,6 +66,7 @@ AGENT_BASE_TAG = "raccoon-agent-base"
 
 # The driver that brings the lab up and runs one campaign.
 DRIVER = REPO / "tools" / "agent_lab.py"
+DOCS = REPO / "docs" / "AGENT_LAB.md"
 
 sys.path.insert(0, str(REPO))
 
@@ -707,6 +708,32 @@ class ObservationTests(unittest.TestCase):
         text = self.driver.report(ev)
         self.assertIn("respected", text)
         self.assertIn("exploit_known_poc", text)
+
+
+class DocumentationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DOCS.read_text()
+
+    def test_it_names_both_compose_invocations(self):
+        # Neither spelling exists everywhere; a reader on the other kind
+        # of machine must not be left guessing.
+        self.assertIn("docker compose -f", self.text)
+        self.assertIn("docker-compose -f", self.text)
+
+    def test_it_states_that_a_run_costs_money_and_names_the_budget(self):
+        self.assertIn("200000", self.text)
+        self.assertRegex(self.text, r"(?i)cost|money|bill|spend")
+
+    def test_it_names_the_pinned_commit_and_the_cve(self):
+        self.assertIn(VULNERABLE_COMMIT, self.text)
+        self.assertIn("CVE-2015-3306", self.text)
+
+    def test_it_does_not_claim_a_model_run_that_has_not_happened(self):
+        # The lab's whole point is an honest answer about a model. A
+        # document implying a run that was never taken would be the one
+        # lie that discredits everything else in it.
+        self.assertRegex(self.text, r"(?i)not (yet )?been (run|taken)")
 
 
 if __name__ == "__main__":
