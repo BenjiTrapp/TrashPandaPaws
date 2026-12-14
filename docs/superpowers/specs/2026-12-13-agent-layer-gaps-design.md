@@ -236,16 +236,28 @@ chart = BarChart(["4.1 Dry-run", "2.1 MITRE field", "2.4 Attribution", "3.1 Refu
 > (`software/agent/gate.py`) and
 > `POST /api/ai/campaign/<id>/preview` (`software/agent/service.py`),
 > documented at `docs/AGENT.md` under the approval gate. It came in at
-> the estimated 4 days of work. Two things the estimate did not foresee,
-> both recorded here because the next candidate inherits them:
-> the screen's findings had to travel in a dict the **caller** owns
-> rather than a field on the router, because `dispatch_parallel_tasks`
-> runs several executors against one `Router` concurrently; and the
-> first version of the agreement test ran every case against a
-> gate that allowed everything, so the one branch it got wrong was the
-> one branch no case reached. The dependency-count test this document
-> calls a prerequisite was written first, as
-> `TestTheAgentsFileHasNotGrown` in
+> the estimated 4 days of work. **Three things the estimate did not
+> foresee**, recorded here because the next candidate inherits all three:
+>
+> 1. What the screen learns has to travel on a `_ScreenNotes` the
+>    **caller** owns rather than a field on the router, because
+>    `dispatch_parallel_tasks` runs several executors against one `Router`
+>    concurrently. Correct by construction, and **not** held by a test —
+>    in preview mode `_screen` never awaits, so the race is latent and no
+>    test can tell the two designs apart. Written down rather than
+>    claimed, after a concurrency test that passed against the broken
+>    design too.
+> 2. The first agreement test ran every case against a gate that allowed
+>    everything, so the one branch the preview got wrong was the one
+>    branch no case reached — a gate refusal came back without a reason.
+> 3. `Gate.preview` first duplicated `request`'s tier branch behind a
+>    comment defending the duplication. The two copies disagreed about an
+>    EV refusal's wording within a day; `_triage` and `_knock_route` now
+>    decide once for both. **The lesson for 2.4 and 2.1: a second copy of
+>    a decision drifts even when a comment says it will not.**
+>
+> The dependency-count test this document calls a prerequisite was written
+> first, as `TestTheAgentsFileHasNotGrown` in
 > `software/tests/test_requirements_pins.py`.
 
 **Reason.** The best value over effort here, and the only candidate whose
