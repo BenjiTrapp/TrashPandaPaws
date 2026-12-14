@@ -52,6 +52,27 @@ class GateDecision(NamedTuple):
     override_decisive: bool = False
 
 
+class GatePreview(NamedTuple):
+    """What `request` would answer, worked out without asking it.
+
+    Not a `GateDecision`: a decision has been made and is on the record,
+    and this has not. The difference is `would_allow` being allowed to be
+    None, which is the honest answer in the two cases where the verdict
+    belongs to somebody who has not been asked -- supervised mode, where
+    an operator decides, and auto+pause, where the campaign would suspend.
+    A boolean would have to guess one of those, and guessing "refused"
+    reads as a refusal that never happened.
+    """
+    tier: int
+    # True when a real request would put something in front of an operator.
+    would_ask: bool
+    # None when nobody has been asked yet; see the class docstring.
+    would_allow: Optional[bool]
+    reason: str
+    # `_evaluate`'s dict, or None for the tiers that never reach it.
+    numbers: Optional[dict] = None
+
+
 class GatePauseRequested(ControlSignal):
     """Raised for a tier-2 action when unattended_behavior is "pause".
 
@@ -254,6 +275,61 @@ class Gate:
         return None
 
     # ── The decision ──
+
+    def preview(self, classification, *, p_success_override=None) -> GatePreview:
+        """Price an action without deciding one. Writes nothing, ever.
+
+        The tier branch below mirrors `request`'s deliberately rather than
+        calling it, because every path through `request` except the free
+        one writes a row -- `create_approval` for a knock, and an
+        already-decided row for "hard" and "skip" -- and a row is a record
+        of a decision that, here, nobody made. In supervised mode it would
+        be worse than untidy: `pending()` would offer the operator a card
+        for a command nothing has proposed.
+
+        The duplication is therefore the point, and it has a guard:
+        `TestPreviewSpendsNothing` asserts `_rows(conn) == []` for every
+        tier and every mode, and `TestThePreviewAgreesWithTheLiveRun` in
+        `test_agent_router.py` holds the two branches to the same verdict,
+        so a tier added to `request` and not to this one is caught.
+
+        `_evaluate` is shared, not copied: it is pure, so the numbers a
+        preview reports are the numbers the gate would use, down to the
+        detection count already spent.
+        """
+        tier = classification.tier
+        if tier == safety.TIER_FREE:
+            return GatePreview(tier, False, True, "no approval needed")
+        if tier == safety.TIER_HARD:
+            return GatePreview(
+                tier, False, False,
+                classification.reason or "irreversible action")
+        if tier != safety.TIER_KNOCK:
+            return GatePreview(tier, False, False,
+                               "unrecognised tier %r; refused" % (tier,))
+
+        if self.mode == "auto" and self.unattended_behavior == "skip":
+            return GatePreview(tier, False, False,
+                               "skipped: no operator is present")
+
+        numbers = self._evaluate(classification, p_success_override)
+        if self.mode == "auto" and self.unattended_behavior == "pause":
+            # request() raises GatePauseRequested at this point. A preview
+            # answers instead: the campaign would suspend and the operator
+            # would decide, so the verdict is not ours to report.
+            return GatePreview(tier, True, None,
+                               "the campaign would pause for the operator",
+                               numbers)
+        if self.mode == "auto":
+            allowed = numbers["ev"] > self.ev_threshold
+            return GatePreview(
+                tier, False, allowed,
+                "EV %.1f %s threshold %.1f"
+                % (numbers["ev"], "exceeds" if allowed else "is under",
+                   self.ev_threshold),
+                numbers)
+        return GatePreview(tier, True, None,
+                           "the operator would be asked", numbers)
 
     async def request(self, classification, *, p_success_override=None):
         tier = classification.tier

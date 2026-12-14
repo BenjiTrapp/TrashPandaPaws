@@ -1098,5 +1098,98 @@ class TestATierOneRefusalIsOnTheRecord(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(d.allowed)
         self.assertEqual(_rows(conn), [])
 
+
+# ── Preview: the numbers without the decision ──
+
+class TestPreviewSpendsNothing(unittest.TestCase):
+    """`preview` prices an action; `request` decides one.
+
+    The safety property is the absence of a row. `request` writes one for
+    every tier except free -- including the already-decided rows for
+    "hard" and "skip" -- because a decision has to be auditable. A preview
+    decides nothing, so a row would be a record of something that never
+    happened, and in supervised mode it would also be an invitation the
+    operator could answer for a command nobody proposed.
+
+    These assert on `_rows` rather than only on the verdict, for the same
+    reason the tier-1 and tier-3 tests above do.
+    """
+
+    def setUp(self):
+        self.conn, self.rid = _fresh_run()
+
+    def test_a_free_action_needs_no_approval(self):
+        p = _gate(self.conn, self.rid).preview(_cls(tier=safety.TIER_FREE))
+        self.assertTrue(p.would_allow)
+        self.assertFalse(p.would_ask)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_a_hard_action_is_refused_and_writes_no_row(self):
+        p = _gate(self.conn, self.rid).preview(
+            _cls(tier=safety.TIER_HARD, action_key="disk_wipe"))
+        self.assertFalse(p.would_allow)
+        self.assertFalse(p.would_ask)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_an_unrecognised_tier_is_refused_like_request_does(self):
+        p = _gate(self.conn, self.rid).preview(_cls(tier=99))
+        self.assertFalse(p.would_allow)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_a_knock_reports_the_numbers_the_gate_would_use(self):
+        g = _gate(self.conn, self.rid)
+        row = _cls()
+        p = g.preview(row)
+        self.assertEqual(p.numbers, g._evaluate(row, None))
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_the_ev_is_the_tables_arithmetic(self):
+        row = _cls(points=50, p_success=0.5, p_detect=0.7)
+        p = _gate(self.conn, self.rid).preview(row)
+        self.assertAlmostEqual(p.numbers["ev"], 50 * 0.5 - _R * 0.7)
+
+    def test_supervised_mode_does_not_wait_for_an_operator(self):
+        p = _gate(self.conn, self.rid, mode="supervised").preview(_cls())
+        self.assertTrue(p.would_ask)
+        # Nobody has answered, so there is no answer to report.
+        self.assertIsNone(p.would_allow)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_auto_pause_reports_instead_of_raising(self):
+        # request() raises GatePauseRequested here. A preview must not: it
+        # is a question about a command, not the command being proposed.
+        g = _gate(self.conn, self.rid, mode="auto", unattended_behavior="pause")
+        p = g.preview(_cls())
+        self.assertIsNone(p.would_allow)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_auto_skip_reports_the_skip(self):
+        g = _gate(self.conn, self.rid, mode="auto", unattended_behavior="skip")
+        p = g.preview(_cls())
+        self.assertFalse(p.would_allow)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_auto_decide_answers_from_the_ev(self):
+        g = _gate(self.conn, self.rid, mode="auto", unattended_behavior="decide")
+        rich = g.preview(_cls(points=500, p_success=0.9, p_detect=0.0))
+        poor = g.preview(_cls(points=1, p_success=0.1, p_detect=0.9))
+        self.assertTrue(rich.would_allow)
+        self.assertFalse(poor.would_allow)
+        self.assertEqual(_rows(self.conn), [])
+
+    def test_a_detection_moves_the_previewed_probability(self):
+        g = _gate(self.conn, self.rid)
+        before = g.preview(_cls()).numbers["p_detect_effective"]
+        g.note_detection("connection_reset")
+        after = g.preview(_cls()).numbers["p_detect_effective"]
+        self.assertGreater(after, before)
+
+    def test_previewing_does_not_spend_the_detection_budget(self):
+        g = _gate(self.conn, self.rid)
+        for _ in range(10):
+            g.preview(_cls())
+        self.assertEqual(g.detection_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
