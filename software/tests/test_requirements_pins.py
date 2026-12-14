@@ -125,5 +125,36 @@ class TestTheImplantsFileHasNotGrown(unittest.TestCase):
         self.assertEqual(names, self.EXPECTED)
 
 
+class TestTheAgentsFileHasNotGrown(unittest.TestCase):
+    """The agent's count, which until now nothing held.
+
+    The sibling above does this for the implant. For the agent it was
+    missing, and the gap is not where it looks: `test_agent_deployment.py`
+    reads this file in four tests and **none of them counts it**. The
+    nearest, `test_the_agent_declares_what_it_actually_imports`, is an
+    `assertIn` loop over the four names -- it proves they are *present*,
+    not that they are the *only* four -- and `test_requirements_pins.py`'s
+    own rules above constrain the *form* of a line, not how many lines
+    there are. So a fifth exact pin satisfied every test in the
+    repository, and the promise that the agent carries four dependencies
+    rested on the prose at the top of the file it is about.
+
+    That promise is worth a test of its own because the agent is the one
+    component with a standing reason to grow: it is where a vendor SDK, a
+    template engine or a crypto library would be reached for first, and
+    each of those arrives as one line that nothing would have noticed.
+    Adding a dependency stays allowed -- it just has to be done here, in
+    sight, rather than in passing.
+    """
+
+    EXPECTED = {"aiohttp", "croniter", "requests", "pyyaml"}
+
+    def test_the_same_four_distributions_and_no_more(self):
+        names = {re.split(r"[=<>~!]", line)[0].strip().lower()
+                 for line in _requirement_lines(
+                     "software/agent/requirements.txt")}
+        self.assertEqual(names, self.EXPECTED)
+
+
 if __name__ == "__main__":
     unittest.main()
