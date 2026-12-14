@@ -759,6 +759,39 @@ against a zero threshold, which `decide` would have allowed.
 
 `approval_timeout` (default 300 s) is how long a knock waits.
 
+### Asking what a command would do, without asking the gate
+
+`POST /api/ai/campaign/<id>/preview` takes `{"command", "beacon_id"?,
+"server_side"?}` and answers what `run_command` would answer — the tier,
+the risk-table row, the scope verdict, the expected value, and the
+command that would actually run after the scan limiter rewrote it —
+**without running it and without spending an approval**.
+
+It is the same screening, not a second opinion. `Router.preview_command`
+runs steps 1 to 6 of the router's order — metacharacters, scope,
+classification, the gate, the scan limiter, the route — and stops; only
+step 4 differs, where the gate is asked for a price instead of a
+decision. A preview that answered differently from the run it previews
+would be worse than none, so a test holds the two endings to the same
+verdict for every branch the screen has, and a second one asserts that
+the C2 saw nothing.
+
+What it spends is nothing: no approval row, no detection budget, no task.
+That matters most in a supervised run, where a row would put a card in
+your drawer for a command nobody proposed, and under `pause`, where a
+real request suspends the campaign — a preview reports that it *would*
+suspend rather than suspending.
+
+Three answers are three-valued rather than two. A free command is
+allowed, a refusal is refused, and `allowed: null` means the verdict is
+not the agent's to report: in supervised mode you would be asked, and
+under `pause` the campaign would stop and wait. Reporting "refused" there
+would read as a refusal that never happened.
+
+It is a route and not a tool. The executor's tool list is pinned by name,
+and a new tool is a new thing the model plans around; this answers your
+question, not the model's.
+
 ---
 
 ## Budgets and what they cost

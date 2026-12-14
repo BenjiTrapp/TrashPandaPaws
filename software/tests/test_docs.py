@@ -245,6 +245,47 @@ class TestTheBudgetDefaultsAreStatedCorrectly(_DocCase):
                      "the approval timeout default")
 
 
+class TestThePreviewIsDocumented(unittest.TestCase):
+    """The preview's whole point is what it does *not* spend.
+
+    An operator who believes a preview costs an approval will not use it
+    in a supervised run, which is exactly the run it helps most. So the
+    page has to say both halves: the route, and that asking costs nothing.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = AGENT_DOC.read_text()
+
+    def test_the_route_is_named(self):
+        self.assertIn("`POST /api/ai/campaign/<id>/preview`", self.doc)
+
+    def test_the_page_says_it_spends_no_approval(self):
+        flat = " ".join(self.doc.split()).lower()
+        self.assertIn("without spending an approval", flat)
+
+    def test_the_page_says_it_does_not_run_the_command(self):
+        flat = " ".join(self.doc.split()).lower()
+        self.assertIn("without running it", flat)
+
+    def test_the_page_explains_the_third_value(self):
+        # allowed: null is the one shape an operator will misread, so the
+        # page has to name it rather than leave it to the JSON.
+        self.assertIn("`allowed: null`", self.doc)
+
+    def test_the_route_is_a_verb_the_proxy_forwards(self):
+        # The C2 proxy forwards GET and POST only.
+        self.assertNotIn("DELETE /api/ai/campaign/<id>/preview", self.doc)
+        self.assertNotIn("PUT /api/ai/campaign/<id>/preview", self.doc)
+
+    def test_the_service_really_serves_what_the_page_promises(self):
+        # The page is not evidence on its own: the route has to exist.
+        source = (Path(__file__).resolve().parent.parent
+                  / "agent" / "service.py").read_text()
+        self.assertIn('/preview"', source)
+        self.assertIn("service.preview_command", source)
+
+
 class TestTheFiguresExist(unittest.TestCase):
     """A broken image is a broken promise in a document about evidence."""
 
