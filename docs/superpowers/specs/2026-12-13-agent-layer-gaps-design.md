@@ -460,7 +460,12 @@ cannot drift silently.
 
 ### 3.1 — Refusal codes beside the refusal text
 
-**Verdict: ADAPT.** Fourth; needs 4.1 to be worth most of its value.
+**Verdict: ADAPT.** Fourth; needs 4.1. **Built on 2026-12-14** —
+`REFUSAL_CODES` in `software/agent/executor/__init__.py`, twelve codes
+across the eleven refusal sites in `software/agent/executor/router.py`,
+and `CommandPreview.refusal_code`. Two of the twelve are provably
+unreachable (step-6 guards covered by steps 1 and 2) and a test pins both
+covers.
 
 **Reason.** Today a refusal is prose. `software/agent/scope.py:190-191`
 `_HINT`, `software/agent/gate.py:309-328` `_refuse_hard`, and
@@ -719,7 +724,7 @@ must not turn it on.
 
 ```openui-lang
 root = Stack([steps, note])
-steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. Depends on nothing. Best value over effort, and its mechanism is entirely this repository's own."}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1649. Precondition for 2.1. Five columns, each three edits; ends by deleting or rewriting five artefacts, including a GAPS assertion no doc edit can satisfy."}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4: a technique on a finding with no task or phase cannot be placed in the run."}, {title: "Refusal codes (3.1)", markdown: "5 days. Needs 4.1 to be worth most of its value: a preview that returns a code beats one that returns prose."}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\"."}, {title: "OS-level scope rules (1.5)", markdown: "14 days, off by default. Collides with promise 5 by a named test and with promise 4 by design only. Revisit only if the agent ever opens its own sockets."}], "column")
+steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1649. Precondition for 2.1. Five columns, each three edits; ends by deleting or rewriting five artefacts, including a GAPS assertion no doc edit can satisfy."}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4: a technique on a finding with no task or phase cannot be placed in the run."}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\"."}, {title: "OS-level scope rules (1.5)", markdown: "14 days, off by default. Collides with promise 5 by a named test and with promise 4 by design only. Revisit only if the agent ever opens its own sockets."}], "column")
 note = Callout("Total for the first four: 22 days. 4.1 and 2.4 share no files, so they can run in parallel; 2.1 and 3.1 each wait on one of them.", "info", "Scope of the first run")
 ```
 

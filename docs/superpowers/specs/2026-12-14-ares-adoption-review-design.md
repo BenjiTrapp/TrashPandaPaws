@@ -5,8 +5,8 @@
 [ARES](https://github.com/Mafifrizi/ARES) belong in this repository's
 autonomous agent layer (`software/agent/`), with the evidence each
 verdict rests on
-**Status:** one candidate (4.1) is built, and one prerequisite test the
-evaluation found for itself; the rest are sequenced at the end
+**Status:** two candidates (4.1, 3.1) are built, and one prerequisite
+test the evaluation found for itself; the rest are sequenced at the end
 
 ---
 
@@ -1063,7 +1063,23 @@ assertion is unsatisfiable by documentation.
 ### 3.1 — The error taxonomy as a refusal vocabulary
 
 **Verdict: ADAPT. Take the shape, not the code, not the mechanism.**
-Fourth in the sequence; needs 4.1, which is built.
+**Built on 2026-12-14.**
+
+> `REFUSAL_CODES` and the required `code` argument to `blocked()`
+> (`software/agent/executor/__init__.py`), twelve codes threaded through
+> the eleven refusal sites in `software/agent/executor/router.py` —
+> `_route_problem` now returns three of them rather than one reason —
+> and `CommandPreview.refusal_code`, so a previewed refusal counts in the
+> same category as a real one. Documented in `docs/AGENT.md` with a test
+> binding the table to the tuple in both directions.
+>
+> **Two of the twelve cannot be produced**, and writing the reachability
+> test is what found it: `unsplittable` and `empty-command` guard step 6
+> and are covered earlier — step 1 tokenises with the same parser the
+> split would use, and a command that splits to nothing names no target,
+> so step 2 refuses it as `out-of-scope`. The guards stay and a test pins
+> both covers, so the day a cover moves it goes red rather than the guard
+> quietly becoming reachable.
 
 **Reason.** `ares/core/errors.py` is the most portable artefact in ARES —
 553 stdlib-only lines, ≈96% declarations and data. And the mechanism is
@@ -1468,8 +1484,8 @@ exactly four distributions (`TestTheAgentsFileHasNotGrown`).
 
 ```openui-lang
 root = Stack([steps, note])
-steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1682. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and the beacon holds a stdlib copy, so a field moves on both sides or promise 3 breaks.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. Needs 4.1, which is done. A closed vocabulary as data on the refusal the model already reads.", status: "todo"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
-note = Callout("4.1 is built. The next item is 2.4, and 3.1 is the only one of the rest whose dependency is already satisfied.", "info", "Where this stands")
+steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1682. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and the beacon holds a stdlib copy, so a field moves on both sides or promise 3 breaks.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
+note = Callout("4.1 and 3.1 are built. 2.4 is next and is the precondition for the remaining two.", "info", "Where this stands")
 ```
 
 ### What comes first, and why
@@ -1483,8 +1499,9 @@ the tree, and it is the precondition for 2.1 and a soft one for 3.2 and
 (`test_docs.py:5538`) cannot be satisfied by editing documentation and
 must be rewritten — so do it while that mechanism is fresh.
 
-**3.1 can run in parallel.** Its only dependency, 4.1, is satisfied, and
-it touches none of 2.4's files except the store.
+**3.1 is done.** Its only dependency, 4.1, was satisfied, and it touched
+none of 2.4's files. **The next item is 2.4, and it is now the only
+unblocked one.**
 
 ### What builds on it
 
