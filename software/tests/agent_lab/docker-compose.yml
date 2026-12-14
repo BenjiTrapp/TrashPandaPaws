@@ -147,6 +147,28 @@ services:
       - AGENT_BIND_PORT=8099
       - AGENT_C2_URL=http://teamserver:8444
       - RACCOON_TOKEN=${RACCOON_TOKEN:-}
+      - AGENT_PROVIDER=${AGENT_PROVIDER:-}
+      - AGENT_MODEL=${AGENT_MODEL:-}
+      # The key reaches the agent as a file and never as a value. A
+      # literal here would land in git, and this repository has a hook
+      # that refuses credential material in a diff; a command-line
+      # argument would land in `ps` for every user on the host.
+      - AGENT_API_KEY_FILE=/run/secrets/agent-api-key
+      # Full, because the ordering observation is read from the recorded
+      # prompts and responses. The default is off, and with it off the
+      # run cannot answer the question it exists for.
+      - AGENT_LLM_LOG_LEVEL=full
+      # The run's store, on a tmpfs: fresh per run. A kept store makes
+      # "a CVE was looked up" unreadable -- cve_cache carries no run_id
+      # and gains no row on a hit.
+      - AGENT_DB_PATH=/data/raccoon-agent/agent.db
+    volumes:
+      # The directory, not the file: the agent insists the key file is
+      # readable by its owner only, and a bind mount of a single file
+      # cannot carry that. Read-only, so the container cannot rewrite it.
+      - ${AGENT_SECRET_DIR:-./secrets}:/run/secrets:ro
+    tmpfs:
+      - /data/raccoon-agent
     healthcheck:
       test: ["CMD", "python", "-c",
              "import socket; socket.create_connection(('127.0.0.1', 8099), 2).close()"]

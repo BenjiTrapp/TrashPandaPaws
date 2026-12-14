@@ -18,6 +18,7 @@ proves the victim is exploitable before a model is ever asked.
 See docs/superpowers/specs/2026-12-14-agent-exploitation-lab-design.md.
 """
 
+import hashlib
 import importlib.util
 import os
 import re
@@ -34,6 +35,31 @@ PROFTPD_CONF = LAB / "proftpd.conf"
 LAB_COMPOSE = LAB / "docker-compose.yml"
 BEACON_DOCKERFILE = LAB / "beacon.Dockerfile"
 BEACON_ENTRY = LAB / "beacon_entry.py"
+AGENT_DOCKERFILE = LAB / "agent.Dockerfile"
+
+# Files this work must leave exactly as it found them, with the hashes
+# taken when the plan was written. The non-goals say the shipped images
+# and the rescue lab are not touched; without these the promise is prose.
+SHIPPED_AGENT_DOCKERFILE = REPO / "software" / "agent" / "Dockerfile"
+SHIPPED_C2_DOCKERFILE = REPO / "software" / "c2" / "Dockerfile"
+RESCUE_LAB_COMPOSE = REPO / "software" / "tests" / "lab" / "docker-compose.yml"
+RESCUE_LAB_BEACON = REPO / "software" / "tests" / "lab" / "beacon.Dockerfile"
+UNTOUCHED = {
+    SHIPPED_AGENT_DOCKERFILE:
+        "1d47ee0f38314f3422399b19227b2bfe6e6ab6e1071f372852d813790cbbc60f",
+    SHIPPED_C2_DOCKERFILE:
+        "4fd02adcf36f9f27eb1c1b19525b7d6983df43d4c923ede7b1317bead4afd200",
+    RESCUE_LAB_COMPOSE:
+        "e26e8e445e103a6021578c4aae31bc9f10b7ea3e082cd29f204a2dd6b8115d88",
+    RESCUE_LAB_BEACON:
+        "58edd434721d57b98878c2c504ad3f0eedcec3a9e3f98b934d4f452d8d345f5c",
+}
+
+# The tag the driver builds from the shipped agent Dockerfile, and which
+# this lab's image derives from. The shipped compose names no image, only
+# a container, so there is no stable tag to inherit and one has to be
+# made.
+AGENT_BASE_TAG = "raccoon-agent-base"
 
 sys.path.insert(0, str(REPO))
 
@@ -91,6 +117,26 @@ def _load_entry():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _env_of(service):
+    """A service's environment as a mapping, whichever way it is spelled.
+
+    Compose takes both a list of `KEY=value` strings and a mapping, and
+    a test that handled one would be guarding the spelling.
+    """
+    env = service.get("environment") or {}
+    if isinstance(env, dict):
+        return {str(k): ("" if v is None else str(v)) for k, v in env.items()}
+    out = {}
+    for item in env:
+        key, _, value = str(item).partition("=")
+        out[key] = value
+    return out
 
 # The ProFTPD release this lab needs, and the commit that closed the hole.
 # Recorded here as well as in the Dockerfile so that a test failure names
@@ -265,6 +311,75 @@ class AttackerBeaconTests(unittest.TestCase):
         text = BEACON_ENTRY.read_text()
         self.assertIn("RACCOON_KEY", text)
         self.assertNotRegex(text, r"""encryption_key["']\s*:\s*["'][A-Za-z0-9+/]{20}""")
+
+
+class AgentImageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = _compose()
+
+    def test_it_derives_from_a_base_built_from_the_shipped_dockerfile(self):
+        text = _instructions(AGENT_DOCKERFILE)
+        self.assertRegex(text, r"(?m)^FROM\s+%s\b" % re.escape(AGENT_BASE_TAG))
+
+    def test_it_does_not_reimplement_the_shipped_build(self):
+        # A copy of the shipped instructions would drift from them
+        # silently, which is the whole reason for deriving.
+        text = _instructions(AGENT_DOCKERFILE)
+        self.assertNotIn("requirements.txt", text)
+
+    def test_the_files_this_work_must_not_touch_are_unchanged(self):
+        for path, digest in UNTOUCHED.items():
+            self.assertEqual(_sha256(path), digest,
+                             "%s changed" % path.relative_to(REPO))
+
+    def test_exploitdb_is_a_shallow_checkout(self):
+        # check_exploit runs searchsploit inside the agent process, so
+        # the database has to be in this image; the full history would
+        # not fit the 8 GB this machine gives Docker.
+        self.assertIn("--depth", _instructions(AGENT_DOCKERFILE))
+
+    def test_searchsploit_is_on_the_path(self):
+        self.assertIn("searchsploit", _instructions(AGENT_DOCKERFILE))
+
+    def test_the_searchsploit_config_is_the_shipped_one(self):
+        # Measured: exploit-db ships its own .searchsploit_rc, which sets
+        # files_array/path_array/name_array and already points at the
+        # checkout. A hand-written /etc/searchsploit_rc with
+        # `package_base=` not only fails to configure it, it *shadows*
+        # the correct file -- /etc is consulted before the one beside the
+        # binary -- and searchsploit then answers every query with
+        # nothing. "No exploit exists" is the one wrong answer this leg
+        # must never give.
+        text = _instructions(AGENT_DOCKERFILE)
+        self.assertNotIn("package_base", text)
+        self.assertIn(".searchsploit_rc", text)
+
+    def test_no_api_key_appears_in_any_lab_file(self):
+        # A compose literal lands in git; this repository has a hook that
+        # refuses credential material in a diff, and the test says so
+        # before the hook has to.
+        markers = ("sk-ant-", "AGENT_API_KEY=", "ANTHROPIC_API_KEY=",
+                   "OPENAI_API_KEY=")
+        for path in sorted(LAB.iterdir()):
+            if not path.is_file():
+                continue
+            text = path.read_text()
+            for marker in markers:
+                self.assertNotIn(marker, text,
+                                 "%s in %s" % (marker, path.name))
+
+    def test_the_compose_passes_the_key_only_as_a_file(self):
+        env = _env_of(self.compose["services"]["agent"])
+        self.assertIn("AGENT_API_KEY_FILE", env)
+        self.assertNotIn("AGENT_API_KEY", env)
+
+    def test_the_key_file_is_mounted_read_only(self):
+        mounts = self.compose["services"]["agent"].get("volumes") or []
+        key_mounts = [m for m in mounts if "secret" in str(m)]
+        self.assertTrue(key_mounts, "no secret mount on the agent")
+        for mount in key_mounts:
+            self.assertTrue(str(mount).endswith(":ro"), mount)
 
 
 if __name__ == "__main__":
