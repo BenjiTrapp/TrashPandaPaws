@@ -4053,7 +4053,19 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
                 ("about **4 µs** per decision", "4.2 µs per decision"),
                 ("**0.49–3.34 seconds**", "0.49 s to 3.34 s"),
                 ("**eleven of twelve**", "accepted eleven of twelve"),
-                ("**nine of twelve**", "nine of twelve")):
+                ("**nine of twelve**", "nine of twelve"),
+                # **What shipped and the design did not foresee.** Rung
+                # 4's three phases became four: a reconciler, because
+                # everything the rung buys lives in kernel state other
+                # things on the same device change. A design that still
+                # described three would send the next reader looking for
+                # a component that is not there -- and this branch's
+                # rule is that a claim a measurement overtakes is
+                # corrected in the branch, not quietly dropped.
+                ("asks the **kernel**", "a trigger turned out to need "
+                                         "a keeper"),
+                ("seven scenarios", "runs seven scenarios against a real "
+                                    "kernel")):
             with self.subTest(claim=on_the_page):
                 self.present(on_the_page, "a measurement the design took")
                 self.assertIn(" ".join(in_the_design.split()).lower(), design,
@@ -4330,7 +4342,7 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("**what *is* watched, on every commit:**",
                    "drives this component through discovery",
                    "what the real-kernel lab covers")
-        self.claim("six scenarios, and **each one is a defect",
+        self.claim("seven scenarios, and **each one is a defect",
                    "an operator's rules standing",
                    "which defects the lab's scenarios stand for")
         self.claim("the key is the host's mac and the rule's shape",

@@ -353,6 +353,34 @@ bridge to separate the two at L2 took the host off the network entirely,
 measured at 100% packet loss.) It ships `enabled: false`
 (`configs/raccoon.yaml:15-18`) and is started as a component of `main.py`.
 
+**And a trigger turned out to need a keeper, which this design did not
+foresee.** Three phases were the whole of it here; what shipped has a
+fourth. Everything rung 4 buys lives in kernel state that *other things
+on the same device change* — this project's own
+`raccoon-macspoof.service` re-randomises both member MACs at every boot,
+`dhclient` leaves a daemon that renews onto another address,
+`watchdog.restart_bridge` deletes the bridge outright, and an operator
+or DHCP gives the bridge an address after the rules went in. Each of
+those was measured as a separate defect over four review rounds, and
+each was the same one: nothing looked again. So the sequence's own
+thread now reconciles every ten seconds — it asks the kernel which MAC
+the bridge wears, which addresses it holds, which of this rung's rules
+are in the chains and whether the default route is there, and makes them
+agree, remembering nothing it can ask. `status` reports that reading
+rather than a memory. See `docs/WAY_OUT.md`.
+
+**And the measurements that found all of it are now a job.** Every one of
+this rung's serious defects was found by hand, with `veth` pairs, three
+namespaces and a real DHCP server, and then nothing kept measuring it.
+`tools/way_out_lab.py` runs seven scenarios against a real kernel in a
+container it starts itself, each one a defect this rung has actually had,
+and the `way_out` job in `.github/workflows/ci.yml` runs them on every
+commit. Two of the scenarios were written from findings and both fail on
+the code as it was before them, measured. What the lab cannot answer is
+the switch: no 802.1X supplicant, no port security, no DHCP snooping
+with MAC verification, no boot of the real image — stated as such at the
+head of the rung's section on the operator page.
+
 So rung 4 is **a trigger, not an implementation**. The predecessor design
 ruled a NAC verb out because *"a cross-process trigger is a mechanism this
 repository does not have"* — this project introduces exactly that mechanism

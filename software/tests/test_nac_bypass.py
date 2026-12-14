@@ -3733,6 +3733,134 @@ class TestThePhaseIsWhatTheKernelAgreesTo(unittest.TestCase):
 
 
 
+class TestWhatADeleteSpecAndALeaseMustSurvive(unittest.TestCase):
+    """Five behaviours whose mutations survived 197 tests.
+
+    None of them is exotic: a printed rule with counters, a truncated
+    line, the netmask a lease carries, an address a lease must not
+    carry, and a loop told to stop without its event.
+    """
+
+    def test_a_printed_rule_with_counters_still_becomes_a_spec(self):
+        # `ebtables -L --Lc` appends `, pcnt = N -- bcnt = N`, and a
+        # version that prints counters by default would hand that to
+        # `-D`, which refuses the whole rule.
+        from software.nac_bypass import NACBypass
+
+        spec = NACBypass._delete_spec(
+            "-p IPv4 -d aa:bb:cc:dd:ee:ff -i eth0 --ip-dst 10.0.0.1 "
+            "-j dnat --to-dst 00:11:22:33:44:55 --dnat-target ACCEPT, "
+            "pcnt = 9 -- bcnt = 756")
+        self.assertEqual(
+            spec,
+            "-p IPv4 -d aa:bb:cc:dd:ee:ff -i eth0 --ip-dst 10.0.0.1 "
+            "-j dnat --to-destination 00:11:22:33:44:55",
+            "a counter suffix reached the delete spec, so the rule "
+            "would not come out")
+
+    def test_a_line_with_nothing_after_its_chain_is_no_spec(self):
+        from software.nac_bypass import NACBypass
+
+        self.assertEqual(NACBypass._delete_spec("-A OUTPUT"), "")
+
+    def test_a_truncated_line_is_not_handed_to_the_tool(self):
+        # An empty spec would make `arptables -D OUTPUT` with no rule at
+        # all, which deletes by rule *number* on some versions.
+        from software import nac_bypass as nac_mod
+
+        nac = _make_nac()
+        nac.victim_mac = "aa:bb:cc:dd:ee:ff"
+        ran = []
+        # A real printed line whose spec comes out empty: `arptables -S`
+        # has been seen to print a bare chain line, and the shape test
+        # above it matches on tokens that line does not carry -- so this
+        # drives `_delete_spec` itself rather than patching it.
+        printed = ("-A OUTPUT -j mangle -o br0 --opcode 1 "
+                   "--mangle-mac-s aa:bb:cc:dd:ee:ff\n")
+        with patch.object(nac_mod, "_run", lambda c, *a, **k: _completed(
+                stdout=printed if c.endswith("-S OUTPUT") else "")), \
+                patch.object(type(nac), "_delete_spec",
+                             staticmethod(lambda _line: "")), \
+                patch.object(nac_mod, "_run_quiet",
+                             lambda c, *a, **k: ran.append(c) or True):
+            nac._sweep_own_rules()
+        self.assertEqual(ran, [],
+                         "a delete with no rule was run: %r" % (ran,))
+
+    def test_the_lease_carries_its_own_netmask(self):
+        """A /16 segment read as /24 is an address with the wrong prefix.
+
+        `configure_network` writes `ip addr replace <addr>/<prefix>`, so
+        a prefix this function invents puts a wrong on-link route on an
+        802.1X port -- and the inbound pair is then for an address the
+        bridge holds under a mask nobody on the segment uses.
+        """
+        from software import nac_bypass as nac_mod
+
+        with tempfile.NamedTemporaryFile("w", suffix=".leases",
+                                         delete=False) as handle:
+            handle.write(
+                "lease {\n  fixed-address 10.20.9.10;\n"
+                "  option subnet-mask 255.255.0.0;\n"
+                "  option routers 10.20.0.1;\n}\n")
+            path = handle.name
+        self.addCleanup(os.unlink, path)
+        self.assertEqual(nac_mod._lease_fields(path),
+                         ("10.20.9.10", 16, "10.20.0.1"))
+
+    def test_a_lease_naming_nonsense_names_no_address(self):
+        # Checked against ASCII digits rather than `str.isdigit`, which
+        # answers True for Unicode digits -- so a fullwidth address
+        # would otherwise reach `ip addr replace`.
+        from software import nac_bypass as nac_mod
+
+        for bad in ("not-an-address", "999.1.1.1", "\uff11\uff12\uff17.0.0.1"):
+            with self.subTest(bad):
+                with tempfile.NamedTemporaryFile("w", suffix=".leases",
+                                                 delete=False) as handle:
+                    handle.write("lease {\n  fixed-address %s;\n"
+                                 "  option routers 10.20.0.1;\n}\n" % bad)
+                    path = handle.name
+                self.addCleanup(os.unlink, path)
+                address, _prefix, router = nac_mod._lease_fields(path)
+                self.assertEqual(
+                    address, "",
+                    "%r was taken as an address, and the caller treats "
+                    "a non-empty answer as a lease" % bad)
+                self.assertEqual(router, "10.20.0.1",
+                                 "each field is refused on its own")
+
+    def test_a_loop_stopped_without_its_event_still_stops(self):
+        """`stop()` sets both; a caller that sets one is the open case.
+
+        The flag is the thing every other loop in this file reads, and
+        a reconciler that kept writing rules after it went down would be
+        doing so against a teardown.
+        """
+        nac = _make_nac()
+        passes = []
+
+        def one_pass():
+            passes.append(1)
+            nac._running = False        # and nothing touches `_stopped`
+            if len(passes) > 4:
+                # **A bound, so the test ends either way.** Without it a
+                # loop that ignores the flag spins for ever and the run
+                # reports no verdict instead of a failure -- which is a
+                # test that cannot fail, told apart from one that cannot
+                # pass only by a stopwatch.
+                nac._stopped.set()
+            return []
+
+        with patch.object(type(nac), "reconcile", lambda _s: one_pass()), \
+                patch.object(nac, "_stopped", _ImmediateEvent()):
+            nac._hold_the_rung()
+        self.assertEqual(
+            len(passes), 1,
+            "the loop went on after `_running` went down: %d pass(es)"
+            % len(passes))
+
+
 class TestThreeGuardsTheMassDeletionTook(unittest.TestCase):
     """Restored after round 63 measured all three mutations surviving.
 
@@ -3944,6 +4072,9 @@ class TestTheReconciler(unittest.TestCase):
         self.assertEqual(state["covered"], ["10.20.9.10"])
         self.assertEqual(state["uncovered"], [])
         self.assertEqual(state["rules"], 6)
+        self.assertTrue(state["route"],
+                        "a healthy rung does not report its own default "
+                        "route as present: %r" % (state,))
 
     def test_the_four_rewrite_rules_are_put_back_when_a_chain_is_flushed(
             self):
@@ -4036,6 +4167,72 @@ class TestTheReconciler(unittest.TestCase):
                         "%r" % (did,))
         self.assertIn("repaired nothing", " ".join(logs.output))
         self.assertFalse(nac.status["intact"])
+
+    def test_a_pass_that_could_not_read_everything_says_so_in_status(self):
+        """The lie C2 was about, inside the fix for H6.
+
+        Both early returns moved `checked` and left `_chains_seen`,
+        `_covered` and `_route_present` as the *previous* pass had found
+        them -- so a bridge that had just been deleted read `intact:
+        true` with a timestamp saying it had been checked this second.
+        Measured against the real object with `_bridge_mac` answering
+        None before this: `intact=True chains={POSTROUTING: 2,
+        PREROUTING: 2, OUTPUT: 2}`.
+        """
+        for label, how in (
+                ("the bridge is gone",
+                 dict(bridge_mac=None, addresses=[],
+                      pairs=["10.20.9.10"])),
+                ("its addresses cannot be read",
+                 dict(readable=False, pairs=["10.20.9.10"]))):
+            with self.subTest(label):
+                nac, _ran, state = self._active(**how)
+                # A healthy pass first, so there is a reading to go
+                # stale: without one this test passes on an object that
+                # never had anything to report.
+                with patch.object(type(nac), "_bridge_mac",
+                                  lambda _s: _BRIDGE_OWN_MAC), \
+                        patch.object(type(nac), "_bridge_addresses",
+                                     lambda _s: ["10.20.9.10"]):
+                    nac.reconcile()
+                self.assertTrue(nac.status["intact"],
+                                "the healthy pass did not read as whole, "
+                                "so this test proves nothing")
+                was = nac.status["checked"]
+
+                # **The chains change between the passes**, so that
+                # "this pass's counts" and "the last pass's counts" are
+                # different numbers: with the same listing either way,
+                # a pass that reported a memory would be
+                # indistinguishable from one that read.
+                state["pairs"] = []
+                nac.reconcile()
+                said = nac.status
+                self.assertFalse(
+                    said["intact"],
+                    "a pass that could not read the device reports the "
+                    "last pass's verdict as this one's: %r" % (said,))
+                self.assertEqual(said["covered"], [],
+                                 "an address is reported as covered by a "
+                                 "pass that could not look: %r" % (said,))
+                self.assertNotEqual(
+                    said["checked"], was,
+                    "the pass did not record that it looked at all")
+                # **And what it reports is this pass's.** The chains
+                # *were* read, so their counts are true; the route was
+                # not, so it may not be carried over from the pass
+                # before.
+                self.assertEqual(
+                    said["chains"],
+                    {"ebtables nat POSTROUTING": 2,
+                     "ebtables nat PREROUTING": 0,
+                     "arptables OUTPUT": 2},
+                    "the chain counts are the last pass's and not this "
+                    "one's: %r" % (said,))
+                self.assertFalse(
+                    said["route"],
+                    "a pass that could not read the device reports the "
+                    "last pass's route as present: %r" % (said,))
 
     def test_addresses_that_cannot_be_read_are_not_an_empty_bridge(self):
         # The same ruling one step in: the device is there and its
