@@ -336,23 +336,25 @@ class Gate:
     def preview(self, classification, *, p_success_override=None) -> GatePreview:
         """Price an action without deciding one. Writes nothing, ever.
 
-        The tier branch below mirrors `request`'s deliberately rather than
-        calling it, because every path through `request` except the free
-        one writes a row -- `create_approval` for a knock, and an
+        Why this is not `request`: every path through `request` except the
+        free one writes a row -- `create_approval` for a knock, and an
         already-decided row for "hard" and "skip" -- and a row is a record
         of a decision that, here, nobody made. In supervised mode it would
         be worse than untidy: `pending()` would offer the operator a card
         for a command nothing has proposed.
 
-        The duplication is therefore the point, and it has a guard:
+        Which ending applies is not decided here. `_triage` and
+        `_knock_route` answer that for both methods, so the two cannot
+        disagree about a tier or a mode; `_evaluate` and `_ev_verdict` are
+        shared too, so a previewed EV is the EV the gate would use, down
+        to the detection count already spent and the sentence explaining
+        it. What differs is only the doing: this method reports, `request`
+        writes, raises or waits.
+
         `TestPreviewSpendsNothing` asserts `_rows(conn) == []` for every
         tier and every mode, and `TestThePreviewAgreesWithTheLiveRun` in
-        `test_agent_router.py` holds the two branches to the same verdict,
-        so a tier added to `request` and not to this one is caught.
-
-        `_evaluate` is shared, not copied: it is pure, so the numbers a
-        preview reports are the numbers the gate would use, down to the
-        detection count already spent.
+        `test_agent_router.py` holds the two endings to the same verdict
+        and the same reason.
         """
         tier = classification.tier
         triage = self._triage(classification)
