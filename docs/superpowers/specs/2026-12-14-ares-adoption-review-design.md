@@ -1201,10 +1201,7 @@ and ask.
 > `_knock_route` and `GatePreview` (`software/agent/gate.py`), and
 > `POST /api/ai/campaign/<id>/preview`
 > (`software/agent/service.py`), documented in `docs/AGENT.md` under the
-> approval gate. **The estimate is not claimed as met:** the commits run
-> from `105ce40` to `3d1bd36` on one day, and nothing records engineer-days,
-> so "4 days" stays an estimate for a human implementer rather than a
-> measurement.
+> approval gate.
 
 **Reason.** The best value over effort, and the only candidate whose
 mechanism is entirely this repository's own. There was **no preview at
@@ -1244,6 +1241,11 @@ none it breaks. `docs/AGENT.md:1670` — the executor is not told the C2
 host's platform — becomes visible in a preview. `docs/AGENT.md:1668` —
 the model may override a per-program `timeout` — becomes inspectable
 before the command runs.
+
+**Effort: 4 days**, as estimated for a human implementer — and the
+estimate is *not* claimed as met: the commits run from `105ce40` to
+`3d1bd36` on one day and nothing records engineer-days, so the figure
+stays an estimate rather than a measurement.
 
 **Attribution.** None. No ARES code; the mechanism is this repository's.
 
