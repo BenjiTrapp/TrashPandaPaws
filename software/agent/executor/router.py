@@ -466,11 +466,24 @@ class Router:
 
         rewritten = (screened.command
                      if screened.command.strip() != command.strip() else None)
-        allowed = True if gate_preview is None else gate_preview.would_allow
-        reason = (gate_preview.reason if gate_preview is not None
-                  else "no approval needed")
-        return CommandPreview(allowed, None, tier, action_key, reason,
-                              screened.path, rewritten, gate_preview)
+        if gate_preview is None:
+            # Never reached the gate: a free action has nothing to ask.
+            return CommandPreview(True, None, tier, action_key,
+                                  "no approval needed", screened.path,
+                                  rewritten, None)
+        if gate_preview.would_allow is False:
+            # The live path returns this as a refusal, so the preview has
+            # to as well -- `allowed: false` with no reason beside it
+            # would make the operator read `gate` to find out why, and the
+            # agreement test would not have caught the difference.
+            return CommandPreview(
+                False,
+                "refused by the approval gate: %s" % gate_preview.reason,
+                tier, action_key, gate_preview.reason, screened.path,
+                rewritten, gate_preview)
+        return CommandPreview(gate_preview.would_allow, None, tier,
+                              action_key, gate_preview.reason, screened.path,
+                              rewritten, gate_preview)
 
     async def _screen(self, command, beacon_id, server_side,
                       p_success_override, sink=None) -> Union[ActionResult, _Plan]:

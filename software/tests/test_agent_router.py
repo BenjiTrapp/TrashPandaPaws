@@ -1258,6 +1258,38 @@ class TestThePreviewAgreesWithTheLiveRun(IsolatedAsyncioTestCase):
                     self.assertEqual(pre.blocked_reason, live.blocked_reason,
                                      "%s: the reasons differ" % label)
 
+    async def test_the_same_holds_when_the_gate_refuses(self):
+        # The first version of this class ran every case against the
+        # default router, where the EV threshold is -1e9 and the gate
+        # allows everything -- so the one branch the preview got wrong
+        # was the one branch no case reached. A gate refusal read as
+        # `allowed: false` with no reason beside it, while the live run
+        # said "refused by the approval gate: ...".
+        for label, command, kwargs in _PREVIEW_CASES:
+            with self.subTest(case=label):
+                rp, _ = _router(gate_allows=False)
+                rl, _ = _router(gate_allows=False)
+                pre = await rp.preview_command(command, **kwargs)
+                live = await rl.run_command(command, **kwargs)
+                self.assertEqual(bool(pre.blocked_reason),
+                                 bool(live.blocked_reason), label)
+                if live.blocked_reason:
+                    self.assertEqual(pre.blocked_reason, live.blocked_reason,
+                                     "%s: the reasons differ" % label)
+
+    async def test_a_refused_knock_explains_itself_the_same_way(self):
+        # Not only the same verdict: the same sentence. The gate's EV
+        # reason names the p_detect and the detection count, and the
+        # preview's first version said only "is under threshold".
+        rp, _ = _router(gate_allows=False)
+        rl, _ = _router(gate_allows=False)
+        pre = await rp.preview_command("lsassy -u a -p b 10.0.1.5",
+                                       server_side=True)
+        live = await rl.run_command("lsassy -u a -p b 10.0.1.5",
+                                    server_side=True)
+        self.assertEqual(pre.blocked_reason, live.blocked_reason)
+        self.assertIn("p_detect", pre.blocked_reason)
+
     async def test_the_path_it_reports_is_the_path_that_would_run(self):
         for label, command, kwargs in _PREVIEW_CASES:
             with self.subTest(case=label):

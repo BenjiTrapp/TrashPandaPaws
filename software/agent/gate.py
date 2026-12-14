@@ -321,13 +321,8 @@ class Gate:
                                "the campaign would pause for the operator",
                                numbers)
         if self.mode == "auto":
-            allowed = numbers["ev"] > self.ev_threshold
-            return GatePreview(
-                tier, False, allowed,
-                "EV %.1f %s threshold %.1f"
-                % (numbers["ev"], "exceeds" if allowed else "is under",
-                   self.ev_threshold),
-                numbers)
+            allowed, reason = self._ev_verdict(numbers)
+            return GatePreview(tier, False, allowed, reason, numbers)
         return GatePreview(tier, True, None,
                            "the operator would be asked", numbers)
 
@@ -453,11 +448,19 @@ class Gate:
                                   and not ev_prior > self.ev_threshold),
         }
 
-    def _decide_by_ev(self, approval_id, numbers):
+    def _ev_verdict(self, numbers):
+        """The EV's answer and the sentence explaining it.
+
+        Shared by `_decide_by_ev` and `preview` so the two cannot drift.
+        Matching the wording by hand was the first version and it was
+        already wrong: the preview said "is under threshold" where the
+        decision names the p_detect and the detection count, and said
+        nothing at all about an override or a substituted p_detect. A
+        preview that explains a refusal differently from the refusal is
+        the thing `preview` exists not to be.
+        """
         ev = numbers["ev"]
         allowed = ev > self.ev_threshold
-        queries.decide_approval(
-            self._conn, approval_id, _APPROVED if allowed else _REFUSED, "ev")
         decisive = numbers["override_decisive"]
         if decisive:
             reason = ("allowed only because of the model's p_success override: "
@@ -474,7 +477,14 @@ class Gate:
             reason += ("; the risk table named no p_detect for this action, "
                        "so the configured prior %.2f was used"
                        % self.p_detect_prior)
-        return GateDecision(allowed, reason, "ev", ev, decisive)
+        return allowed, reason
+
+    def _decide_by_ev(self, approval_id, numbers):
+        allowed, reason = self._ev_verdict(numbers)
+        queries.decide_approval(
+            self._conn, approval_id, _APPROVED if allowed else _REFUSED, "ev")
+        return GateDecision(allowed, reason, "ev", numbers["ev"],
+                            numbers["override_decisive"])
 
     def _unanswered(self, approval_id, numbers, classification):
         """Settle a knock the operator did not answer.
