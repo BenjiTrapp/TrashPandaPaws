@@ -37,10 +37,57 @@ class ActionResult(NamedTuple):
     # without this the model believes it scanned 65535 ports when the
     # limiter narrowed it to a thousand, and says so under FINDINGS.
     effective_command: Optional[str] = None
+    # One word from REFUSAL_CODES when blocked_reason is set, None
+    # otherwise. The reason is for the model; this is for the operator and
+    # for a query -- "how often did scope refuse" is a count, and prose
+    # cannot be counted.
+    refusal_code: Optional[str] = None
 
 
-def blocked(reason: str) -> ActionResult:
-    return ActionResult(False, "", -1, False, "", reason)
+# ── Why a refusal happened, in one word ──
+
+# A closed vocabulary, in the shape queries.PROOF_BASES and
+# queries.TRIAGE_STATUSES already use here: a short tuple and no free
+# text. The column exists to make refusals comparable, which is exactly
+# what a free-text field would stop.
+#
+# Refusals only. A beacon that is offline and a C2 that cannot be reached
+# are *failures*, not refusals -- nothing decided against them, and they
+# arrive as `output` rather than `blocked_reason` (see from_exception).
+# Giving those a refusal code would make "how often did we refuse" count
+# outages.
+#
+# Both directions are held by TestEveryRefusalCarriesACode in
+# test_agent_router.py: every site produces one of these, and every one of
+# these is produced by some site. A code nobody reaches is a word that
+# drifts.
+REFUSAL_CODES = (
+    "shell-metachars",     # step 1: ; & | ` $ ( ) < > or a line break
+    "untokenisable",       # step 1: unbalanced quotes, so scope cannot read it
+    "out-of-scope",        # step 2: a target outside the authorised ranges
+    "tier-one",            # step 3: never permitted, in any mode
+    "unrecognised-tier",   # step 3: a tier outside the three known values
+    "gate-refused",        # step 4: the approval gate said no
+    "both-routes",         # step 6: beacon_id and server_side together
+    "no-route",            # step 6: neither given
+    "unknown-beacon",      # step 6: a beacon this job does not have
+    "unsplittable",        # step 6: shlex could not split it for the server
+    "empty-command",       # step 6: nothing left to run
+    "check-failed",        # a check raised; it has approved nothing
+)
+
+
+def blocked(reason: str, code: str) -> ActionResult:
+    """A refusal: the reason the model reads, and the code it is counted by.
+
+    `code` is required rather than defaulted, so a new refusal site has to
+    choose a word instead of inheriting a wrong one. It is asserted
+    against REFUSAL_CODES here rather than only in a test, because a typo
+    would otherwise reach the store as a new, silent category.
+    """
+    if code not in REFUSAL_CODES:
+        raise ValueError("refusal code %r is not in REFUSAL_CODES" % (code,))
+    return ActionResult(False, "", -1, False, "", reason, None, code)
 
 
 def failed(output: str, path: str) -> ActionResult:

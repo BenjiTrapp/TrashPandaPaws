@@ -759,6 +759,48 @@ against a zero threshold, which `decide` would have allowed.
 
 `approval_timeout` (default 300 s) is how long a knock waits.
 
+### Why a refusal happened, in one word
+
+Every refusal carries a `refusal_code` beside its prose reason — one word
+from a closed vocabulary of twelve, in the shape `PROOF_BASES` and
+`TRIAGE_STATUSES` already use. The prose is for the model, which reads it
+and corrects itself. The code is for you and for a query: *"how often did
+scope refuse, against the gate, against metacharacters"* is a count, and
+prose cannot be counted.
+
+| Code | Refused at |
+|---|---|
+| `shell-metachars` | step 1 — `; & \| ` $ ( ) < >` or a line break |
+| `untokenisable` | step 1 — unbalanced quotes, so scope cannot read it |
+| `out-of-scope` | step 2 — a target outside the authorised ranges |
+| `tier-one` | step 3 — never permitted, in any mode |
+| `unrecognised-tier` | step 3 — a tier outside the three known values |
+| `gate-refused` | step 4 — the approval gate said no |
+| `both-routes` | step 6 — `beacon_id` and `server_side` together |
+| `no-route` | step 6 — neither given |
+| `unknown-beacon` | step 6 — a beacon this job does not have |
+| `unsplittable` | step 6 — the server path could not split it |
+| `empty-command` | step 6 — nothing left to run |
+| `check-failed` | a check raised; it has approved nothing |
+
+A preview reports the same code the live run would, so previewed
+refusals and real ones count in the same categories.
+
+**Two of the twelve cannot happen today, and that is written down rather
+than left to be noticed.** `unsplittable` and `empty-command` both guard
+step 6 and are both covered earlier: step 1 tokenises with the same
+parser the split would use, and a command that splits to nothing names no
+target, so step 2 refuses it as `out-of-scope`. The guards stay — each is
+the only thing standing there the day its cover moves — and a test pins
+both covers, so it goes red on that day instead of the guard silently
+becoming reachable.
+
+The vocabulary is enforced where it is written, not only in a test:
+`blocked()` refuses a code outside the tuple, so a typo cannot reach the
+record as a new silent category.
+
+---
+
 ### Asking what a command would do, without asking the gate
 
 `POST /api/ai/campaign/<id>/preview` takes `{"command", "beacon_id"?,

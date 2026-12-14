@@ -175,20 +175,25 @@ def _reaches_the_network(command: str, server_side: bool,
     return not classified and not safety.is_host_local(command)
 
 
-def _route_problem(beacon_id, server_side, beacon_ids) -> Optional[str]:
-    """Why this request can never run, or None if the route is viable.
+def _route_problem(beacon_id, server_side, beacon_ids):
+    """Why this request can never run, as (code, reason), or None.
 
     Separate from the path selection below so the gate can consult it first:
-    everything here is knowable without asking anyone.
+    everything here is knowable without asking anyone. The three ways a
+    route is impossible get three codes rather than one, because an
+    operator counting refusals wants "named no beacon" apart from "named
+    one we do not have".
     """
     if server_side and beacon_id is not None:
-        return "give either beacon_id or server_side, not both"
+        return ("both-routes",
+                "give either beacon_id or server_side, not both")
     if server_side:
         return None
     if beacon_id is None:
-        return "name a beacon_id, or set server_side"
+        return ("no-route", "name a beacon_id, or set server_side")
     if beacon_id not in beacon_ids:
-        return "unknown beacon '%s'" % str(beacon_id)[:_CLIP]
+        return ("unknown-beacon",
+                "unknown beacon '%s'" % str(beacon_id)[:_CLIP])
     return None
 
 
@@ -293,6 +298,10 @@ class CommandPreview(NamedTuple):
     # command would run unchanged -- the same convention ActionResult uses.
     effective_command: Optional[str] = None
     gate: Optional[GatePreview] = None
+    # The same word the live run would report. 4.1 holds the reason and
+    # the verdict to the live path; this holds the code to it too, so an
+    # operator counting previewed refusals counts the same categories.
+    refusal_code: Optional[str] = None
 
 
 _CLIP = 80
@@ -422,7 +431,7 @@ class Router:
         except Exception as exc:
             # A check that crashes has not approved anything.
             return blocked("a safety check failed (%s); refusing the command"
-                           % type(exc).__name__)
+                           % type(exc).__name__, "check-failed")
         if isinstance(screened, ActionResult):
             return screened
 
@@ -481,7 +490,8 @@ class Router:
             return CommandPreview(
                 False,
                 "a safety check failed (%s); refusing the command"
-                % type(exc).__name__)
+                % type(exc).__name__, None, "", "", "", None, None,
+                "check-failed")
 
         cls = notes.classification
         tier = cls.tier if cls is not None else None
@@ -492,7 +502,8 @@ class Router:
             return CommandPreview(False, screened.blocked_reason, tier,
                                   action_key,
                                   cls.reason if cls is not None else "",
-                                  "", None, gate_preview)
+                                  "", None, gate_preview,
+                                  screened.refusal_code)
 
         rewritten = (screened.command
                      if screened.command.strip() != command.strip() else None)
@@ -500,7 +511,7 @@ class Router:
             # Never reached the gate: a free action has nothing to ask.
             return CommandPreview(True, None, tier, action_key,
                                   "no approval needed", screened.path,
-                                  rewritten, None)
+                                  rewritten, None, None)
         if gate_preview.would_allow is False:
             # The live path returns this as a refusal, so the preview has
             # to as well -- `allowed: false` with no reason beside it
@@ -510,10 +521,10 @@ class Router:
                 False,
                 "refused by the approval gate: %s" % gate_preview.reason,
                 tier, action_key, gate_preview.reason, screened.path,
-                rewritten, gate_preview)
+                rewritten, gate_preview, "gate-refused")
         return CommandPreview(gate_preview.would_allow, None, tier,
                               action_key, gate_preview.reason, screened.path,
-                              rewritten, gate_preview)
+                              rewritten, gate_preview, None)
 
     async def _screen(self, command, beacon_id, server_side,
                       p_success_override, notes=None) -> Union[ActionResult, _Plan]:
@@ -531,12 +542,13 @@ class Router:
         if safety.has_shell_metachars(command):
             return blocked(
                 "shell syntax (; & | ` $ ( ) < > or a line break) is not "
-                "accepted; give one plain command")
+                "accepted; give one plain command", "shell-metachars")
 
         view = _scope_view(command)
         if view is None:
             return blocked("the command could not be tokenised (unbalanced "
-                           "quotes?), so it cannot be checked against the scope")
+                           "quotes?), so it cannot be checked against the scope",
+                           "untokenisable")
         # Classified before the scope is asked, though still refused after
         # it. classify() is a pure string read -- it decides nothing, asks
         # nobody and costs nothing -- and the scope needs its answer: a
@@ -556,10 +568,11 @@ class Router:
                                        classified=classification.tier
                                        != safety.TIER_FREE))
         if reason:
-            return blocked(reason)
+            return blocked(reason, "out-of-scope")
 
         if classification.tier == safety.TIER_HARD:
-            return blocked(classification.reason or "irreversible action")
+            return blocked(classification.reason or "irreversible action",
+                           "tier-one")
         if classification.tier == safety.TIER_KNOCK:
             # Before the gate, not after: in supervised mode a request whose
             # route is already impossible would put a question in front of
@@ -573,7 +586,7 @@ class Router:
             # beacon_ids is live and an approval can wait minutes.
             route = _route_problem(beacon_id, server_side, self._beacon_ids)
             if route:
-                return blocked(route)
+                return blocked(route[1], route[0])
             if notes is not None:
                 # Reported, not asked. The gate's own preview writes no
                 # row and takes no answer, so a suspended or supervised
@@ -585,23 +598,24 @@ class Router:
                     classification, p_success_override=p_success_override)
                 if not decision.allowed:
                     return blocked("refused by the approval gate: %s"
-                                   % decision.reason)
+                                   % decision.reason, "gate-refused")
         elif classification.tier != safety.TIER_FREE:
             return blocked("unrecognised tier %r; refusing"
-                           % (classification.tier,))
+                           % (classification.tier,), "unrecognised-tier")
 
         limited = (safety.enforce_scan_limits(command)
                    if self._limit_scan_rate else command)
 
         route = _route_problem(beacon_id, server_side, self._beacon_ids)
         if route:
-            return blocked(route)
+            return blocked(route[1], route[0])
         if server_side:
             try:
                 argv = shlex.split(limited)
             except ValueError:
-                return blocked("the command could not be split into arguments")
+                return blocked("the command could not be split into arguments",
+                               "unsplittable")
             if not argv:
-                return blocked("the command is empty")
+                return blocked("the command is empty", "empty-command")
             return _Plan("server", limited, argv, view)
         return _Plan("beacon", limited, None, view)

@@ -245,6 +245,39 @@ class TestTheBudgetDefaultsAreStatedCorrectly(_DocCase):
                      "the approval timeout default")
 
 
+class TestTheRefusalCodesAreDocumented(unittest.TestCase):
+    """The page lists the vocabulary, and the vocabulary is the code's.
+
+    A table of codes that has drifted from REFUSAL_CODES is worse than no
+    table: an operator reads it as the set they can filter on. So this
+    asserts the page names every code the code defines, and names no
+    other.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = AGENT_DOC.read_text()
+
+    def test_the_page_names_every_code(self):
+        from software.agent import executor
+
+        for code in executor.REFUSAL_CODES:
+            with self.subTest(code=code):
+                self.assertIn("`%s`" % code, self.doc)
+
+    def test_the_page_names_no_code_the_vocabulary_does_not_have(self):
+        from software.agent import executor
+
+        body = self.doc.split("### Why a refusal happened", 1)[1]
+        body = body.split("\n### ", 1)[0]
+        named = set(re.findall(r"`([a-z]+(?:-[a-z]+)+)`", body))
+        self.assertEqual(named - set(executor.REFUSAL_CODES), set())
+
+    def test_the_page_says_the_two_that_cannot_happen(self):
+        flat = " ".join(self.doc.split())
+        self.assertIn("cannot happen today", flat)
+
+
 class TestThePreviewIsDocumented(unittest.TestCase):
     """The preview's whole point is what it does *not* spend.
 

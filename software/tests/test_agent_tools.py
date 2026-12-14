@@ -60,7 +60,7 @@ class _RouterStub:
         if self.raises is not None:
             raise self.raises
         if self.blocks:
-            return blocked("scope: refused")
+            return blocked("scope: refused", "out-of-scope")
         path = "server" if kwargs.get("server_side") else "beacon"
         return ActionResult(True, "ran " + command, 0, False, path)
 

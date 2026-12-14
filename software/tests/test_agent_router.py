@@ -13,6 +13,7 @@ refusal while the command also runs would pass every other check.
 import ast
 import asyncio
 import json
+import shlex
 import socket
 import sys
 import unittest
@@ -23,6 +24,7 @@ from unittest import IsolatedAsyncioTestCase
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from software.agent import c2client, gate, safety, scope
+from software.agent import executor
 from software.agent.executor import ActionResult, beacon, router, server_tool
 from software.agent.store import db, queries
 
@@ -133,6 +135,45 @@ def _log(r, host, data):
 
 def _approvals(r):
     return r._conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0]
+
+
+# One case per refusal code, labelled with the code it must produce, so
+# the three tests below read as one table rather than three lists.
+_REFUSAL_CASES = (
+    ("shell-metachars",   "shell whoami; id",            {"beacon_id": "raccoon-fox"}),
+    ("untokenisable",     'whoami "unbalanced',          {"beacon_id": "raccoon-fox"}),
+    ("out-of-scope",      "nmap -sV 172.16.0.5",         {"server_side": True}),
+    ("tier-one",          "kill",                        {"beacon_id": "raccoon-fox"}),
+    ("both-routes",       "whoami",                      {"beacon_id": "raccoon-fox",
+                                                          "server_side": True}),
+    ("no-route",          "whoami",                      {}),
+    ("unknown-beacon",    "whoami",                      {"beacon_id": "raccoon-ghost"}),
+    ("gate-refused",      "lsassy -u a -p b 10.0.1.5",   {"server_side": True}),
+)
+
+# "check-failed" is not in the table: it cannot be produced by a command,
+# only by a check raising, so it has its own test below and is added here
+# so the reachability assertion still covers the whole vocabulary.
+_CODE_BY_PATCH = ("check-failed", "unrecognised-tier")
+
+# Two codes are in the vocabulary and **cannot be produced today**. Both
+# guard step 6, and both are covered by an earlier step:
+#
+#   unsplittable   step 1 tokenises with shlex to build the scope view, so
+#                  anything shlex.split would reject at step 6 is already
+#                  refused as "untokenisable".
+#   empty-command  a command that splits to nothing names no target, and
+#                  step 2 refuses a network-reaching command with no
+#                  target -- so it comes back "out-of-scope" instead.
+#
+# The guards stay. They cost nothing, and each is the only thing standing
+# there the day its earlier cover moves. What makes that a tested claim
+# rather than an untested branch is TestTheStepSixGuardsAreCoveredEarlier,
+# which pins both covers and goes red when either stops holding.
+_CODE_UNREACHABLE = ("unsplittable", "empty-command")
+
+# The two cases that need a router built differently from the default.
+_REFUSAL_ROUTER = {"gate-refused": {"gate_allows": False}}
 
 
 # ── Gating ──
@@ -1359,6 +1400,116 @@ class TestThePreviewTouchesNothing(IsolatedAsyncioTestCase):
         for _ in range(10):
             await r.preview_command("whoami", beacon_id="raccoon-fox")
         self.assertEqual(r.gate.detection_count, 0)
+
+
+class TestEveryRefusalCarriesACode(IsolatedAsyncioTestCase):
+    """A refusal says why in prose and in one closed-vocabulary word.
+
+    The prose is for the model, which reads it and corrects itself. The
+    code is for the operator and for a query: "how often did scope refuse,
+    against the gate, against metacharacters" is a count, and prose cannot
+    be counted. `PROOF_BASES` and `TRIAGE_STATUSES` already prove the
+    shape in this repository -- a closed tuple, no free text.
+
+    Both directions are asserted, because either alone rots. A site
+    without a code reports nothing; a code no site produces is a word
+    nobody can reach, and the vocabulary drifts away from the code the
+    way a comment drifts away from the code it describes.
+    """
+
+    async def test_every_refusal_reports_a_code_from_the_vocabulary(self):
+        for label, command, kwargs in _REFUSAL_CASES:
+            with self.subTest(case=label):
+                r, _ = _router(**_REFUSAL_ROUTER.get(label, {}))
+                res = await r.run_command(command, **kwargs)
+                self.assertIsNotNone(res.blocked_reason, label)
+                self.assertIn(res.refusal_code, executor.REFUSAL_CODES, label)
+
+    async def test_the_code_is_the_one_the_case_names(self):
+        for label, command, kwargs in _REFUSAL_CASES:
+            with self.subTest(case=label):
+                r, _ = _router(**_REFUSAL_ROUTER.get(label, {}))
+                res = await r.run_command(command, **kwargs)
+                self.assertEqual(res.refusal_code, label, label)
+
+    async def test_every_code_in_the_vocabulary_is_reachable(self):
+        reached = set()
+        for label, command, kwargs in _REFUSAL_CASES:
+            r, _ = _router(**_REFUSAL_ROUTER.get(label, {}))
+            res = await r.run_command(command, **kwargs)
+            reached.add(res.refusal_code)
+        reached.update(_CODE_BY_PATCH)
+        reached.update(_CODE_UNREACHABLE)
+        self.assertEqual(set(executor.REFUSAL_CODES) - reached, set(),
+                         "a code no case can reach is a word nobody produces")
+
+    async def test_an_unrecognised_tier_carries_its_code(self):
+        r, _ = _router()
+        bogus = safety.Classification(
+            tier=99, action_key="x", action_class="recon", points=0,
+            p_success=0.5, p_detect=0.0, phase=1, reason="")
+        with unittest.mock.patch.object(safety, "classify", return_value=bogus):
+            res = await r.run_command("whoami", beacon_id="raccoon-fox")
+        self.assertEqual(res.refusal_code, "unrecognised-tier")
+
+    async def test_a_crashing_check_carries_the_check_failed_code(self):
+        r, _ = _router()
+        with unittest.mock.patch.object(
+                safety, "classify", side_effect=RuntimeError("boom")):
+            res = await r.run_command("whoami", beacon_id="raccoon-fox")
+        self.assertEqual(res.refusal_code, "check-failed")
+
+    async def test_a_command_that_runs_carries_no_code(self):
+        r, _ = _router()
+        res = await r.run_command("whoami", beacon_id="raccoon-fox")
+        self.assertIsNone(res.blocked_reason)
+        self.assertIsNone(res.refusal_code)
+
+    async def test_the_preview_reports_the_same_code_as_the_run(self):
+        # The property 4.1 already holds for the reason, now for the code.
+        for label, command, kwargs in _REFUSAL_CASES:
+            with self.subTest(case=label):
+                kw = _REFUSAL_ROUTER.get(label, {})
+                rp, _ = _router(**kw)
+                rl, _ = _router(**kw)
+                pre = await rp.preview_command(command, **kwargs)
+                live = await rl.run_command(command, **kwargs)
+                self.assertEqual(pre.refusal_code, live.refusal_code, label)
+
+
+class TestTheStepSixGuardsAreCoveredEarlier(IsolatedAsyncioTestCase):
+    """Why `unsplittable` and `empty-command` cannot happen.
+
+    Both guard step 6 and both are covered earlier, so neither can be
+    reached by any command. Asserting the covers is better than deleting
+    the guards: each costs nothing, and each is the only thing standing
+    there the day its cover moves. These go red on that day, which is when
+    somebody should look.
+    """
+
+    async def test_a_command_that_splits_to_nothing_is_refused_by_scope(self):
+        # Covers "empty-command": no argv means no target, and a
+        # network-reaching command with no target does not pass step 2.
+        for command in ("", "   ", '""', "''"):
+            with self.subTest(command=command):
+                r, c2 = _router()
+                res = await r.run_command(command, server_side=True)
+                self.assertEqual(res.refusal_code, "out-of-scope", command)
+                self.assertTrue(c2.nothing_ran())
+
+    def test_anything_shlex_rejects_the_scope_view_rejects_first(self):
+        for command in ('whoami "unbalanced', "whoami 'x", 'a "b c',
+                        'x "y \'z', "ls 'a\"b"):
+            with self.subTest(command=command):
+                try:
+                    shlex.split(command)
+                except ValueError:
+                    self.assertIsNone(
+                        router._scope_view(command),
+                        "shlex rejects %r but the scope view accepts it, so "
+                        "the step-6 split guard is now reachable" % command)
+                else:
+                    self.skipTest("shlex accepts %r" % command)
 
 
 class TestTwoPreviewsAtOnce(IsolatedAsyncioTestCase):
