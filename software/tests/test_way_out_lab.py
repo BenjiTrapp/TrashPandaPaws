@@ -19,6 +19,7 @@ things that make it *trustworthy* rather than merely green:
 """
 
 import ast
+import io
 import os
 import re
 import sys
@@ -71,10 +72,29 @@ class TestTheDriverRefusesWhereItWouldDoHarm(unittest.TestCase):
                     "connection the job is reported over"
                     % (" ".join(argv), took or "no"))
 
+    def _quiet(self):
+        """Swallow the driver's own print, which is for an operator.
+
+        **Because the suite's last line is read as its verdict.** These
+        two tests call `run_in_place`, which prints why it refuses --
+        and that landed in the discovery run's output, so `tail -1` on a
+        green suite showed "this needs root: it builds a bridge and
+        writes ebtables rules" where the verdict belongs. The same
+        species `tools/mutation_check.py` records about "a
+        summary-shaped line a test printed".
+        """
+        buffer = io.StringIO()
+        patcher = patch.object(sys, "stdout", buffer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return buffer
+
     def test_running_in_place_needs_root_and_says_so(self):
         # Exit 2 is "I could not run" and 1 is "it failed". A refusal
         # that answered 1 would read as a defect in the component.
         from tools import way_out_lab
+
+        said = self._quiet()
 
         # With every tool present, so the euid check is the only thing
         # that can refuse: otherwise this passes over a driver that
@@ -89,9 +109,14 @@ class TestTheDriverRefusesWhereItWouldDoHarm(unittest.TestCase):
                 way_out_lab.run_in_place(["happy"]), 2,
                 "a refusal to run shares its exit code with a failure, "
                 "so a red run cannot be read without opening it")
+        self.assertIn("this needs root", said.getvalue(),
+                      "the refusal does not say why, so whoever reads a "
+                      "2 has to open the driver")
 
     def test_a_missing_tool_is_a_refusal_and_not_a_failure(self):
         from tools import way_out_lab
+
+        said = self._quiet()
 
         with patch.object(os, "geteuid", lambda: 0), \
                 patch.object(way_out_lab.shutil, "which", lambda _t: None):
@@ -132,7 +157,7 @@ class TestEveryScenarioIsOneOfTheFindings(unittest.TestCase):
         self.assertEqual(
             sorted(self.lab.SCENARIOS),
             ["bounced", "flushed", "happy", "no-host", "reboot",
-             "teardown"],
+             "renewed", "teardown"],
             "a scenario was added or removed without this test being "
             "told which finding it stands for")
 
@@ -168,7 +193,8 @@ class TestEveryScenarioIsOneOfTheFindings(unittest.TestCase):
                 "did not put the identity's outbound half back",
                 "a reading of a kernel that has no bridge",
                 "a boot's rules accumulated",
-                "took an operator's own rule with it"):
+                "took an operator's own rule with it",
+                "an address the server has freed"):
             # The source's own line breaks split these across string
             # literals, so the comparison is against the flattened text:
             # what matters is that the sentence exists, not how it is

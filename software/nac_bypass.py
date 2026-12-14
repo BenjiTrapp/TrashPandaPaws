@@ -2365,11 +2365,10 @@ class NACBypass:
             # read. Nothing below can be decided from a kernel that has
             # no bridge -- an address is not "gone from the bridge",
             # the bridge is gone -- so this pass says so and waits.
-            self._reconciled_at = time.time()
             self._drift = did = [
                 "%s does not exist, so nothing about this rung can be "
                 "read or repaired this pass" % self.bridge]
-            self._rules_seen = len(found)
+            self._incomplete(found)
             logger.warning("nac_bypass: %s does not exist, so this pass "
                            "repaired nothing", self.bridge)
             return did
@@ -2498,12 +2497,11 @@ class NACBypass:
         if addresses is None:
             # The device is there and its addresses could not be read.
             # Same ruling as above: nothing below is decidable.
-            self._reconciled_at = time.time()
             did.append(
                 "%s's addresses could not be read, so no inbound rule "
                 "was added or removed this pass" % self.bridge)
             self._drift = did
-            self._rules_seen = len(found)
+            self._incomplete(found)
             return did
         held = (self._address_taken or "").split("/")[0]
         if held and held not in addresses:
@@ -3176,11 +3174,47 @@ class NACBypass:
             # went unread -- `xtables` lock contention against this
             # device's own sniffer is the ordinary cause.
             "blind": list(self._sweep_blind),
+            # **Whether the default route was there when the kernel was
+            # last asked.** `router` names the gateway this rung took;
+            # this says whether a route through it still exists, which
+            # an operator could not read anywhere before -- and which
+            # makes the term `_intact` decides on observable rather
+            # than only inferable from the verdict.
+            "route": self._route_present,
             "rekeyed": self._rekeyed,
             "checked": self._reconciled_at,
             "drift": list(self._drift),
             "intact": self._intact(),
         }
+
+    def _incomplete(self, found):
+        """End a pass that could not read everything, honestly.
+
+        **Because the first form left the last pass's reading in
+        place.** Both early returns moved `checked` and left
+        `_chains_seen`, `_covered` and `_route_present` as the previous
+        pass had found them -- so a bridge that had just been deleted
+        read `intact: true` with a timestamp saying it had been checked
+        this second. Measured, driving the real object with
+        `_bridge_mac` answering None: `intact=True chains={POSTROUTING:
+        2, PREROUTING: 2, OUTPUT: 2}`, which is the state round 63's
+        second Critical was about, inside the fix for its sixth
+        finding.
+
+        What is still true is reported: the chains were read, so their
+        counts are this pass's. What could not be read is **not**
+        reported as found -- no address is confirmed covered, and no
+        route is confirmed present, so `_intact` answers False on terms
+        that are about this pass rather than the last one.
+        """
+        self._rules_seen = len(found)
+        self._chains_seen = {
+            name: sum(1 for _d, _l, n in found if n == name)
+            for _r, _d, name, _na, _ny in self._rule_sweeps()}
+        self._covered = []
+        self._uncovered = []
+        self._route_present = False
+        self._reconciled_at = time.time()
 
     def _intact(self):
         """Is this rung still what it installed? None before the first pass.

@@ -36,6 +36,9 @@ So each scenario below *is* one of those findings, run against real
                    `watchdog.restart_bridge` does: nothing is deleted on
                    a reading of a kernel that has no bridge, and the
                    address and route come back.
+  * `renewed`   -- the DHCP client renews onto another address: the
+                   bridge follows it and stops squatting the one the
+                   server has freed.
   * `teardown`  -- all six rules out, an operator's left alone, nothing
                    claimed that was not undone, and the host unharmed.
 
@@ -346,11 +349,22 @@ def scenario_reboot():
     first_lease = leased(first)
     before = rules_of_this_rung()
 
-    # A second boot: `/run` is tmpfs, so the next process knows nothing
-    # of this one -- and `raccoon-macspoof.service` has changed both
-    # member MACs, so the bridge wears a different address.
+    # **A real second boot, and the first form was not one.** `/run` is
+    # tmpfs so the next process knows nothing of this one, and
+    # `raccoon-macspoof.service` changes both member MACs -- but a boot
+    # also *re-creates the bridge*, which takes every address and route
+    # on it. Climbing twice in one uptime left the first boot's lease on
+    # the bridge, so the second climb installed a pair for an address no
+    # server had leased to it: a state no boot produces, and it hid
+    # whatever the inbound chain does across a real one.
     was = out("cat /sys/class/net/%s/address" % BR).strip()
+    sh("ip link del %s" % BR, check=True)
+    sh("ip link add %s type bridge" % BR, check=True)
+    sh("ip link set %s master %s" % (UP, BR), check=True)
+    sh("ip link set %s master %s" % (DN, BR), check=True)
     member_macs("02:00:00:00:00:c1", "02:00:00:00:00:d1")
+    sh("ip link set %s up" % BR, check=True)
+    sh("ip addr replace %s/24 dev %s" % (OPERATOR_IP, BR), check=True)
     time.sleep(1)
     now = out("cat /sys/class/net/%s/address" % BR).strip()
     if was == now:
@@ -358,10 +372,13 @@ def scenario_reboot():
                    "proves nothing")
     second = climb()
     counts = rules_of_this_rung()
-    if counts["POSTROUTING"] != 2 or counts["OUTPUT"] != 2:
-        raise Fail("a boot's rules accumulated: %r after %r (the stale "
-                   "ones stand first in the chain, where they win)"
-                   % (counts, before))
+    # **All three chains**, which is what the first form did not check:
+    # two source rewrites, two ARP manglings, and a pair per address the
+    # bridge holds -- the operator's and this boot's lease, so four.
+    if counts != {"POSTROUTING": 2, "PREROUTING": 4, "OUTPUT": 2}:
+        raise Fail("a boot's rules accumulated or went missing: %r after "
+                   "%r (a stale rule stands first in the chain, where it "
+                   "wins)" % (counts, before))
     lease = leased(second)
     bad = {what: pct for what, pct in {
         "the host": loss(HOST_IP, ns=RT_NS),
@@ -372,8 +389,8 @@ def scenario_reboot():
         raise Fail("after a second boot, packet loss where there must be "
                    "none: %s (first boot leased %s, this one %s)"
                    % (bad, first_lease, lease))
-    return "bridge MAC %s -> %s, no rule accumulated, every address 0%%" % (
-        was, now)
+    return "bridge re-created, MAC %s -> %s, six rules and one pair per " \
+           "address, every address 0%%" % (was, now)
 
 
 def scenario_no_host():
@@ -473,6 +490,71 @@ def scenario_bounced():
            "address and route back"
 
 
+def scenario_renewed():
+    """The client renews onto another address, and the bridge follows.
+
+    **The gap this scenario was written from.** With the reconciler's
+    renewal arm disabled -- which is verbatim one of this rung's
+    measured Criticals -- all six other scenarios passed. The harm is
+    not subtle: the implant squats an address the server has freed, and
+    when the segment hands that address to the authenticated host, the
+    host cannot use it at all while this implant answers its ICMP and
+    ARP.
+
+    The renewal is produced by a real `dhclient` against a server whose
+    pool now holds one other address, writing into the same lease file
+    the daemon renews into -- the same artefact, from the same client.
+    """
+    nac = climb()
+    first = leased(nac)
+    if not first:
+        raise Fail("this rung took no address, so there is nothing to "
+                   "renew")
+
+    # The pool now offers exactly one other address.
+    second = "10.77.0.61"
+    with open("/run/wo/dhcpd.conf", "w") as handle:
+        handle.write(
+            "default-lease-time 600;\nmax-lease-time 1200;\n"
+            "authoritative;\n"
+            "subnet 10.77.0.0 netmask 255.255.255.0 {\n"
+            "  range %s %s;\n  option routers %s;\n"
+            "  option subnet-mask 255.255.255.0;\n}\n"
+            % (second, second, ROUTER))
+    sh("pkill -f dhcpd")
+    time.sleep(1)
+    open("/run/wo/leases", "w").close()
+    sh("dhcpd -4 -cf /run/wo/dhcpd.conf -lf /run/wo/leases "
+       "-pf /run/wo/pid2 wo-r0", ns=RT_NS)
+    time.sleep(1)
+    sh("dhclient -1 -cf /dev/null -sf /bin/true "
+       "-pf /run/raccoon-nac.pid -lf /run/raccoon-nac.leases %s" % BR)
+
+    held = out("ip -4 -o addr show dev %s" % BR)
+    if second not in out("cat /run/raccoon-nac.leases"):
+        raise Fail("the client did not renew onto %s, so this scenario "
+                   "proves nothing" % second)
+
+    drift = nac.reconcile()
+    held = out("ip -4 -o addr show dev %s" % BR)
+    if second not in held:
+        raise Fail("the renewed address %s is not on %s, so nothing can "
+                   "leave under this rung: drift %r" % (second, BR, drift))
+    if first in held:
+        raise Fail("%s is still on %s -- an address the server has freed "
+                   "and may hand to the authenticated host, which this "
+                   "implant would then answer for: drift %r"
+                   % (first, BR, drift))
+    counts = rules_of_this_rung()
+    if counts["PREROUTING"] != 4:
+        raise Fail("the inbound pairs do not follow the addresses this "
+                   "bridge holds: %r" % counts)
+    if loss(second, ns=RT_NS) != 0:
+        raise Fail("the router cannot reach the renewed address")
+    return "lease moved %s -> %s, the freed address is off the bridge, " \
+           "pairs followed" % (first, second)
+
+
 def scenario_teardown():
     sh("ebtables -t nat -A POSTROUTING -s 02:11:22:33:44:55 -o %s "
        "-j snat --to-source %s" % (BR, OPERATOR_MAC), check=True)
@@ -504,6 +586,7 @@ SCENARIOS = {
     "no-host": scenario_no_host,
     "flushed": scenario_flushed,
     "bounced": scenario_bounced,
+    "renewed": scenario_renewed,
     "teardown": scenario_teardown,
 }
 

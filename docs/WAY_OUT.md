@@ -582,13 +582,14 @@ there](figures/way_out_rung4.svg)
 > `isc-dhcp-server` and a host namespace that opens real TCP
 > connections, and drives this component through discovery, the rules,
 > the lease, the reconciler and the teardown against real `ebtables`,
-> `arptables` and `iproute2`. Six scenarios, and **each one is a defect
-> this rung has actually had**: the host keeping its network; a second
-> boot with the member MACs re-randomised; a shutdown of a sequence that
-> discovered nothing, with an operator's own rules in the chains; the
-> outbound half of the identity deleted under the running rung; the
-> bridge deleted and re-added as the watchdog does it; and a teardown
-> that leaves an operator's rules standing. It runs in a container
+> `arptables` and `iproute2`. Seven scenarios, and **each one is a defect
+> this rung has actually had**: the host keeping its network; a real
+> second boot, bridge re-created and member MACs re-randomised; a
+> shutdown of a sequence that discovered nothing, with an operator's own
+> rules in the chains; the outbound half of the identity deleted under
+> the running rung; the bridge deleted and re-added as the watchdog does
+> it; a DHCP client renewing onto another address; and a teardown that
+> leaves an operator's rules standing. It runs in a container
 > because `configure_network` replaces the default route. Two of those
 > scenarios were written from findings made an hour earlier, and both
 > fail on the code as it was before them — measured.
