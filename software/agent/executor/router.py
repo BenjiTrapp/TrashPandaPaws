@@ -17,6 +17,12 @@ asking for it. The order is the specification:
     8. scan the output for a detection
     9. truncate
 
+A preview (`preview_command`) runs steps 1 to 6 and stops: step 4 reports
+what the gate would answer instead of asking it, and steps 7 to 9 do not
+run. It is the same `_screen` and therefore the same order, because a
+preview that answers differently from the run it previews is worse than
+none.
+
 Scope comes before classification because a target outside the authorised
 ranges is refused even when the action is harmless. The gate comes after it
 because the gate prices an action and needs the classification's numbers.
@@ -47,12 +53,12 @@ from software.agent import safety
 from software.agent.executor import ActionResult, blocked
 from software.agent.executor.beacon import run_on_beacon
 from software.agent.executor.server_tool import run_on_server, tool_name
-from software.agent.gate import GatePauseRequested, scan_for_detection
+from software.agent.gate import GatePauseRequested, GatePreview, scan_for_detection
 from software.agent.llm.loop import truncate
 from software.agent.scope import extract_targets
 from software.agent.store import queries
 
-__all__ = ["ActionResult", "Router", "RouterAborted"]
+__all__ = ["ActionResult", "CommandPreview", "Router", "RouterAborted"]
 
 
 class RouterAborted(ControlSignal):
@@ -234,6 +240,31 @@ class _Plan(NamedTuple):
     view: str
 
 
+class CommandPreview(NamedTuple):
+    """What `run_command` would answer, without it having run.
+
+    `allowed` is three-valued for the reason `GatePreview.would_allow` is:
+    None means the verdict belongs to an operator who has not been asked,
+    or to a run that would suspend. A refusal is `allowed=False` with a
+    `blocked_reason`; a free or EV-cleared command is `allowed=True`.
+
+    `tier` and `action_key` are empty when the screen refused before
+    classifying -- shell metacharacters and an untokenisable command are
+    both refused first, by design, so there is no row to name.
+    """
+    allowed: Optional[bool]
+    blocked_reason: Optional[str] = None
+    tier: Optional[int] = None
+    action_key: str = ""
+    reason: str = ""
+    # "beacon", "server", or "" when the screen refused.
+    path: str = ""
+    # What would actually run, after the scan limiter. None when the
+    # command would run unchanged -- the same convention ActionResult uses.
+    effective_command: Optional[str] = None
+    gate: Optional[GatePreview] = None
+
+
 _CLIP = 80
 
 
@@ -389,9 +420,74 @@ class Router:
         return result._replace(output=text, truncated=result.truncated or cut,
                                effective_command=rewritten)
 
+    async def preview_command(self, command: str, *, beacon_id=None,
+                              server_side: bool = False,
+                              p_success_override=None) -> CommandPreview:
+        """Steps 1 to 6 and then stop: what would happen, without it happening.
+
+        Deliberately the same `_screen` the live path uses, not a second
+        implementation of the order. A preview that answers differently
+        from the run it previews is worse than none -- it teaches the
+        operator to distrust it, and the first time it is wrong is the
+        time it mattered. `TestThePreviewAgreesWithTheLiveRun` holds the
+        two endings to the same verdict for every branch the screen has.
+
+        Nothing is spent: no approval row, no detection budget, no task,
+        and the C2 is not called at all. The gate is asked for a price
+        rather than a decision.
+        """
+        sink = {}
+        try:
+            screened = await self._screen(command, beacon_id, server_side,
+                                          p_success_override, sink=sink)
+        except ControlSignal:
+            # A preview must not end a campaign or suspend it: nothing was
+            # proposed. The gate's preview path raises neither, so this is
+            # the same defence _screen's other caller has rather than a
+            # reachable case -- and it has to stay, because a signal added
+            # to an earlier step would otherwise escape a read-only call.
+            raise
+        except Exception as exc:
+            return CommandPreview(
+                False,
+                "a safety check failed (%s); refusing the command"
+                % type(exc).__name__)
+
+        cls = sink.get("classification")
+        tier = cls.tier if cls is not None else None
+        action_key = cls.action_key if cls is not None else ""
+        gate_preview = sink.get("gate")
+
+        if isinstance(screened, ActionResult):
+            return CommandPreview(False, screened.blocked_reason, tier,
+                                  action_key,
+                                  cls.reason if cls is not None else "",
+                                  "", None, gate_preview)
+
+        rewritten = (screened.command
+                     if screened.command.strip() != command.strip() else None)
+        allowed = True if gate_preview is None else gate_preview.would_allow
+        reason = (gate_preview.reason if gate_preview is not None
+                  else "no approval needed")
+        return CommandPreview(allowed, None, tier, action_key, reason,
+                              screened.path, rewritten, gate_preview)
+
     async def _screen(self, command, beacon_id, server_side,
-                      p_success_override) -> Union[ActionResult, _Plan]:
-        """Steps 1 to 6: a refusal, or the plan for step 7."""
+                      p_success_override, sink=None) -> Union[ActionResult, _Plan]:
+        """Steps 1 to 6: a refusal, or the plan for step 7.
+
+        `sink` turns this into a preview: step 4 reports what the gate
+        would answer instead of asking it, and the caller stops before
+        step 7 -- so a preview reaches every refusal this method can
+        produce and none of its effects. What it learned is written into
+        the caller's own dict, because every other path through here
+        returns a refusal or a plan and neither has room for it.
+
+        The dict belongs to the caller and not to the router on purpose:
+        `dispatch_parallel_tasks` runs several executors against one
+        Router at the same time, so a field on `self` would be read by
+        the wrong task.
+        """
         if safety.has_shell_metachars(command):
             return blocked(
                 "shell syntax (; & | ` $ ( ) < > or a line break) is not "
@@ -411,6 +507,8 @@ class Router:
         kind = self.target_kind(beacon_id, server_side=server_side)
         classification = safety.classify(
             command, kind, self._uplink_check(beacon_id), self._phase5_enabled)
+        if sink is not None:
+            sink["classification"] = classification
 
         reason = self._scope.check(view, self._resolve_host,
                                    require_target=_reaches_the_network(
@@ -436,11 +534,18 @@ class Router:
             route = _route_problem(beacon_id, server_side, self._beacon_ids)
             if route:
                 return blocked(route)
-            decision = await self.gate.request(
-                classification, p_success_override=p_success_override)
-            if not decision.allowed:
-                return blocked("refused by the approval gate: %s"
-                               % decision.reason)
+            if sink is not None:
+                # Reported, not asked. The gate's own preview writes no
+                # row and takes no answer, so a suspended or supervised
+                # run is described rather than entered.
+                sink["gate"] = self.gate.preview(
+                    classification, p_success_override=p_success_override)
+            else:
+                decision = await self.gate.request(
+                    classification, p_success_override=p_success_override)
+                if not decision.allowed:
+                    return blocked("refused by the approval gate: %s"
+                                   % decision.reason)
         elif classification.tier != safety.TIER_FREE:
             return blocked("unrecognised tier %r; refusing"
                            % (classification.tier,))

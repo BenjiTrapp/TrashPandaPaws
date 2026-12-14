@@ -1211,5 +1211,171 @@ class TestTheWrapperTablesDoNotDriftWhereTheyOverlap(unittest.TestCase):
             self.assertIn(name, safety._WRAPPER_VALUE_FLAGS, name)
             self.assertIn("-u", safety._WRAPPER_VALUE_FLAGS[name], name)
 
+
+# ── Preview: the same screening, without the execution ──
+
+# One command per outcome the screen can reach, so the agreement test
+# below covers every branch rather than the happy one. Kept beside the
+# tests instead of inside them because two classes read it.
+_PREVIEW_CASES = (
+    ("free",            "whoami",                     {"beacon_id": "raccoon-fox"}),
+    ("knock",           "lsassy -u a -p b 10.0.1.5",  {"server_side": True}),
+    ("hard",            "kill",                       {"beacon_id": "raccoon-fox"}),
+    ("out of scope",    "nmap -sV 172.16.0.5",        {"server_side": True}),
+    ("metachars",       "shell whoami; id",           {"beacon_id": "raccoon-fox"}),
+    ("unknown beacon",  "whoami",                     {"beacon_id": "raccoon-ghost"}),
+    ("no route",        "whoami",                     {}),
+    ("both routes",     "whoami",                     {"beacon_id": "raccoon-fox",
+                                                       "server_side": True}),
+)
+
+
+class TestThePreviewAgreesWithTheLiveRun(IsolatedAsyncioTestCase):
+    """The property that makes a preview worth having.
+
+    A preview that answers differently from the run it previews is worse
+    than none: it teaches the operator to distrust it, and the first time
+    it is wrong is the time it mattered. The guard is that both endings
+    go through the same `_screen`, and this holds them to it -- a branch
+    added to one and not the other turns this red.
+    """
+
+    async def test_a_refusal_is_the_same_refusal_either_way(self):
+        for label, command, kwargs in _PREVIEW_CASES:
+            with self.subTest(case=label):
+                # A fresh router per case: the live run spends gate
+                # decisions and detection budget, which would otherwise
+                # leak into the next case.
+                rp, _ = _router()
+                rl, _ = _router()
+                pre = await rp.preview_command(command, **kwargs)
+                live = await rl.run_command(command, **kwargs)
+                self.assertEqual(bool(pre.blocked_reason),
+                                 bool(live.blocked_reason),
+                                 "%s: one refused and the other did not"
+                                 % label)
+                if live.blocked_reason:
+                    self.assertEqual(pre.blocked_reason, live.blocked_reason,
+                                     "%s: the reasons differ" % label)
+
+    async def test_the_path_it_reports_is_the_path_that_would_run(self):
+        for label, command, kwargs in _PREVIEW_CASES:
+            with self.subTest(case=label):
+                rp, _ = _router()
+                rl, _ = _router()
+                pre = await rp.preview_command(command, **kwargs)
+                live = await rl.run_command(command, **kwargs)
+                self.assertEqual(pre.path, live.path, label)
+
+    async def test_the_rewrite_it_reports_is_the_rewrite_that_would_run(self):
+        rp, _ = _router()
+        rl, c2 = _router()
+        pre = await rp.preview_command("nmap -T5 -sV 10.0.1.5",
+                                       server_side=True)
+        await rl.run_command("nmap -T5 -sV 10.0.1.5", server_side=True)
+        self.assertEqual(pre.effective_command,
+                         " ".join(c2.exec_calls[-1]["argv"]))
+
+
+class TestThePreviewTouchesNothing(IsolatedAsyncioTestCase):
+    """The fake C2 saw nothing -- the assertion this file leans on most.
+
+    A preview that also ran the command would pass every other check in
+    this class, which is why each of these asserts on `nothing_ran()` or
+    on the approvals table rather than on the returned object.
+    """
+
+    async def test_the_fake_c2_saw_nothing(self):
+        for label, command, kwargs in _PREVIEW_CASES:
+            with self.subTest(case=label):
+                r, c2 = _router()
+                await r.preview_command(command, **kwargs)
+                self.assertTrue(c2.nothing_ran(), label)
+
+    async def test_no_approval_row_is_written_for_a_knock(self):
+        r, _ = _router()
+        await r.preview_command("lsassy -u a -p b 10.0.1.5", server_side=True)
+        self.assertEqual(_approvals(r), 0)
+
+    async def test_no_approval_row_is_written_for_a_tier_one_either(self):
+        # request() writes an already-decided row here; preview must not.
+        r, _ = _router()
+        res = await r.preview_command("kill", beacon_id="raccoon-fox")
+        self.assertIsNotNone(res.blocked_reason)
+        self.assertEqual(_approvals(r), 0)
+
+    async def test_a_supervised_preview_does_not_wait_for_an_operator(self):
+        # run_command would block here until the approval times out.
+        r, c2 = _router(mode="supervised")
+        res = await asyncio.wait_for(
+            r.preview_command("lsassy -u a -p b 10.0.1.5", server_side=True),
+            timeout=1.0)
+        self.assertTrue(res.gate.would_ask)
+        self.assertIsNone(res.allowed)
+        self.assertEqual(_approvals(r), 0)
+        self.assertTrue(c2.nothing_ran())
+
+    async def test_an_auto_pause_preview_does_not_raise(self):
+        r, _ = _router(mode="auto", unattended="pause")
+        res = await r.preview_command("lsassy -u a -p b 10.0.1.5",
+                                      server_side=True)
+        self.assertIsNone(res.allowed)
+        self.assertEqual(_approvals(r), 0)
+
+    async def test_previewing_spends_no_detection_budget(self):
+        r, _ = _router(beacon_output="connection reset by peer")
+        for _ in range(10):
+            await r.preview_command("whoami", beacon_id="raccoon-fox")
+        self.assertEqual(r.gate.detection_count, 0)
+
+
+class TestThePreviewReportsWhatItChecked(IsolatedAsyncioTestCase):
+    async def test_an_out_of_scope_target_reports_the_scope_reason(self):
+        r, _ = _router()
+        res = await r.preview_command("nmap -sV 172.16.0.5", server_side=True)
+        self.assertIsNotNone(res.blocked_reason)
+        # Refused before the gate was priced, so there is nothing to show.
+        self.assertIsNone(res.gate)
+
+    async def test_an_unknown_beacon_reports_the_route_not_an_ev(self):
+        r, _ = _router()
+        res = await r.preview_command("lsassy -u a -p b 10.0.1.5",
+                                      beacon_id="raccoon-ghost")
+        self.assertIsNotNone(res.blocked_reason)
+        self.assertIsNone(res.gate)
+
+    async def test_metachars_are_refused_before_anything_else(self):
+        r, _ = _router()
+        res = await r.preview_command("shell whoami; id",
+                                      beacon_id="raccoon-fox")
+        self.assertIn("shell syntax", res.blocked_reason)
+        self.assertIsNone(res.tier)
+
+    async def test_a_free_command_reports_its_tier_and_allows(self):
+        r, _ = _router()
+        res = await r.preview_command("whoami", beacon_id="raccoon-fox")
+        self.assertIsNone(res.blocked_reason)
+        self.assertTrue(res.allowed)
+        self.assertEqual(res.tier, safety.TIER_FREE)
+
+    async def test_a_knock_reports_the_ev_the_gate_would_use(self):
+        r, _ = _router()
+        res = await r.preview_command("lsassy -u a -p b 10.0.1.5",
+                                      server_side=True)
+        self.assertEqual(res.tier, safety.TIER_KNOCK)
+        self.assertIsNotNone(res.gate)
+        self.assertIn("ev", res.gate.numbers)
+        self.assertEqual(res.action_key, "lsass_dump")
+
+    async def test_a_check_that_crashes_previews_as_a_refusal(self):
+        # The same property run_command has: a crashing check has not
+        # approved anything, and a preview must not raise at the caller.
+        r, _ = _router()
+        with unittest.mock.patch.object(
+                safety, "classify", side_effect=RuntimeError("boom")):
+            res = await r.preview_command("whoami", beacon_id="raccoon-fox")
+        self.assertIn("a safety check failed", res.blocked_reason)
+
+
 if __name__ == "__main__":
     unittest.main()
