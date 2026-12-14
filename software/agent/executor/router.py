@@ -240,6 +240,36 @@ class _Plan(NamedTuple):
     view: str
 
 
+class _ScreenNotes:
+    """What a preview wants to know, filled in as the screen learns it.
+
+    A class with two named fields rather than a dict, because a dict here
+    is stringly typed: `notes["classifcation"]` would read as None and the
+    preview would silently report no tier. The two fields are the whole
+    contract and a reader sees it at the signature.
+
+    One of these belongs to one call, and that is correct by construction
+    rather than held by a test. `dispatch_parallel_tasks` runs several
+    executors against one `Router` at the same time, so a field on the
+    router would be read by the wrong task.
+
+    No test can tell the two designs apart today, and the honest reason is
+    worth writing down: in preview mode `_screen` has no `await` between
+    writing these fields and reading them -- the only suspension point in
+    the method is `gate.request`, on the live branch -- so two previews
+    cannot interleave and a shared object would be overwritten without
+    ever being read wrongly. The race is latent. It becomes real the day
+    an `await` lands anywhere in the preview path, and nothing would catch
+    that, which is the whole argument for paying a per-call object now.
+    """
+
+    __slots__ = ("classification", "gate")
+
+    def __init__(self):
+        self.classification = None
+        self.gate = None
+
+
 class CommandPreview(NamedTuple):
     """What `run_command` would answer, without it having run.
 
@@ -436,10 +466,10 @@ class Router:
         and the C2 is not called at all. The gate is asked for a price
         rather than a decision.
         """
-        sink = {}
+        notes = _ScreenNotes()
         try:
             screened = await self._screen(command, beacon_id, server_side,
-                                          p_success_override, sink=sink)
+                                          p_success_override, notes=notes)
         except ControlSignal:
             # A preview must not end a campaign or suspend it: nothing was
             # proposed. The gate's preview path raises neither, so this is
@@ -453,10 +483,10 @@ class Router:
                 "a safety check failed (%s); refusing the command"
                 % type(exc).__name__)
 
-        cls = sink.get("classification")
+        cls = notes.classification
         tier = cls.tier if cls is not None else None
         action_key = cls.action_key if cls is not None else ""
-        gate_preview = sink.get("gate")
+        gate_preview = notes.gate
 
         if isinstance(screened, ActionResult):
             return CommandPreview(False, screened.blocked_reason, tier,
@@ -486,20 +516,17 @@ class Router:
                               rewritten, gate_preview)
 
     async def _screen(self, command, beacon_id, server_side,
-                      p_success_override, sink=None) -> Union[ActionResult, _Plan]:
+                      p_success_override, notes=None) -> Union[ActionResult, _Plan]:
         """Steps 1 to 6: a refusal, or the plan for step 7.
 
-        `sink` turns this into a preview: step 4 reports what the gate
+        `notes` turns this into a preview: step 4 reports what the gate
         would answer instead of asking it, and the caller stops before
         step 7 -- so a preview reaches every refusal this method can
         produce and none of its effects. What it learned is written into
-        the caller's own dict, because every other path through here
-        returns a refusal or a plan and neither has room for it.
-
-        The dict belongs to the caller and not to the router on purpose:
-        `dispatch_parallel_tasks` runs several executors against one
-        Router at the same time, so a field on `self` would be read by
-        the wrong task.
+        the caller's own `_ScreenNotes`, because every other path through
+        here returns a refusal or a plan and neither has room for it, and
+        the ten refusals are guard clauses that are clearer as early
+        returns than threaded through one exit.
         """
         if safety.has_shell_metachars(command):
             return blocked(
@@ -520,8 +547,8 @@ class Router:
         kind = self.target_kind(beacon_id, server_side=server_side)
         classification = safety.classify(
             command, kind, self._uplink_check(beacon_id), self._phase5_enabled)
-        if sink is not None:
-            sink["classification"] = classification
+        if notes is not None:
+            notes.classification = classification
 
         reason = self._scope.check(view, self._resolve_host,
                                    require_target=_reaches_the_network(
@@ -547,11 +574,11 @@ class Router:
             route = _route_problem(beacon_id, server_side, self._beacon_ids)
             if route:
                 return blocked(route)
-            if sink is not None:
+            if notes is not None:
                 # Reported, not asked. The gate's own preview writes no
                 # row and takes no answer, so a suspended or supervised
                 # run is described rather than entered.
-                sink["gate"] = self.gate.preview(
+                notes.gate = self.gate.preview(
                     classification, p_success_override=p_success_override)
             else:
                 decision = await self.gate.request(

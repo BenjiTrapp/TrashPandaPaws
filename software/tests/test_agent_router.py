@@ -1361,6 +1361,52 @@ class TestThePreviewTouchesNothing(IsolatedAsyncioTestCase):
         self.assertEqual(r.gate.detection_count, 0)
 
 
+class TestTwoPreviewsAtOnce(IsolatedAsyncioTestCase):
+    """One Router, several previews in flight, each reporting its own.
+
+    **This does not prove the per-call `_ScreenNotes` is necessary, and it
+    cannot.** In preview mode `_screen` has no `await` between writing the
+    notes and reading them, so two previews never interleave: moving the
+    notes onto the router passes this class unchanged, which was checked
+    by doing it. The race is latent, not actual.
+
+    What this does hold is the shape -- that a free command reports no
+    gate and a knock reports one, under concurrency rather than one at a
+    time -- so it is a regression test for the reporting, not a proof
+    about the storage. Said plainly because a test that cannot fail pins
+    nothing, and claiming otherwise in a docstring is worse than having no
+    test at all.
+    """
+
+    async def test_each_preview_reports_its_own_command(self):
+        r, c2 = _router()
+        free, knock, hard = await asyncio.gather(
+            r.preview_command("whoami", beacon_id="raccoon-fox"),
+            r.preview_command("lsassy -u a -p b 10.0.1.5", server_side=True),
+            r.preview_command("kill", beacon_id="raccoon-fox"))
+        self.assertEqual(free.tier, safety.TIER_FREE)
+        self.assertEqual(knock.tier, safety.TIER_KNOCK)
+        self.assertEqual(knock.action_key, "lsass_dump")
+        self.assertIsNotNone(hard.blocked_reason)
+        # The free one never reached the gate; the knock one did. Crossed
+        # notes would give the free command the knock's numbers.
+        self.assertIsNone(free.gate)
+        self.assertIsNotNone(knock.gate)
+        self.assertTrue(c2.nothing_ran())
+
+    async def test_many_at_once_keep_their_own_tier(self):
+        r, _ = _router()
+        results = await asyncio.gather(*[
+            r.preview_command(cmd, **kw)
+            for _ in range(8)
+            for cmd, kw in (("whoami", {"beacon_id": "raccoon-fox"}),
+                            ("lsassy -u a -p b 10.0.1.5",
+                             {"server_side": True}))])
+        for i, res in enumerate(results):
+            expected = safety.TIER_FREE if i % 2 == 0 else safety.TIER_KNOCK
+            self.assertEqual(res.tier, expected, i)
+
+
 class TestThePreviewReportsWhatItChecked(IsolatedAsyncioTestCase):
     async def test_an_out_of_scope_target_reports_the_scope_reason(self):
         r, _ = _router()

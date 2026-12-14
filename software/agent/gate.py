@@ -73,6 +73,17 @@ class GatePreview(NamedTuple):
     numbers: Optional[dict] = None
 
 
+class _Triage(NamedTuple):
+    """Which ending applies, and the sentence that explains it.
+
+    `kind` is one of "free", "hard", "unrecognised", "skip" or "knock".
+    Only "knock" leaves anything to work out; the other four carry their
+    own reason and nothing else has to be computed.
+    """
+    kind: str
+    reason: str
+
+
 class GatePauseRequested(ControlSignal):
     """Raised for a tier-2 action when unattended_behavior is "pause".
 
@@ -276,6 +287,52 @@ class Gate:
 
     # ── The decision ──
 
+    def _triage(self, classification) -> "_Triage":
+        """Which of `request`'s endings applies, decided without any effect.
+
+        The one place that knows the tiers. `request` and `preview` differ
+        in what they *do* about an ending -- write a row, raise, wait for
+        an operator, or merely say so -- and not in which ending applies,
+        so the choosing lives here and the doing lives in them.
+
+        An earlier version had this branch written out twice, with a
+        comment arguing the duplication was deliberate because every path
+        through `request` writes something. The argument was wrong about
+        the consequence: within a day the two copies disagreed about the
+        wording of an EV refusal, which is exactly the drift two copies
+        produce. Tier is compared for equality against the three known
+        values so that anything else is refused rather than waved through.
+        """
+        tier = classification.tier
+        if tier == safety.TIER_FREE:
+            # Nothing to ask, and a row per free command would flood the
+            # table. This is the one tier that writes none.
+            return _Triage("free", "no approval needed")
+        if tier == safety.TIER_HARD:
+            return _Triage("hard",
+                           classification.reason or "irreversible action")
+        if tier != safety.TIER_KNOCK:
+            return _Triage("unrecognised",
+                           "unrecognised tier %r; refused" % (tier,))
+        if self.mode == "auto" and self.unattended_behavior == "skip":
+            return _Triage(
+                "skip",
+                "no operator is present and this run skips gated actions")
+        return _Triage("knock", "")
+
+    def _knock_route(self) -> str:
+        """Which of the three endings a tier-2 action takes here.
+
+        Also one place rather than two: the mode and the unattended
+        behaviour are read here, so neither `request` nor `preview`
+        compares those strings itself.
+        """
+        if self.mode == "auto" and self.unattended_behavior == "pause":
+            return "pause"
+        if self.mode == "auto":
+            return "ev"
+        return "operator"
+
     def preview(self, classification, *, p_success_override=None) -> GatePreview:
         """Price an action without deciding one. Writes nothing, ever.
 
@@ -298,54 +355,39 @@ class Gate:
         detection count already spent.
         """
         tier = classification.tier
-        if tier == safety.TIER_FREE:
-            return GatePreview(tier, False, True, "no approval needed")
-        if tier == safety.TIER_HARD:
-            return GatePreview(
-                tier, False, False,
-                classification.reason or "irreversible action")
-        if tier != safety.TIER_KNOCK:
-            return GatePreview(tier, False, False,
-                               "unrecognised tier %r; refused" % (tier,))
-
-        if self.mode == "auto" and self.unattended_behavior == "skip":
-            return GatePreview(tier, False, False,
-                               "skipped: no operator is present")
+        triage = self._triage(classification)
+        if triage.kind == "free":
+            return GatePreview(tier, False, True, triage.reason)
+        if triage.kind in ("hard", "unrecognised", "skip"):
+            return GatePreview(tier, False, False, triage.reason)
 
         numbers = self._evaluate(classification, p_success_override)
-        if self.mode == "auto" and self.unattended_behavior == "pause":
-            # request() raises GatePauseRequested at this point. A preview
-            # answers instead: the campaign would suspend and the operator
-            # would decide, so the verdict is not ours to report.
+        route = self._knock_route()
+        if route == "pause":
+            # request() raises GatePauseRequested here. A preview answers
+            # instead: the campaign would suspend and the operator would
+            # decide, so the verdict is not ours to report.
             return GatePreview(tier, True, None,
                                "the campaign would pause for the operator",
                                numbers)
-        if self.mode == "auto":
+        if route == "ev":
             allowed, reason = self._ev_verdict(numbers)
             return GatePreview(tier, False, allowed, reason, numbers)
         return GatePreview(tier, True, None,
                            "the operator would be asked", numbers)
 
     async def request(self, classification, *, p_success_override=None):
-        tier = classification.tier
-
-        # None of these writes a row: a row is an invitation to answer, and
-        # an irreversible action must not be answerable, while a free one
-        # has nothing to ask. Tier is compared for equality against the three
-        # known values so that anything else is refused, not waved through.
-        if tier == safety.TIER_FREE:
-            # Nothing to ask, and a row per free command would flood the
-            # table. This is the one tier that writes none.
-            return GateDecision(True, "no approval needed", "free", None)
-        if tier == safety.TIER_HARD:
-            return self._refuse_hard(
-                classification, classification.reason or "irreversible action")
-        if tier != safety.TIER_KNOCK:
-            return self._refuse_hard(
-                classification, "unrecognised tier %r; refused" % (tier,))
-
-        if self.mode == "auto" and self.unattended_behavior == "skip":
-            return self._skip(classification)
+        # Which ending applies is `_triage`'s; what to do about it is
+        # this method's. None of the first three writes a row: a row is an
+        # invitation to answer, and an irreversible action must not be
+        # answerable, while a free one has nothing to ask.
+        triage = self._triage(classification)
+        if triage.kind == "free":
+            return GateDecision(True, triage.reason, "free", None)
+        if triage.kind in ("hard", "unrecognised"):
+            return self._refuse_hard(classification, triage.reason)
+        if triage.kind == "skip":
+            return self._skip(classification, triage.reason)
 
         numbers = self._evaluate(classification, p_success_override)
         approval_id = queries.create_approval(
@@ -353,7 +395,8 @@ class Gate:
             json.dumps(classification._asdict(), default=str),
             json.dumps(numbers, default=str))
 
-        if self.mode == "auto" and self.unattended_behavior == "pause":
+        route = self._knock_route()
+        if route == "pause":
             # The row is written and left pending on purpose, which is why
             # this moved below create_approval: the campaign suspends and
             # the knock has to be waiting when the operator returns. Raising
@@ -373,7 +416,7 @@ class Gate:
             # so under known limits rather than leaving it to be found.
             raise GatePauseRequested(classification.action_key)
 
-        if self.mode == "auto":
+        if route == "ev":
             return self._decide_by_ev(approval_id, numbers)
         return await self._ask_operator(approval_id, numbers, classification)
 
@@ -398,7 +441,7 @@ class Gate:
         queries.decide_approval(self._conn, approval_id, _REFUSED, "hard")
         return GateDecision(False, reason, "hard", None)
 
-    def _skip(self, classification):
+    def _skip(self, classification, reason):
         """Refuse without evaluating, but on the record.
 
         The rule for this layer is that the agent may act unleashed and
@@ -412,9 +455,7 @@ class Gate:
             json.dumps({"skipped": True,
                         "reason": "unattended_behavior is skip"}))
         queries.decide_approval(self._conn, approval_id, _REFUSED, "skip")
-        return GateDecision(
-            False, "no operator is present and this run skips gated actions",
-            "skip", None)
+        return GateDecision(False, reason, "skip", None)
 
     def _evaluate(self, classification, p_success_override):
         # A missing p_detect is substituted, not floored. safety._row defaults
