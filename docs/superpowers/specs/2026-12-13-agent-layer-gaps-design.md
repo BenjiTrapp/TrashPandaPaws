@@ -231,6 +231,23 @@ chart = BarChart(["4.1 Dry-run", "2.1 MITRE field", "2.4 Attribution", "3.1 Refu
 
 **Verdict: ADOPT.** Highest priority.
 
+> **Implemented on 2026-12-14.** `Router.preview_command`
+> (`software/agent/executor/router.py`), `Gate.preview`
+> (`software/agent/gate.py`) and
+> `POST /api/ai/campaign/<id>/preview` (`software/agent/service.py`),
+> documented at `docs/AGENT.md` under the approval gate. It came in at
+> the estimated 4 days of work. Two things the estimate did not foresee,
+> both recorded here because the next candidate inherits them:
+> the screen's findings had to travel in a dict the **caller** owns
+> rather than a field on the router, because `dispatch_parallel_tasks`
+> runs several executors against one `Router` concurrently; and the
+> first version of the agreement test ran every case against a
+> gate that allowed everything, so the one branch it got wrong was the
+> one branch no case reached. The dependency-count test this document
+> calls a prerequisite was written first, as
+> `TestTheAgentsFileHasNotGrown` in
+> `software/tests/test_requirements_pins.py`.
+
 **Reason.** The best value over effort here, and the only candidate whose
 mechanism is entirely this repository's own. There is no preview at all
 today, and every piece one needs already exists and already runs before
@@ -668,13 +685,15 @@ that is off by default is only honest if the off state is the tested one.
 Each would need a test asserting that **with the switch off, the promise
 holds**: that the shipped configuration leaves it off, that the agent
 image still declares a non-root `USER`
-(`test_agent_deployment.py:138` already does this), and — the one that
-does not exist — that `software/agent/requirements.txt` names **exactly**
-four distributions. The shape for that last one is
-`software/tests/test_requirements_pins.py:122`'s
-`assertEqual(names, EXPECTED)` applied to the agent's file. **Writing it
-is a prerequisite for any of these switches**, and worth doing on its own
-merits, since the promise it would hold is currently held by a comment.
+(`test_agent_deployment.py:138` already does this), and that
+`software/agent/requirements.txt` names **exactly** four distributions.
+
+That last one did not exist when this was written and **now does**:
+`TestTheAgentsFileHasNotGrown` in
+`software/tests/test_requirements_pins.py`, in the shape of that file's
+`assertEqual(names, EXPECTED)` for the implant's eight. It was built
+first, on 2026-12-14, ahead of any switch, because the promise it holds
+was worth pinning whether or not a switch is ever flipped.
 
 For the shipped-default half the precedent is exact:
 `software/tests/test_status_quo.py:231`
@@ -694,12 +713,13 @@ note = Callout("Total for the first four: 22 days. 4.1 and 2.4 share no files, s
 
 ### What comes first, and why
 
-**4.1, the dry-run.** It depends on nothing, touches no file 2.4 touches,
-has no promise collision, and is the best value over effort. Its
-mechanism is entirely this repository's own — `_screen` already exists,
-already runs before execution, already sits outside the model's reach.
+**4.1, the dry-run — done, 2026-12-14.** It depended on nothing, touched
+no file 2.4 touches, had no promise collision, and was the best value
+over effort. Its mechanism was entirely this repository's own: `_screen`
+already existed, already ran before execution, already sat outside the
+model's reach. **The next item in the sequence is therefore 2.4.**
 
-**2.4, the five attribution columns, in parallel.** It closes a
+**2.4, the five attribution columns.** It closes a
 documented limit, the fix has a precedent in the tree, and it is the
 precondition for two later candidates. Its *completion* is largely
 deletion — five artefacts, one of which
@@ -729,7 +749,7 @@ carry a fifth pinned dependency — and that decision is the operator's.
 | **2.1** | Every `RISK_TABLE` row either names a technique or says in its `reason` why it has none. Every technique id matches `T[0-9]{4}(\.[0-9]{3})?`. The report names the technique for a finding that has one and omits the field for one that does not, in the shape of `software/tests/test_agent_report.py:110` `test_a_finding_with_no_basis_is_not_given_one`. |
 | **3.1** | Every refusal site produces exactly one code; every code is reachable from some site, both directions, in the shape of `software/tests/test_agent_tools.py:279`. A hard-tier refusal's code survives into the approval row, so `software/tests/test_agent_gate.py:1047` `TestATierOneRefusalIsOnTheRecord` extends rather than duplicates. |
 | **3.2** | A counter that does not count what must not be counted — one assertion per excluded output pattern, in the shape of `software/agent/gate.py:106-111`'s written exclusion list. The refusal happens **before** the gate, so no approval is spent on a command the counter would refuse (the ordering `software/tests/test_agent_router.py:244` `TestCheckOrder` already holds). The counter is per-run, and a second run does not inherit it. |
-| **the four switches** | With the switch **off**, the promise holds: the shipped configuration leaves it off (the shape of `software/tests/test_status_quo.py:231`) and the agent image still declares a non-root `USER` (`test_agent_deployment.py:138`). Plus **one test that does not exist yet and is a prerequisite**: that `software/agent/requirements.txt` names *exactly* four distributions, in the shape of `test_requirements_pins.py:122`. A switch whose off state is untested is not off. |
+| **the four switches** | With the switch **off**, the promise holds: the shipped configuration leaves it off (the shape of `software/tests/test_status_quo.py:231`) and the agent image still declares a non-root `USER` (`test_agent_deployment.py:138`). Plus the dependency count, which **now has a test**: `TestTheAgentsFileHasNotGrown` in `test_requirements_pins.py`, built 2026-12-14. A switch whose off state is untested is not off. |
 | **1.5** | Fail closed on every unsupported platform, one assertion per platform. Orphaned rules swept at startup, with a test that kills the process. Apply and delete argv symmetric. `software/tests/test_agent_deployment.py:138` and `software/tests/test_status_quo.py:105` must both stay green — which is the test that fails first, and the reason this is last. |
 
 ---
@@ -748,7 +768,8 @@ citations.
    reading the test, which is an `assertIn` loop. The reviewer simulated
    a fifth pin against every named test and found the suite green. This
    is why that promise now says "prose only" and why writing the missing
-   test is a prerequisite rather than an afterthought.
+   test is a prerequisite rather than an afterthought. It was written on
+   2026-12-14, before any of the work this document sequences.
 2. **A collision was missed entirely** on the first pass: the agent
    carries no `cryptography` pin, so both encrypted checkpoints and
    signed evidence need a fifth dependency. That is what produced the
