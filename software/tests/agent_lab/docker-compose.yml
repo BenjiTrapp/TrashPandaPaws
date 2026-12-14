@@ -97,8 +97,15 @@ services:
   # ── The team server ──
   #
   # The artefact the project ships, built from the shipped Dockerfile and
-  # unmodified. Binds every interface *inside* its container because
-  # nothing is published; the containment is the network, not the bind.
+  # unmodified. Configured entirely through RACCOON_* variables, because
+  # its ENTRYPOINT builds `python3 -m software.c2.server` from them and
+  # then appends "$@" (entrypoint.sh:106) -- a `command:` naming the
+  # module arrives as arguments and the server exits 2 with
+  # "unrecognized arguments". Flags are still fine that way, which is how
+  # --no-manage-listeners gets in.
+  #
+  # Binds every interface *inside* its container because nothing is
+  # published; the containment is the network, not the bind.
   teamserver:
     build:
       context: ../../..
@@ -108,15 +115,18 @@ services:
     environment:
       - RACCOON_KEY=${RACCOON_KEY:-}
       - RACCOON_TOKEN=${RACCOON_TOKEN:-}
-    command: >
-      python -m software.c2.server
-      --host 0.0.0.0 --port 8443
-      --operator-host 0.0.0.0 --operator-port 8444
-      --data-dir /data
-      --no-manage-listeners
+      - RACCOON_HOST=0.0.0.0
+      - RACCOON_PORT=8443
+      - RACCOON_OPERATOR_HOST=0.0.0.0
+      - RACCOON_OPERATOR_PORT=8444
+      - RACCOON_DATA=/data/raccoon-c2
+    command: ["--no-manage-listeners"]
     tmpfs:
-      # State is not kept: no run may see another's fleet.
-      - /data
+      # State is not kept: no run may see another's fleet. uid/gid are
+      # not decoration: a tmpfs mounts root-owned 755 and, unlike a named
+      # volume, inherits nothing from the image -- the server then exits
+      # 2 with "cannot write the operator token ... (Permission denied)".
+      - /data/raccoon-c2:uid=1000,gid=1000
     healthcheck:
       test: ["CMD", "python", "-c",
              "import socket; [socket.create_connection(('127.0.0.1', p), 2).close() for p in (8443, 8444)]"]
@@ -168,7 +178,9 @@ services:
       # cannot carry that. Read-only, so the container cannot rewrite it.
       - ${AGENT_SECRET_DIR:-./secrets}:/run/secrets:ro
     tmpfs:
-      - /data/raccoon-agent
+      # Same reason as the team server's: root-owned by default, and this
+      # image also runs as uid 1000.
+      - /data/raccoon-agent:uid=1000,gid=1000
     healthcheck:
       test: ["CMD", "python", "-c",
              "import socket; socket.create_connection(('127.0.0.1', 8099), 2).close()"]

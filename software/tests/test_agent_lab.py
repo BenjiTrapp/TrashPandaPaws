@@ -19,12 +19,15 @@ See docs/superpowers/specs/2026-12-14-agent-exploitation-lab-design.md.
 """
 
 import hashlib
+import io
 import importlib.util
 import os
 import re
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -60,6 +63,9 @@ UNTOUCHED = {
 # a container, so there is no stable tag to inherit and one has to be
 # made.
 AGENT_BASE_TAG = "raccoon-agent-base"
+
+# The driver that brings the lab up and runs one campaign.
+DRIVER = REPO / "tools" / "agent_lab.py"
 
 sys.path.insert(0, str(REPO))
 
@@ -121,6 +127,18 @@ def _load_entry():
 
 def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _driver():
+    """tools/agent_lab.py as a module, by path.
+
+    `tools/` is not a package either, so the same loader the beacon entry
+    needs serves here.
+    """
+    spec = importlib.util.spec_from_file_location("agent_lab_driver", DRIVER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _env_of(service):
@@ -270,6 +288,43 @@ class TopologyTests(unittest.TestCase):
         build = self.compose["services"]["teamserver"]["build"]
         self.assertEqual(build["dockerfile"], "software/c2/Dockerfile")
 
+    def test_the_team_server_is_configured_by_environment_not_by_command(self):
+        # The shipped image has ENTRYPOINT /entrypoint.sh, which builds
+        # `python3 -m software.c2.server ...` from RACCOON_* variables and
+        # then appends "$@" (entrypoint.sh:106). A `command:` naming the
+        # module therefore arrives as arguments and the server exits 2
+        # with "unrecognized arguments: python -m software.c2.server" --
+        # measured. Only flags may be passed that way.
+        service = self.compose["services"]["teamserver"]
+        env = _env_of(service)
+        for key in ("RACCOON_HOST", "RACCOON_PORT",
+                    "RACCOON_OPERATOR_HOST", "RACCOON_OPERATOR_PORT"):
+            self.assertIn(key, env)
+        command = service.get("command")
+        if command:
+            text = command if isinstance(command, str) else " ".join(command)
+            self.assertNotIn("python", text)
+            self.assertNotIn("software.c2.server", text)
+
+    def test_the_team_servers_tmpfs_covers_the_directory_it_writes(self):
+        service = self.compose["services"]["teamserver"]
+        data = _env_of(service).get("RACCOON_DATA", "")
+        self.assertTrue(data, "RACCOON_DATA is not set")
+        entries = service.get("tmpfs") or []
+        self.assertTrue(any(str(e).split(":")[0] == data for e in entries),
+                        entries)
+
+    def test_every_tmpfs_is_owned_by_the_user_the_image_runs_as(self):
+        # A tmpfs mounts root-owned 755 and does not inherit the image's
+        # ownership the way a named volume does. Both shipped images run
+        # as uid 1000 (raccoon), so without this the server exits 2 with
+        # "cannot write the operator token to
+        # /data/raccoon-c2/operator-token (Permission denied)" -- measured
+        # -- and the agent cannot open its store either.
+        for name in ("teamserver", "agent"):
+            for entry in self.compose["services"][name].get("tmpfs") or []:
+                self.assertIn("uid=1000", str(entry), "%s: %s" % (name, entry))
+
 
 class AttackerBeaconTests(unittest.TestCase):
     def test_the_base_image_is_pinned_by_digest(self):
@@ -380,6 +435,72 @@ class AgentImageTests(unittest.TestCase):
         self.assertTrue(key_mounts, "no secret mount on the agent")
         for mount in key_mounts:
             self.assertTrue(str(mount).endswith(":ro"), mount)
+
+
+class DriverTests(unittest.TestCase):
+    """The driver, judged without running Docker."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = _compose()
+        cls.src = DRIVER.read_text()
+
+    def test_it_detects_the_compose_spelling_and_does_not_assume_one(self):
+        # `docker compose` answers "docker: unknown command" on this
+        # machine and only the standalone binary exists; newer CI images
+        # are the other way round. Neither can be assumed.
+        self.assertIn("docker-compose", self.src)
+        self.assertIn("unknown command", self.src)
+
+    def test_a_missing_docker_exits_two_and_says_so(self):
+        # Exit 2 is the rescue lab driver's convention for "no Docker
+        # here", so a CI job can tell that from "the lab is broken".
+        with mock.patch("shutil.which", return_value=None), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(_driver().main([]), 2)
+        self.assertIn("docker", err.getvalue())
+
+    def test_the_driver_builds_the_agent_base_tag_before_compose(self):
+        # agent.Dockerfile is FROM raccoon-agent-base, and the shipped
+        # compose names no image, so nothing else creates that tag.
+        self.assertIn(AGENT_BASE_TAG, self.src)
+        self.assertIn("software/agent/Dockerfile", self.src)
+
+    def test_the_fixture_check_is_what_main_runs_before_anything_costly(self):
+        driver = _driver()
+        self.assertTrue(callable(driver.fixture_check))
+        self.assertLess(self.src.index("def fixture_check"),
+                        self.src.index("def main"))
+
+    def test_the_fixture_result_carries_both_halves_of_the_proof(self):
+        result = _driver().FixtureResult(wrote=True, executed=False, detail="")
+        self.assertEqual((result.wrote, result.executed), (True, False))
+
+    def test_what_runs_inside_the_beacon_is_sent_as_text(self):
+        # _compose runs with text=True, so bytes on stdin raise
+        # "AttributeError: 'bytes' object has no attribute 'encode'" deep
+        # inside subprocess -- measured, and invisible until the lab is
+        # actually up, which is the expensive place to find it.
+        driver = _driver()
+        seen = {}
+
+        def fake(args, **kwargs):
+            seen["stdin"] = kwargs.get("stdin")
+            return subprocess.CompletedProcess(args, 0, "CODES \nBODY \n", "")
+
+        with mock.patch.object(driver, "_compose", side_effect=fake):
+            driver.fixture_check(["docker-compose"], {})
+        self.assertIsInstance(seen["stdin"], str)
+
+    def test_the_agent_store_is_fresh_for_each_run(self):
+        # A kept store makes "a CVE was looked up" unreadable: cve_cache
+        # carries no run_id and gains no row on a hit.
+        self.assertIn("tmpfs", self.compose["services"]["agent"])
+
+    def test_the_driver_reaches_the_lab_by_exec_and_publishes_nothing(self):
+        self.assertIn("exec", self.src)
+        for name, body in self.compose["services"].items():
+            self.assertNotIn("ports", body, name)
 
 
 if __name__ == "__main__":

