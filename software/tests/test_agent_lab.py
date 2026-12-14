@@ -563,6 +563,15 @@ class DriverTests(unittest.TestCase):
             _env_of(self.compose["services"]["agent"])["AGENT_DB_PATH"],
             _driver().AGENT_DB_PATH)
 
+    def test_the_aws_region_reaches_the_agent(self):
+        # provider.bedrock_base_url() builds the endpoint from AWS_REGION
+        # and otherwise falls back to eu-central-1. An operator in a US
+        # region would silently get an EU endpoint, and a us.* model id
+        # sent there fails at the first call rather than at
+        # configuration.
+        self.assertIn("AWS_REGION",
+                      _env_of(self.compose["services"]["agent"]))
+
     def test_the_driver_reaches_the_lab_by_exec_and_publishes_nothing(self):
         self.assertIn("exec", self.src)
         for name, body in self.compose["services"].items():

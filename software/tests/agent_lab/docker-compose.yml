@@ -159,6 +159,11 @@ services:
       - RACCOON_TOKEN=${RACCOON_TOKEN:-}
       - AGENT_PROVIDER=${AGENT_PROVIDER:-}
       - AGENT_MODEL=${AGENT_MODEL:-}
+      # bedrock builds its endpoint from this and otherwise falls back to
+      # eu-central-1 (provider.py:514). An operator in a US region would
+      # silently get an EU endpoint, and a us.* model id sent there fails
+      # at the first call instead of at configuration.
+      - AWS_REGION=${AWS_REGION:-}
       # The key reaches the agent as a file and never as a value. A
       # literal here would land in git, and this repository has a hook
       # that refuses credential material in a diff; a command-line
