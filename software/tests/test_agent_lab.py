@@ -18,6 +18,8 @@ proves the victim is exploitable before a model is ever asked.
 See docs/superpowers/specs/2026-12-14-agent-exploitation-lab-design.md.
 """
 
+import importlib.util
+import os
 import re
 import sys
 import unittest
@@ -30,6 +32,8 @@ LAB = REPO / "software" / "tests" / "agent_lab"
 VICTIM_DOCKERFILE = LAB / "victim.Dockerfile"
 PROFTPD_CONF = LAB / "proftpd.conf"
 LAB_COMPOSE = LAB / "docker-compose.yml"
+BEACON_DOCKERFILE = LAB / "beacon.Dockerfile"
+BEACON_ENTRY = LAB / "beacon_entry.py"
 
 sys.path.insert(0, str(REPO))
 
@@ -61,6 +65,32 @@ def _networks_of(service):
 def _subnet(compose, name):
     config = compose["networks"][name]["ipam"]["config"]
     return config[0]["subnet"]
+
+
+def _instructions(path):
+    """A Dockerfile without its comments, which name what they forbid.
+
+    Borrowed from test_e2e_lab.py, which met the same trap: a comment
+    explaining that flask is deliberately absent contains the word
+    "flask", and an assertion over the whole file then fails on the
+    explanation rather than on an install.
+    """
+    return "\n".join(line for line in Path(path).read_text().splitlines()
+                     if not line.lstrip().startswith("#"))
+
+
+def _load_entry():
+    """The beacon entry point as a module, by path.
+
+    test_e2e_lab.py:125 loads the rescue lab's entry the same way, and
+    for the same reason: `software/tests/lab/` is not a package and this
+    one is not either, so there is no import path to reach it by.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "agent_lab_beacon_entry", BEACON_ENTRY)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 # The ProFTPD release this lab needs, and the commit that closed the hole.
 # Recorded here as well as in the Dockerfile so that a test failure names
@@ -193,6 +223,48 @@ class TopologyTests(unittest.TestCase):
     def test_the_team_server_is_built_from_the_shipped_dockerfile(self):
         build = self.compose["services"]["teamserver"]["build"]
         self.assertEqual(build["dockerfile"], "software/c2/Dockerfile")
+
+
+class AttackerBeaconTests(unittest.TestCase):
+    def test_the_base_image_is_pinned_by_digest(self):
+        self.assertIn("python@sha256:", BEACON_DOCKERFILE.read_text())
+
+    def test_the_image_installs_nmap_and_nothing_the_server_needs(self):
+        text = _instructions(BEACON_DOCKERFILE).lower()
+        self.assertIn("nmap", text)
+        # The rescue lab's rule, for the same reason: a beacon that can
+        # import the server is a beacon that might.
+        for forbidden in ("flask", "cryptography", "impacket", "ldap3"):
+            self.assertNotIn(forbidden, text, forbidden)
+
+    def test_the_dockerfile_says_why_nmap_is_there(self):
+        # Without the reason, a later reader removes it and the agent
+        # silently loses phases 3 and 4.
+        self.assertIn("netscan", BEACON_DOCKERFILE.read_text())
+
+    def test_the_callback_url_carries_a_path(self):
+        # beacon.py:7960 computes the base as
+        # callback_url.rsplit("/", 1)[0]. Given "http://host:8443" that
+        # is "http:/", and the beacon posts into nothing without ever
+        # logging an error. Measured the hard way in an earlier session.
+        #
+        # Read from the config the entry point actually builds, not from
+        # the file's text: what matters is the value Beacon receives, and
+        # a text search would pass or fail on how the URL is spelled.
+        os.environ.setdefault("RACCOON_KEY", "x" * 44)
+        url = _load_entry().config()["c2"]["https"]["callback_url"]
+        self.assertTrue(url.endswith("/r"), url)
+        self.assertNotEqual(url.rsplit("/", 1)[0], "http:/")
+
+    def test_the_entry_point_builds_a_beacon_from_the_shipped_class(self):
+        text = BEACON_ENTRY.read_text()
+        self.assertIn("from software.c2.beacon import", text)
+        self.assertIn("Beacon", text)
+
+    def test_the_key_comes_from_the_environment_and_is_not_a_literal(self):
+        text = BEACON_ENTRY.read_text()
+        self.assertIn("RACCOON_KEY", text)
+        self.assertNotRegex(text, r"""encryption_key["']\s*:\s*["'][A-Za-z0-9+/]{20}""")
 
 
 if __name__ == "__main__":
