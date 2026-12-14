@@ -519,6 +519,52 @@ class _Service:
             return _error(404, "no such open approval request")
         return _json({"approval_id": approval_id, "allowed": allowed})
 
+    async def preview_command(self, request):
+        """What a command would do, without it doing it.
+
+        Deliberately not a tool the model can call. The executor's tool
+        surface is pinned by name in `test_agent_tools.py`, and a new tool
+        is a new thing the model plans around; this answers the operator's
+        question, which is what a campaign would do to a host before they
+        authorise it.
+
+        It spends nothing -- no approval row, no detection budget, no
+        task, no C2 call -- and the router holds that property rather than
+        this handler; see `Router.preview_command`.
+        """
+        campaign = self._find(request)
+        if campaign is None:
+            return _error(404, "no such campaign")
+        router = getattr(campaign, "_router", None)
+        if router is None:
+            # Built in start(), so a campaign that has only been created
+            # has no scope, no tier and no beacons to screen against.
+            # Answering 404 would say the campaign does not exist.
+            return _error(409, "this campaign has not started, so there is "
+                               "nothing to screen a command against")
+        try:
+            body = await request.json()
+        except ValueError:
+            return _error(400, "the request body is not valid JSON")
+        if not isinstance(body, dict):
+            return _error(400, "the request must be a JSON object")
+        command = body.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return _error(400, "command must be a non-empty string")
+        beacon_id = body.get("beacon_id")
+        if beacon_id is not None and not isinstance(beacon_id, str):
+            return _error(400, "beacon_id must be a string or absent")
+        server_side = body.get("server_side", False)
+        if not isinstance(server_side, bool):
+            return _error(400, "server_side must be true or false")
+
+        preview = await router.preview_command(
+            command, beacon_id=beacon_id, server_side=server_side)
+        out = preview._asdict()
+        out["gate"] = preview.gate._asdict() if preview.gate else None
+        out["command"] = command
+        return _json(out)
+
     async def pause(self, request):
         campaign = self._find(request)
         if campaign is None:
@@ -1069,6 +1115,7 @@ def make_app(cfg, conn, c2, manager, *,
         web.get(r"/campaign/{run_id:\d+}/approvals", service.approvals),
         web.post(r"/campaign/{run_id:\d+}/approve", service.approve),
         web.post(r"/campaign/{run_id:\d+}/pause", service.pause),
+        web.post(r"/campaign/{run_id:\d+}/preview", service.preview_command),
         web.post(r"/campaign/{run_id:\d+}/resume", service.resume),
         web.post(r"/campaign/{run_id:\d+}/stop", service.stop),
         web.get(r"/campaign/{run_id:\d+}/path", service.campaign_path),

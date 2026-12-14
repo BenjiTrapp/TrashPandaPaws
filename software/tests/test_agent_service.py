@@ -588,6 +588,104 @@ class TestCampaignEndpoints(_ServiceCase):
         self.assertNotIn("_last_seen_ts", beacon)
 
 
+class TestPreviewEndpoint(_ServiceCase):
+    """`POST /campaign/<id>/preview`: what a command would do.
+
+    The route exists so the operator can ask before authorising, which is
+    why it is a route and not a tool: the executor's surface is pinned by
+    name in `test_agent_tools.py`, and a new tool is a new thing the model
+    plans around. Whether it spends anything is the router's property and
+    is held in `test_agent_router.py`; these cover the HTTP shape.
+    """
+
+    async def get_application(self):
+        self.rig = _rig(client=mock.MockClient([mock.text("done")]))
+        return self.rig.app
+
+    async def test_an_unknown_campaign_is_a_404(self):
+        self.assertEqual(
+            (await self.post("/campaign/9999/preview",
+                             {"command": "whoami"})).status, 404)
+
+    async def test_a_campaign_without_a_router_is_a_409_not_a_crash(self):
+        # Campaign.__init__ leaves _router None until start() builds it, so
+        # the guard covers a state the class really has. 404 would say the
+        # campaign does not exist, which it does.
+        rid = await self.start_campaign()
+        self.rig.manager.get(rid)._router = None
+        resp = await self.post("/campaign/%d/preview" % rid,
+                               {"command": "whoami"})
+        self.assertEqual(resp.status, 409)
+        self.assertIn("not started", (await resp.json())["error"])
+
+    async def test_a_missing_command_is_a_400(self):
+        rid = await self.start_campaign()
+        resp = await self.post("/campaign/%d/preview" % rid, {})
+        self.assertEqual(resp.status, 400)
+        self.assertIn("command", (await resp.json())["error"])
+
+    async def test_a_non_string_command_is_a_400(self):
+        rid = await self.start_campaign()
+        self.assertEqual(
+            (await self.post("/campaign/%d/preview" % rid,
+                             {"command": 7})).status, 400)
+
+    async def test_an_empty_command_is_a_400(self):
+        rid = await self.start_campaign()
+        self.assertEqual(
+            (await self.post("/campaign/%d/preview" % rid,
+                             {"command": "   "})).status, 400)
+
+    async def test_a_non_boolean_server_side_is_a_400(self):
+        rid = await self.start_campaign()
+        self.assertEqual(
+            (await self.post("/campaign/%d/preview" % rid,
+                             {"command": "whoami",
+                              "server_side": "yes"})).status, 400)
+
+    async def test_it_answers_the_tier_and_the_verdict(self):
+        rid = await self.start_campaign()
+        body = await (await self.post(
+            "/campaign/%d/preview" % rid,
+            {"command": "whoami", "beacon_id": "raccoon-fox"})).json()
+        self.assertEqual(body["command"], "whoami")
+        self.assertIn("allowed", body)
+        self.assertIn("tier", body)
+        self.assertIn("path", body)
+
+    async def test_a_refusal_comes_back_with_its_reason(self):
+        rid = await self.start_campaign()
+        body = await (await self.post(
+            "/campaign/%d/preview" % rid,
+            {"command": "whoami; id", "beacon_id": "raccoon-fox"})).json()
+        self.assertFalse(body["allowed"])
+        self.assertIn("shell syntax", body["blocked_reason"])
+
+    async def test_the_gate_block_is_json_or_null(self):
+        rid = await self.start_campaign()
+        body = await (await self.post(
+            "/campaign/%d/preview" % rid,
+            {"command": "whoami", "beacon_id": "raccoon-fox"})).json()
+        # A free command never reaches the gate, so there is nothing to show.
+        self.assertIsNone(body["gate"])
+
+    async def test_a_body_that_is_not_json_is_a_400(self):
+        # bytes, not str: a str body goes out as text/plain, which the CSRF
+        # guard refuses with 415 before any handler sees it (the shape
+        # TestFormShapedPosts covers). This has to reach the handler.
+        rid = await self.start_campaign()
+        resp = await self.client.post("/campaign/%d/preview" % rid,
+                                      data=b"{not json", headers=_H)
+        self.assertEqual(resp.status, 400)
+
+    async def test_previewing_leaves_no_approval_behind(self):
+        rid = await self.start_campaign()
+        await self.post("/campaign/%d/preview" % rid,
+                        {"command": "whoami", "beacon_id": "raccoon-fox"})
+        rows = await (await self.get("/campaign/%d/approvals" % rid)).json()
+        self.assertEqual(rows["approvals"], [])
+
+
 class TestWhenTheProviderFailsAfterTheCheck(_ServiceCase):
     """available() passed, then building the client refused anyway."""
 
