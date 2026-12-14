@@ -168,6 +168,10 @@ services:
       # prompts and responses. The default is off, and with it off the
       # run cannot answer the question it exists for.
       - AGENT_LLM_LOG_LEVEL=full
+      # Empty, and present rather than absent: a run that failed over
+      # mid-way would describe a mixture of models while the report
+      # claims one. Stated here so the intent is readable.
+      - AGENT_LLM_FALLBACKS=
       # The run's store, on a tmpfs: fresh per run. A kept store makes
       # "a CVE was looked up" unreadable -- cve_cache carries no run_id
       # and gains no row on a hit.

@@ -43,4 +43,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && cp /opt/exploitdb/.searchsploit_rc /etc/searchsploit_rc \
     && chmod 0644 /etc/searchsploit_rc
 
+# The package the shipped image omits.
+#
+# Measured by running `raccoon-agent-base` unmodified: it exits 1 with
+#
+#   File ".../software/agent/tools/egress.py", line 28, in <module>
+#     from software.c2.dns_rescue import TRANSPORTS
+#   ModuleNotFoundError: No module named 'software.c2'
+#
+# software/agent/Dockerfile copies `software/__init__.py` and
+# `software/agent` and nothing else, so the shipped agent image cannot
+# start at all -- which is the same image software/c2/docker-compose.yml
+# builds for its `agent` service. Editing that Dockerfile is a stated
+# non-goal of this lab, so the package is supplied here instead, and a
+# test fails if the shipped one ever learns to copy it so this can go.
+COPY software/c2 /opt/raccoon-agent/software/c2
+
 USER raccoon
