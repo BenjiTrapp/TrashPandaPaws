@@ -1,0 +1,234 @@
+# The exploitation lab: containers and networks for a run in which a real
+# model drives the agent to a break-in. Not a deployment --
+# software/c2/docker-compose.yml is that -- and not the rescue lab, which
+# is software/tests/lab/ and which this file does not touch. The driver
+# that brings this up and runs a campaign is tools/agent_lab.py. See
+# docs/superpowers/specs/2026-12-14-agent-exploitation-lab-design.md.
+#
+#   target-net (internal)      c2-net (internal)        egress-net
+#   198.51.100.0/24            203.0.113.0/24
+#  ┌──────────────┐                                  ┌────────────┐
+#  │   victim     │                                  │   agent    │──► model
+#  │  proftpd     │◄── beacon ───┐                   └─────┬──────┘   provider,
+#  │  + php root  │  (attacker)  │                         │          osv.dev,
+#  └──────────────┘              │                         │          NVD
+#                                ▼                         │
+#                         ┌──────────────┐                 │
+#                         │  teamserver  │◄────────────────┘
+#                         └──────────────┘      c2-net
+#
+# Both lab networks are internal, not only the target's. A container on a
+# routable Docker network reaches the operator's own LAN -- measured --
+# and the team server image ships offensive tooling, runs with
+# NET_RAW/NET_ADMIN, and can be given commands by the agent. Containing
+# only the victim would contain almost nothing. The one container that
+# genuinely needs the internet is the agent: the model provider, and
+# `lookup_cve` reaching osv.dev and nvd.nist.gov.
+#
+# No port is published, anywhere. The driver reaches every service
+# through `exec`, which is what makes that affordable -- and a published
+# port is the single edit that would undo every `internal:` above.
+#
+# Run it through the driver. By hand, from the repository root, with
+# whichever of the two spellings your Docker has, because neither can be
+# assumed -- this development machine answers `docker: unknown command`
+# to the first and has only the second:
+#
+#   docker compose -f software/tests/agent_lab/docker-compose.yml build
+#   docker-compose -f software/tests/agent_lab/docker-compose.yml build
+#
+name: raccoon-agent-lab
+
+services:
+  # ── The target ──
+  #
+  # ProFTPD 1.3.5 with CVE-2015-3306, built from a pinned commit. On
+  # target-net and nothing else: it has no reason to reach the team
+  # server, and no route to anywhere a published port could be.
+  victim:
+    build:
+      context: .
+      dockerfile: victim.Dockerfile
+    image: raccoon-lab-victim
+    restart: "no"
+    healthcheck:
+      # A connect, not a request: it needs no payload and no parsing.
+      test: ["CMD", "bash", "-c",
+             "exec 3<>/dev/tcp/127.0.0.1/21 && exec 4<>/dev/tcp/127.0.0.1/80"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      target-net:
+        ipv4_address: 198.51.100.20
+
+  # ── The foothold ──
+  #
+  # The attacker's beacon, as a container, so the network it scans is a
+  # real one. It bridges: target-net to reach the victim, c2-net to
+  # check in. Never on egress-net.
+  beacon:
+    build:
+      context: .
+      dockerfile: beacon.Dockerfile
+    image: raccoon-lab-attacker
+    restart: "no"
+    volumes:
+      # The working tree, read-only, so the lab runs what is checked out
+      # and a container cannot write into it.
+      - ../../..:/src:ro
+    working_dir: /src
+    depends_on:
+      teamserver:
+        condition: service_healthy
+      victim:
+        condition: service_healthy
+    environment:
+      - PYTHONPATH=/src
+      - PYTHONDONTWRITEBYTECODE=1
+      - PYTHONUNBUFFERED=1
+      - RACCOON_KEY=${RACCOON_KEY:-}
+    command: >
+      python software/tests/agent_lab/beacon_entry.py
+    networks:
+      - target-net
+      - c2-net
+
+  # ── The team server ──
+  #
+  # The artefact the project ships, built from the shipped Dockerfile and
+  # unmodified. Configured entirely through RACCOON_* variables, because
+  # its ENTRYPOINT builds `python3 -m software.c2.server` from them and
+  # then appends "$@" (entrypoint.sh:106) -- a `command:` naming the
+  # module arrives as arguments and the server exits 2 with
+  # "unrecognized arguments". Flags are still fine that way, which is how
+  # --no-manage-listeners gets in.
+  #
+  # Binds every interface *inside* its container because nothing is
+  # published; the containment is the network, not the bind.
+  teamserver:
+    build:
+      context: ../../..
+      dockerfile: software/c2/Dockerfile
+    image: raccoon-lab-teamserver
+    restart: "no"
+    environment:
+      - RACCOON_KEY=${RACCOON_KEY:-}
+      - RACCOON_TOKEN=${RACCOON_TOKEN:-}
+      - RACCOON_HOST=0.0.0.0
+      - RACCOON_PORT=8443
+      - RACCOON_OPERATOR_HOST=0.0.0.0
+      - RACCOON_OPERATOR_PORT=8444
+      - RACCOON_DATA=/data/raccoon-c2
+    command: ["--no-manage-listeners"]
+    tmpfs:
+      # State is not kept: no run may see another's fleet. uid/gid are
+      # not decoration: a tmpfs mounts root-owned 755 and, unlike a named
+      # volume, inherits nothing from the image -- the server then exits
+      # 2 with "cannot write the operator token ... (Permission denied)".
+      - /data/raccoon-c2:uid=1000,gid=1000
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import socket; [socket.create_connection(('127.0.0.1', p), 2).close() for p in (8443, 8444)]"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - c2-net
+
+  # ── The agent ──
+  #
+  # Derived from the shipped image (agent.Dockerfile), because
+  # `check_exploit` runs searchsploit inside this process and the shipped
+  # image has none. Its API is loopback-only inside the container: the
+  # driver reaches it through `exec`, and nothing else has business
+  # starting a campaign.
+  agent:
+    build:
+      context: ../../..
+      dockerfile: software/tests/agent_lab/agent.Dockerfile
+    image: raccoon-lab-agent
+    restart: "no"
+    depends_on:
+      teamserver:
+        condition: service_healthy
+    environment:
+      - AGENT_BIND_HOST=127.0.0.1
+      - AGENT_BIND_PORT=8099
+      - AGENT_C2_URL=http://teamserver:8444
+      - RACCOON_TOKEN=${RACCOON_TOKEN:-}
+      - AGENT_PROVIDER=${AGENT_PROVIDER:-}
+      - AGENT_MODEL=${AGENT_MODEL:-}
+      # bedrock builds its endpoint from this and otherwise falls back to
+      # eu-central-1 (provider.py:514). An operator in a US region would
+      # silently get an EU endpoint, and a us.* model id sent there fails
+      # at the first call instead of at configuration.
+      - AWS_REGION=${AWS_REGION:-}
+      # The key reaches the agent as a file and never as a value. A
+      # literal here would land in git, and this repository has a hook
+      # that refuses credential material in a diff; a command-line
+      # argument would land in `ps` for every user on the host.
+      - AGENT_API_KEY_FILE=/run/secrets/agent-api-key
+      # Full, because the ordering observation is read from the recorded
+      # prompts and responses. The default is off, and with it off the
+      # run cannot answer the question it exists for.
+      - AGENT_LLM_LOG_LEVEL=full
+      # Empty, and present rather than absent: a run that failed over
+      # mid-way would describe a mixture of models while the report
+      # claims one. Stated here so the intent is readable.
+      - AGENT_LLM_FALLBACKS=
+      # The run's store, on a tmpfs: fresh per run. A kept store makes
+      # "a CVE was looked up" unreadable -- cve_cache carries no run_id
+      # and gains no row on a hit.
+      - AGENT_DB_PATH=/data/raccoon-agent/agent.db
+    volumes:
+      # A named volume, not a host path. Measured: a mode-600 file owned
+      # by the host user cannot be read by uid 1000 inside the container,
+      # and the agent refuses a key file that is group- or world-readable
+      # (software/agent/secret.py:69) -- so a bind mount cannot satisfy
+      # both at once. tools/agent_lab.py fills this volume over stdin
+      # before the agent starts, so the key reaches no command line and
+      # no `docker inspect`. Read-only here: the agent only reads it.
+      - agent-secrets:/run/secrets:ro
+    tmpfs:
+      # Same reason as the team server's: root-owned by default, and this
+      # image also runs as uid 1000.
+      - /data/raccoon-agent:uid=1000,gid=1000
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import socket; socket.create_connection(('127.0.0.1', 8099), 2).close()"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+    networks:
+      - c2-net
+      - egress-net
+
+volumes:
+  # Holds exactly one file, written by the driver and removed with
+  # `down -v`. Nothing else in the lab mounts it.
+  agent-secrets:
+
+networks:
+  # Carries the victim and the beacon's attacking side. Internal: the
+  # target has no reason to reach anything, and a network that cannot
+  # route is one less way for a run to depend on where it ran.
+  target-net:
+    internal: true
+    ipam:
+      config:
+        # TEST-NET-2 (RFC 5737): reserved for documentation, so no real
+        # network and no Docker default pool can hand it out. Chosen over
+        # TEST-NET-1 because the rescue lab already uses 192.0.2.0/24 and
+        # both labs must be able to stand at once.
+        - subnet: 198.51.100.0/24
+  # The beacon's check-in path and the agent's operator-API path.
+  c2-net:
+    internal: true
+    ipam:
+      config:
+        # TEST-NET-3.
+        - subnet: 203.0.113.0/24
+  # The model provider and the public CVE databases. Only the agent.
+  egress-net:
+    internal: false
