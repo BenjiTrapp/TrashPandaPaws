@@ -162,7 +162,7 @@ one it is **not yet written**.
 ```openui-lang
 root = Stack([hdr, tbl, note])
 hdr = Text("**What each area actually ships in ARES.** \"Reachable\" means a first-party entrypoint can get there at 369e715.")
-tbl = Table(["Area", "ARES core, lines", "Reachable?", "Already solved here?"], [["1 ScopeFirewall", "1217", "No - debug-only path", "in-process only; no OS layer"], ["2 Goal planning", "3181", "No - plan() raises on line 1", "deliberately not built"], ["3 Tool contracts", "9251, 85% data", "OUTPUTS yes; rest display only", "registry filter yes; MITRE no"], ["4 Error taxonomy", "553, stdlib-only", "No - hint is log-only", "two narrow taxonomies"], ["5 Evidence/reporting", "2397", "reports yes; checkpoints no", "report yes; dry-run now yes"]])
+tbl = Table(["Area", "ARES core, lines", "Reachable?", "Already solved here?"], [["1 ScopeFirewall", "1217", "No - debug-only path", "in-process only; no OS layer"], ["2 Goal planning", "3181", "No - plan() raises on line 1", "deliberately not built"], ["3 Tool contracts", "9251, 85% data", "No - OUTPUTS too; rest display only", "registry filter yes; MITRE no"], ["4 Error taxonomy", "553, stdlib-only", "No - hint is log-only", "two narrow taxonomies"], ["5 Evidence/reporting", "2397", "reports yes; checkpoints no", "report yes; dry-run now yes"]])
 note = Callout("Areas 2 and 4 have no mechanism to port: their headline features are declarations whose only consumers are tests or docstrings.", "warning", "The finding that reorders everything")
 ```
 
@@ -187,9 +187,20 @@ the in-scope CIDRs, matched by **executable path** not PID — conceded at
 `:612-616`) and `iptables`/`ip6tables -I OUTPUT` with `-m owner` on Linux
 (`:794-830`).
 
-**Reachability: none in the default configuration.** The only caller is
-`AresEngine.run_module` at `ares/core/engine.py:686`, and whether
-anything reaches *that* is settled below. All 62
+**Reachability: none in the default configuration.** Three callers, and
+none of them runs. `AresEngine.run_module` at `ares/core/engine.py:686`
+is the one the architecture describes, and whether anything reaches
+*that* is settled below; `SandboxRunner` calls the guard twice more
+(`ares/core/sandbox.py:487` with `strict_mode`, `:627` with
+`uid_owner=parent_uid_firewall`) and writes two further calls into the
+child scripts it generates (`:1106`, `:1178`). The sandbox route is
+test-only: `SandboxRunner` is built solely by `AresContainer.production`
+(`ares/core/di.py:216-227`), whose only callers are
+`tests/integration/test_campaign.py:171` and
+`tests/simulation/test_scenarios.py:608`. A review of this document
+caught the earlier claim that `engine.py:686` was the *only* caller; the
+verdict survives the correction, but the sandbox is where ARES's
+`--uid-owner` variant actually lives (see the open items). All 62
 first-party descriptors ship `future_gateway_eligible=False`, so
 `_c_live_descriptor_gate` (`ares/api/server.py:875`, returning
 `"descriptor_unavailable"` at `:881-882`) blocks them — but the gate has
@@ -210,7 +221,7 @@ Three defects bear on adoption, all confirmed:
    covers only `win32` (`:747`) and `linux` (`:794`). On darwin as root
    `sub_rules` stays empty, the apply loop at `:834` runs zero times, the
    rollback at `:848` is skipped, `_verify_subrules([])` returns `True`
-   at `:706`, and `:899-902` sets `VERIFIED_ACTIVE`. `get_status()`
+   at `:706`, and `:864` sets `VERIFIED_ACTIVE`. `get_status()`
    (`:667`) then reports `"os_level_active": True` with **zero rules in
    existence**, and neither `ARES_REQUIRE_OS_FIREWALL` raise site
    (`:865-868`, `:894-897`) is on that path. `CAP_NET_ADMIN` alone is
@@ -276,8 +287,8 @@ no OS call except `socket.inet_aton` (`:242`). `check` (`:525-541`) wraps
 `_check` (`:543-579`) in `except Exception` and refuses (`:539-541`).
 `allow` is parsed `strict=True`, `deny` `strict=False` (`:521-523`) —
 *"a typo must not widen the authorisation"* (`:517`). The single
-enforcement call is `software/agent/executor/router.py:553`, inside
-`_screen` (`:392-462`), and `router.py:2-7` says why it is not in a tool:
+enforcement call is `software/agent/executor/router.py:565`, inside
+`_screen` (`:529-621`), and `router.py:2-7` says why it is not in a tool:
 *"they live here, outside anything the model can call, so that it cannot
 skip one by not asking."* **There is no OS or transport-level
 enforcement anywhere in `software/agent/`** — a grep for
@@ -368,9 +379,16 @@ module declares `OUTPUTS = ["ntlm_hashes"]`
 (`ares/modules/ad/dcsync.py:54`). ARES documents a backward-chain example
 that could not resolve against its own registry.
 
-**Unverifiable.** Whether the 404-line dead block ever worked. The clone
-is `--depth 50` and the `:327` return is already present at the shallow
-boundary, so the commit that disabled it is outside the clone.
+**Confirmed, and it was filed as unverifiable until a review settled it.**
+The 404-line dead block never ran in this release line, and the commit
+that disabled it is readable: `5669724` *"Implement C-LIVE-v1 execution
+lifecycle"* (2026-08-30) introduced the unconditional `return`, and its
+parent `5669724^` holds the version before it. An earlier draft called
+this unverifiable on the ground that the clone was `--depth 50`; the
+clone is not shallow at all (`git rev-parse --is-shallow-repository`
+answers `false`, 468 commits), so the boundary it invoked does not
+exist. What the block *did* before that commit is therefore readable
+too, and was simply not read.
 
 **Here.** Goals are deliberately **a row the operator writes**. The
 `goals` table (`software/agent/store/schema.sql`) carries `run_id`,
@@ -430,13 +448,18 @@ sandbox's `CAPABILITIES`, a different attribute). Measured: 17 distinct
 hardcoded six-element whitelist (`base.py:333-337`) and silently drops
 the rest — including `local_admin_creds`, the most common requirement at
 nine modules. The one place `OUTPUTS` does real work is artifact
-normalisation (`ares/core/engine.py:1414-1429`), where
+normalisation (`ares/core/engine.py:1414-1429`) — **and that is behind
+the same dispatch wall as everything else**, since it sits in
+`_finalize_committed_module_result` (`:1349`), whose only caller is
+`ares/core/execution_admission.py:1079`, the admission path that fails
+closed for descriptor-less modules. An earlier draft called `OUTPUTS`
+reachable; a review of this document corrected it. Where
 `ArtifactNormalizer._normalize_capability`
 (`ares/normalize/artifacts.py:489-583`) is a 67-key literal dict whose
 unmatched branch is `return 0` at `:583` — **no log, no error**.
 
-**MITRE has three sources, and the reachable one is the per-finding
-field.** An earlier draft said two, and the review of this document
+**MITRE has three sources, and only the per-finding one has a reachable
+reader.** An earlier draft said two, and the review of this document
 corrected it — the correction matters because the third source is the
 shape candidate 2.1 proposes.
 
@@ -632,18 +655,18 @@ commented *"Descriptor/role gate must run regardless of ares_debug.
 everything else becomes a tool result; `control.py:12-14` records what
 happened when they did not: *"Swallowed into a tool result, both became a
 line the model read and worked around."* *Transport results* —
-`software/agent/executor/__init__.py:67-77`, whose fall-through is
+`software/agent/executor/__init__.py:114-127`, whose fall-through is
 reduced to a class name because *"the message of an unexpected error may
 quote a URL or a header, and the result goes into the model's context"*
-(`:74-75`). Action hints exist as **refusal text that names what would
+(`:122-123`). Action hints exist as **refusal text that names what would
 work**: `scope._HINT` (`software/agent/scope.py:190-191`),
 `loop._invoke`'s `available` list, `log_score`'s `valid_actions`
 (`software/agent/tools/scoring.py:53-59`), `_goal_refusal`'s
 `goals_in_scope`. **No lockout, honeypot, canary, tarpit or deception
 handling** — greps return zero; the nearest is
 `gate.scan_for_detection` (`software/agent/gate.py:172-187`) over five
-signals (`:113-137`) with a **written exclusion list** (`:106-111`) and
-its cost stated (`:102-103`).
+signals (`_SIGNALS`, `:145-169`) with a **written exclusion list** (`:138-143`) and
+its cost stated (`:133-136`).
 
 ### Area 5 — evidence and reporting
 
@@ -705,7 +728,7 @@ if not checks:
 ```
 
 **False-positive filtering is real and thin.** The threshold is genuine —
-`should_report` (`validator.py:42-45`), enforced in the live path at
+`should_report` (`validator.py:42-45`), called at
 `ares/core/engine.py:823-847` with `_categorize_rejection_reason`
 (`:408-431`). But `build_default_validator` (`:324-420`) registers about
 19 real module ids out of 71, one registration is the nonexistent
@@ -811,6 +834,24 @@ because `ares/core/scope_firewall.py:19-34` needs no dependency. So the
 collision is with the **design** promise, not a named test — a candidate
 whose only guard is a design promise needs a new test written alongside.
 
+*And a third, which a review of this document found missing: promise 5
+again, on the C2 side, and more sharply than on the agent's.* The
+shipped deployment runs the C2 with `user: "0:0"`, `network_mode: host`
+and `NET_ADMIN` (`software/c2/docker-compose.yml:21-22`, `:63-65`).
+Rules written there are not written into a container's own tables but
+into **the host's**, which the agent, the listeners and everything else
+on that machine share. That also makes the comment above the `user` line
+(`:14-20`) — *"Delete this line and the team server, the GUI, the API and
+every Impacket tool still work"* — false for a C2 carrying this feature,
+and `software/tests/test_shipped_image.py:502` would not notice, because
+it reads the image and not the compose file. The C2 image's own default
+is non-root (`software/c2/Dockerfile:276`); the compose overrides it.
+*A fourth, if the code travels verbatim:* `software/requirements.txt` is
+the C2's **and** the implant's file, so adding `structlog` there hits
+promise 2's eight names (`software/tests/test_requirements_pins.py:122`),
+not promise 1. An earlier draft said only that "a port must swap the
+logger" and did not name the promise that would go red.
+
 **Named conflict with the documented Known limits.**
 `docs/AGENT.md:1712` — the executor is not told the C2 host's platform —
 which this makes worse, since a platform-dependent firewall on an unknown
@@ -893,13 +934,20 @@ a dead one, and a per-finding literal on the live report. The
 approximated drift — 20 of 65 disagreeing, 56 of 84 ids absent from the
 library — is what the first two produce.
 
-**The third is what works, and it is this candidate.** ARES's reachable
-report reads `Finding.mitre_technique`
+**The third is the one with a reachable reader — and its writer is not
+reachable either.** ARES's report reads `Finding.mitre_technique`
 (`ares/core/campaign.py:41` → `ares/db/database.py:1728` →
-`report_gen.py:238`), i.e. a technique recorded **with the finding**. So
-2.1 is not adopting against ARES's evidence but with the part of it that
-reaches a reader — while refusing the class-attribute layer that rotted
-beside it.
+`report_gen.py:238`), i.e. a technique recorded **with the finding**, and
+that reader does run. A review of this document narrowed the claim: a
+`Finding` is only written by module execution (`engine.py:1369`,
+`ares/api/server.py:2623`, `:4151`) or rebuilt from a campaign JSON
+already on disk (`ares/cli/typer_main.py:1192-1208`), and the ~184
+modules that set `mitre_technique` do not run by default — the same
+dispatch wall as Area 1. So the earlier *"the third is what works"*
+overstated it: what works is the **shape**, read end to end by a live
+report, not a populated field in a default run. 2.1 therefore adopts the
+shape rather than ARES's evidence that the shape pays — while refusing
+the class-attribute layer that rotted beside it.
 
 **The shape that works here** puts the technique on the
 `safety.RISK_TABLE` row, not the tool. The table already carries eight
@@ -919,9 +967,11 @@ must land after 2.4.
 **Effort: 4 days.** What a new field actually breaks is narrower than an
 earlier draft claimed, and the correction matters because the draft named
 the wrong promise. Reading a field **by name** does not break when a
-field is added; what breaks is the three *keyword* constructions of
-`Classification` — `software/agent/safety.py:41`, `:341` and
-`software/tests/test_agent_gate.py:31`. And the beacon does **not** hold
+field is added; what breaks is the four *keyword* constructions of
+`Classification` — `software/agent/safety.py:41`, `:341`,
+`software/tests/test_agent_gate.py:31` and
+`software/tests/test_agent_router.py:1448`, the last of which a review of
+this document found missing from the count. And the beacon does **not** hold
 a copy of `RISK_TABLE`: `software/tests/test_way_out_gate.py:72-81` holds
 `WAY_OUT_TABLE` as `(points, p_success, p_detect)` tuples, and `:183-190`
 asserts the way-out rows are *not* in `RISK_TABLE`. **So promise 3 is not
@@ -943,7 +993,7 @@ reachable behaviour (see Area 3). Here it is priced rather than labelled:
 `p_detect` per action (`software/agent/safety.py:33-36`), the gate's
 `ev = points * p_success - risk_coefficient * p_detect`
 (`software/agent/gate.py:462-492`), `p_detect` rising per detection
-(`:196-203`), and `software/tests/test_agent_gate.py:158`
+(`effective_p_detect`, `:228-235`), and `software/tests/test_agent_gate.py:158`
 `TestTheLeashTightensInOrder` asserting the order in which actions fall
 away. A number that changes what may run beats a label that changes a
 warning string.
@@ -981,8 +1031,14 @@ This repository's `requires_caps`
 (`software/agent/tools/__init__.py:51`) is the same idea done right — a
 closed tuple read by `registry._select`
 (`software/agent/tools/registry.py:51-58`), with
-`software/tests/test_agent_tools.py:357` asserting no shipped tool
-requires a capability that does not exist. The gap is that it covers
+`software/tests/test_agent_tools.py:357` — whose name says *"no shipped
+tool requires a capability that does not exist yet"*, while its body
+asserts the stronger and narrower `assertEqual(entry.requires_caps, (),
+…)`: **no shipped tool declares any capability at all.** A review caught
+the draft leaning on the name. `requires_caps` is a free
+`Tuple[str, ...]` (`software/agent/tools/__init__.py:51`) with no closed
+vocabulary behind it, so "the same idea done right" describes a
+mechanism nothing currently uses. The gap is that it covers
 **beacon capabilities**, not data dependencies between tasks — and a
 data-dependency vocabulary is only worth having if something plans over
 it, which is 1.2, rejected.
@@ -1098,14 +1154,29 @@ them. A `refusal_code` beside `blocked_reason`, shaped like
 here — makes "how often did scope refuse, against the gate, against
 metachars" a query rather than a grep.
 
+**That payoff is not realised by what was built, and a review found it.**
+`refusal_code` reaches only `CommandPreview` (`:304`, set at
+`software/agent/executor/router.py:506`); nothing persists it. The tool
+layer copies `blocked_reason` alone
+(`software/agent/tools/recon.py:51-55`, `software/agent/tools/scripts.py:116-117`) and
+the orchestrator emits only `blocked_reason`
+(`software/agent/orchestrator.py:911-913`). So a *previewed* refusal can
+be counted by category and a *live* one still cannot: the vocabulary
+exists, the column does not. Persisting it is the second half of the
+candidate and is unbuilt — which is why the hard-promise note below says
+"if persisted".
+
 **Named conflict with the hard promises.** None. A tuple of constants and
 one column; if persisted it carries 2.4's three-edit contract.
 
 **Named conflict with the documented Known limits.**
 `docs/AGENT.md:1718` — answering a knock while paused is not wired, so
-*"the buttons resolve nothing"* — is where a code pays for itself, since
-a paused knock is currently indistinguishable in the record from an
-answered one.
+*"the buttons resolve nothing"* — is where a code would pay for itself.
+The sharper claim an earlier draft made, that a paused knock is
+indistinguishable in the record from an answered one, is **contradicted
+by the same bullet**: `docs/AGENT.md:1723` says *"The record is complete
+either way."* What a code adds there is a category to group by, not a
+missing fact.
 
 **Effort: 5 days.**
 
@@ -1156,7 +1227,7 @@ this account" is not answerable. 2.4 is a soft precondition.
 **Effort: 7 days.** The counter is 2 days; deciding what counts as an
 authentication failure from command output is the other 5, most of it in
 tests enumerating what must **not** count — the shape of
-`software/agent/gate.py:138-143`, whose cost is stated at `:102-103`.
+`software/agent/gate.py:138-143`, whose cost is stated at `:133-136`.
 
 ---
 
@@ -1173,7 +1244,7 @@ exist (Area 4). **ARES has no honeypot detection.**
 
 `gate.scan_for_detection` (`software/agent/gate.py:172-187`) is not
 honeypot detection either and does not claim to be — but it is reachable,
-and its **exclusion list is written down** (`:106-111`) with the cost of
+and its **exclusion list is written down** (`:138-143`) with the cost of
 a false positive stated. That is more than ARES has.
 
 **Named conflict with the hard promises.** None — nothing to adopt. For
@@ -1381,10 +1452,17 @@ basis does not invite that.
 
 **Verdict: REJECT automated filtering. The operator's triage is better.**
 
-**Reason.** ARES's filter is reachable at the threshold and the layer
-under it does not support it: several registered checks **can never
-reject**, and with the flat `0.6` default a filter at `>= 0.4` rejects
-approximately nothing. Its report's FP counter is **always 0** (Area 5).
+**Reason.** ARES's filter sits behind the same unreachable dispatch as
+everything else in Area 1 — `engine.py:823-847` is inside `run_module`
+(`:565`), which no default configuration reaches — so "reachable at the
+threshold", as an earlier draft had it, was wrong, and a review caught
+it. With `ARES_DEBUG` set it runs for the six descriptor-less modules.
+Even then the layer under it does not support it: several registered
+checks **can never reject**, and with the flat `0.6` default a filter at
+`>= 0.4` rejects approximately nothing. Its report's FP counter is
+**always 0** (Area 5). The same correction applies to the confidence
+overwrite at `engine.py:827` and to `_check_s3_actually_public`: all
+three are `ARES_DEBUG`-only, not live.
 
 Here, `TRIAGE_STATUSES` is operator-only by design
 (`software/agent/store/db.py:43-46`); an agent marking its own findings
@@ -1460,7 +1538,7 @@ decision is the operator's.
 
 | Switch | Candidate | Promise | What holds it | Default |
 |---|---|---|---|---|
-| `agent.scope_firewall.enabled` | 1.1 | 5 (agent non-root), 4 by design | `test_agent_deployment.py:138`, but its regex passes `USER 0`; promise 4 has no test at all. **Both need writing** — see 1.1 | **off** |
+| `agent.scope_firewall.enabled` | 1.1 | 5 (agent non-root), 4 by design | `test_agent_deployment.py:141`, but its regex passes `USER 0`. Promise 4 *is* tested — `TestC2WithoutAgentPackage` (`test_status_quo.py:92`), `TestC2WithoutAgentService` (`:138`) and `TestBeaconCompatibilityBothWays` (`:172`); what has no test is the narrower thing this switch needs, that the C2 hosts no agent policy. **Both need writing** — see 1.1 | **off** |
 | `agent.checkpoint.enabled` | 4.2 | 1 (dependency count) | `TestTheAgentsFileHasNotGrown` (`test_requirements_pins.py`), since 2026-12-14 | **off** |
 | `agent.report.formats` | 4.3 | 1 (the dependency, in any form), 2 if misfiled | `TestTheAgentsFileHasNotGrown` on the count; `test_requirements_pins.py:74`, `:64` on the form; `:122` if misfiled. **PDF only — HTML needs no dependency** | **off** (Markdown only) |
 | `agent.evidence.signing` | 4.6 | 1 (dependency count) | `TestTheAgentsFileHasNotGrown` | **off** |
@@ -1488,7 +1566,7 @@ exactly four distributions (`TestTheAgentsFileHasNotGrown`).
 
 ```openui-lang
 root = Stack([steps, note])
-steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1724. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and the beacon holds a stdlib copy, so a field moves on both sides or promise 3 breaks.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
+steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1724. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and is constructed by keyword in four places, which is what a new field breaks. Promise 3 is not in play: the beacon copies WAY_OUT_TABLE, not RISK_TABLE.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
 note = Callout("4.1 and 3.1 are built. 2.4 is next and is the precondition for the remaining two.", "info", "Where this stands")
 ```
 
@@ -1518,7 +1596,7 @@ may carry a fifth pinned dependency — and that is the operator's.
 | Candidate | Tests |
 |---|---|
 | **2.4** | One per column asserting the value is written **at the moment the row is** (`software/tests/test_agent_goals.py:193`). One per column asserting its tuple is in `db._ADDED_COLUMNS` (`software/tests/test_agent_views.py:236`). `software/tests/test_agent_graph.py:313` `test_nothing_is_placed_by_timestamp` stays green with the new edges. Five artefacts deleted or rewritten, per 2.4. |
-| **2.1** | Every `RISK_TABLE` row either names a technique or says in its `reason` why it has none. Every id matches `T[0-9]{4}(\.[0-9]{3})?`. The beacon's stdlib copy and the server's table agree (`software/tests/test_way_out_gate.py`). The report names the technique for a finding that has one and omits the field for one that does not (`software/tests/test_agent_report.py:110`). |
+| **2.1** | Every `RISK_TABLE` row either names a technique or says in its `reason` why it has none. Every id matches `T[0-9]{4}(\.[0-9]{3})?`. All four keyword constructions of `Classification` still build (`software/agent/safety.py:41`, `:341`, `software/tests/test_agent_gate.py:31`, `software/tests/test_agent_router.py:1448`) — **not** a beacon agreement test, since the beacon's table is `WAY_OUT_TABLE`. The report names the technique for a finding that has one and omits the field for one that does not (`software/tests/test_agent_report.py:110`). |
 | **3.1** | Every refusal site produces exactly one code; every code is reachable from some site, both directions (`software/tests/test_agent_tools.py:279`). A hard-tier refusal's code survives into the approval row (`software/tests/test_agent_gate.py:1047`). A previewed refusal and a live refusal carry the same code — the property 4.1 already holds for the reason. |
 | **3.2** | A counter that does not count what must not be counted — one assertion per excluded pattern, in the shape of `software/agent/gate.py:138-143`. The refusal happens **before** the gate (`software/tests/test_agent_router.py:285` `TestCheckOrder`). The counter is per-run and a second run does not inherit it. |
 | **the four switches** | With the switch **off**, the promise holds: shipped configuration leaves it off, the image declares a non-root `USER`, and the agent's file names exactly four distributions. |
@@ -1527,10 +1605,61 @@ may carry a fifth pinned dependency — and that is the operator's.
 
 ## The reviews, and what stays open
 
-Four fresh subagents reviewed this evaluation against both repositories,
-opening well over 300 cited locations between them. Findings are
-incorporated. Seven changed conclusions rather than citations, and they
-are listed because each is a mistake the method was supposed to prevent.
+Five fresh subagents reviewed this evaluation against both repositories,
+opening well over 400 cited locations between them. Findings are
+incorporated. Seven changed conclusions in the first four rounds; the
+fifth, run after the candidates had been built and against a freshly
+re-cloned ARES at the same SHA, changed eight more. All fifteen are
+listed, because each is a mistake the method was supposed to prevent.
+
+**The fifth round's findings, and what they cost.** It read about 150
+citations and found that the document had rotted in two ways at once:
+against its own corrections, and against a repository that kept moving
+after the citations were written.
+
+- **Nineteen line anchors no longer pointed at what the sentence said.**
+  Every Known-limits bullet in `docs/AGENT.md` had shifted —
+  `:1602`→`:1644`, `:1667`→`:1709`, `:1668`→`:1710`, `:1670`→`:1712`,
+  `:1676`→`:1718`, `:1682`→`:1724`, `:1640`→`:1715`,
+  `:1695-1696`→`:1737-1738`, `:1700-1701`→`:1742-1743` — and the See-also
+  line still sent readers to `:1565` for a section beginning at `:1640`.
+  `test_docs.py` had moved by 33 lines, `TestCheckOrder` by 41, and the
+  `gate.py` and `router.py` anchors "corrected after 4.1" had not in fact
+  been corrected. All are re-anchored, and a script now checks that every
+  cited path and range resolves in the tree it names: 111 in ARES, 133
+  here, none missing.
+- **`ScopeFirewall` has three callers, not one.** `sandbox.py:487` and
+  `:627` call the guard too, and the child scripts it generates add two
+  more (`:1106`, `:1178`). The verdict survives — `SandboxRunner` is
+  built only by `AresContainer.production` (`ares/core/di.py:216-227`),
+  whose callers are two test files — but Area 1's sentence was wrong, and
+  the sandbox is where ARES's `--uid-owner` variant actually lives.
+- **A fourth promise collision for 1.1, and the sharpest of them.** The
+  shipped C2 runs `user: "0:0"` with `NET_ADMIN` on `network_mode: host`
+  (`software/c2/docker-compose.yml:21-22`, `:63-65`), so a C2-side port
+  writes into the *host's* tables. The document had named promises 5
+  (agent half) and 4 and stopped there.
+- **3.1's payoff is not realised by what was built.** `refusal_code`
+  reaches `CommandPreview` and nothing else; the tool layer and the
+  orchestrator forward `blocked_reason` alone. The vocabulary exists, the
+  column does not.
+- **Three reachability claims were too generous.** The false-positive
+  threshold, the confidence overwrite and `_check_s3_actually_public` all
+  sit inside `run_module`, behind the same wall as everything else in
+  Area 1 — `ARES_DEBUG`-only, not live. 2.1's per-finding MITRE has a
+  reachable *reader* and an unreachable *writer*.
+- **2.3 leaned on a test's name rather than its body.**
+  `test_agent_tools.py:357` asserts that no shipped tool declares any
+  capability at all, which is a different and narrower fact.
+- **Two self-contradictions.** The sequence step said 2.1 threatens
+  promise 3 while the body and correction 7 said it does not; and the
+  switches table said promise 4 "has no test at all" while
+  `TestC2WithoutAgentPackage` (`software/tests/test_status_quo.py:92`) is
+  exactly that test. Both are resolved in favour of the evidence.
+- **Two open items were settleable and are now settled** — the descriptor
+  assert (two `len()` checks, both 62, so it does not fire) and most of
+  the preview-coverage gap. Both entries are rewritten rather than
+  deleted, so the correction is visible.
 
 1. **"Held by a test" was false for promise 1's count.**
    `test_agent_deployment.py:78` is an `assertIn` loop; a fifth pin left
@@ -1590,19 +1719,41 @@ fields `locked_accounts` / `lockout_detected`
    on the kernel, the apply fails at `:838-843` and `apply_rules` returns
    `[]` — fail-open — rather than orphaning anything. Settling which
    happens needs a kernel.
-3. **Whether ARES's descriptor integrity assert fires as written.** The
-   *count* half is settleable statically and a reviewer settled it (62
-   distinct `module_id=` entries, so the count branch does not fire);
-   the Pydantic-dependent half still needs the package installed, which
-   the boundary forbade.
+3. ~~**Whether ARES's descriptor integrity assert fires as written.**~~
+   **Settled, and the item was mis-described.** The assert
+   (`ares/modules/descriptors.py:8787-8790`) is two `len()` checks, both
+   against 62 — the list's length and the size of its `module_id` set —
+   and both come out at 62, so it does not fire. It has no
+   "Pydantic-dependent half". What needs the package is something
+   earlier and separate: whether each of the 62 `ModuleDescriptor`
+   constructors survives its own `__post_init__`, which calls
+   `issubclass(..., BaseModel)` at `:476`. That remains unchecked, and
+   it is a different question from the one this item asked.
 4. **The six outcomes `_PREVIEW_CASES` does not reach** (listed under
-   4.1). Cheap to close and not closed, so the agreement test is
-   narrower than its name suggests.
-5. **The two missing tests this document found for itself:** the agent's
-   non-root `USER` wants the shape at
-   `software/tests/test_shipped_image.py:471-477` plus a compose
-   assertion, and promise 4's "the C2 stays agent-ignorant" has no test
-   at all. Both are prerequisites for the switches, and neither is
+   4.1) — **mostly closed since, and the remainder is smaller than the
+   item claims.** `test_the_preview_reports_the_same_code_as_the_run`
+   (`software/tests/test_agent_router.py:1468`) now compares the
+   preview's code against the live one across `_REFUSAL_CASES` (`:142`),
+   `untokenisable` included, and the shlex-failure and empty-argv cases
+   are *proven unreachable* rather than untested
+   (`TestTheStepSixGuardsAreCoveredEarlier`, `:1480`), so they are not
+   gaps at all. What stays genuinely open is agreement on the *reason*
+   for a scope refusal with no target, an impossible knock route, an
+   unrecognised tier, and `check-failed`. The overclaim also sits in the
+   test's own comment (`:1258-1260`, *"covers every branch"*), which is
+   where a later reader would be misled.
+5. **The two missing tests this document found for itself** — one of
+   them narrower than an earlier draft said. The agent's non-root `USER`
+   wants the shape at `software/tests/test_shipped_image.py:471-477`
+   plus a compose assertion, and that half is confirmed unwritten
+   (`test_agent_deployment.py:141` is unchanged and no `user:` assertion
+   exists on the agent's compose service). The second half was stated
+   wrongly: promise 4 **is** held, by `TestC2WithoutAgentPackage`
+   (`software/tests/test_status_quo.py:92`), `TestC2WithoutAgentService`
+   (`:138`) and `TestBeaconCompatibilityBothWays` (`:172`). What has no
+   test is the narrower property the 1.1 switch would need — that the C2
+   hosts no *agent policy* even when it imports nothing from the agent
+   package. Both remain prerequisites for the switches; neither is
    written.
 
 ## See also
