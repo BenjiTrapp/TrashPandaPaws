@@ -1117,21 +1117,21 @@ contract"*). **Each column is three edits, not one.**
 
 **Named conflict with the documented Known limits — five artefacts.**
 Closing this deletes or rewrites: the `docs/AGENT.md:1724` bullet;
-`software/tests/test_docs.py:5591`
-`test_the_known_limits_record_the_four_unwritten_columns`; `:5571`
+`software/tests/test_docs.py:5603`
+`test_the_known_limits_record_the_four_unwritten_columns`; `:5583`
 `test_the_agent_page_names_every_gap_the_views_report`, whose
-`assertGreaterEqual(len(views_mod.GAPS), 5)` at `:5581` **cannot be
+`assertGreaterEqual(len(views_mod.GAPS), 5)` at `:5593` **cannot be
 satisfied by editing documentation** once five of seven `GAPS` entries
-go; `:5587`
+go; `:5599`
 `test_the_agent_page_does_not_promise_a_findings_phase`; and `views.GAPS`
-with its seven call sites — `software/agent/views.py:180` and `software/agent/graph.py:1023` in production, five in tests (`test_agent_views.py:1042`, `test_docs.py:5581` and `:5867`, `test_agent_graph.py:292` and `:384`); a review of this document counted six. The governing policy is
+with its seven call sites — `software/agent/views.py:180` and `software/agent/graph.py:1023` in production, five in tests (`test_agent_views.py:1042`, `test_docs.py:5593` and `:5867`, `test_agent_graph.py:292` and `:384`); a review of this document counted six. The governing policy is
 `software/tests/test_docs.py:3799`, with the honest caveat that the
 four-attributions limit is **not** registered in `_OPEN_AGENT_LIMITS`
 (`:3788`), so those deletions follow the policy's reasoning rather than
 its mechanism.
 
 **One correction from the review.** An earlier draft said the
-column-name loop at `:5577` *"also fails"*. It need not: it asserts the
+column-name loop at `:5589` *"also fails"*. It need not: it asserts the
 column names appear in the *"Reading a campaign back"* prose, and a fix
 can keep that prose while writing the columns. Only the `GAPS` count
 assertion is unsatisfiable by documentation.
@@ -1610,8 +1610,8 @@ the tree, and it is the precondition for 2.1 and a soft one for 3.2 and
 4.6. Its *completion* is largely deletion — five artefacts, one of which
 cannot be satisfied by editing documentation and must be rewritten: the
 `assertGreaterEqual(len(views_mod.GAPS), 5)` at
-`software/tests/test_docs.py:5581`, inside
-`test_the_agent_page_names_every_gap_the_views_report` (`:5571`). A
+`software/tests/test_docs.py:5593`, inside
+`test_the_agent_page_names_every_gap_the_views_report` (`:5583`). A
 review of this document corrected the anchor here, which had named the
 triage-status test instead. Do it while that mechanism is fresh.
 
