@@ -897,11 +897,36 @@ class TestAdjudicationAndFinalCriticals(unittest.TestCase):
                     "mkfs.ext4 /tmp/img"))
 
     def test_the_dash_c_lookback_is_linear(self):
-        """A prefix scan per `-c` token took 11 seconds at 8k of them."""
+        """A prefix scan per `-c` token took 11 seconds at 8k of them.
+
+        **Measured as a ratio, not as a wall clock.** The first form
+        asserted "under 2 seconds for 20k tokens", which is a statement
+        about this machine: a full-suite run under load failed it while
+        the same test passed in isolation in a fraction of a second.
+        What the name claims is that the cost is *linear*, and that is a
+        comparison — doubling the input roughly doubles the time, where
+        the quadratic scan this replaced would roughly quadruple it.
+
+        The loose ceiling stays as a smoke guard, wide enough that only
+        a return to quadratic can reach it.
+        """
         import time
-        start = time.time()
-        _classify("gcc -c " * 20000)
-        self.assertLess(time.time() - start, 2.0)
+
+        def cost(count):
+            start = time.time()
+            _classify("gcc -c " * count)
+            return time.time() - start
+
+        base = cost(10000)
+        doubled = cost(20000)
+        self.assertLess(
+            doubled, max(base * 3.5, 0.05),
+            "20k tokens cost %.3fs against %.3fs for 10k, which is not "
+            "linear in the input" % (doubled, base))
+        self.assertLess(
+            doubled, 10.0,
+            "20k tokens cost %.3fs, which is the order the quadratic "
+            "scan this replaced took" % doubled)
 
 
 class TestNeverRaises(unittest.TestCase):

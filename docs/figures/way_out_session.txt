@@ -1,0 +1,66 @@
+# A real rung-4 session, recorded by tools/capture_way_out.py
+#
+# One climb and one teardown on a real kernel, in a container with two
+# veth member ports, a router namespace running isc-dhcp-server and a
+# host namespace opening real TCP connections. Addresses and timings are
+# this run's. What is pinned about this file is the shape of the status
+# block, not its values: see software/tests/test_way_out_figures.py.
+#
+# One field reads differently here than on a device: `phase` stops at
+# "spoofed", because this drives the three phases directly the way the
+# lab does. `_run_sequence` is what sets "active", after the rules are
+# in AND the bridge has an address and a route to use them with -- and
+# it does that last on purpose, so that main.py's one durable record of
+# the move cannot say it worked over a bridge that cannot reach
+# anything.
+
+## The climb
+
+INFO    Phase 2 — discovering hosts (timeout 12s)
+INFO    Victim MAC: aa:bb:cc:dd:ee:ff
+INFO    Victim IP: 10.77.0.20 (the source address of its own traffic)
+INFO    Phase 3 — applying L2/L3 rewrite rules
+INFO    Going silent — dropping all OUTPUT traffic
+INFO    Going live — removing OUTPUT DROP rules
+INFO    The rewrite rules are in: this implant's own frames now leave under aa:bb:cc:dd:ee:ff. Whether anything can leave at all is decided next, by DHCP
+INFO    Asking DHCP for this implant's own address, mask and router on wobr0. The frames leave under aa:bb:cc:dd:ee:ff; the client's own hardware field carries 02:00:00:00:00:a1
+INFO    DHCP lease 10.77.0.50/24 gw 10.77.0.1 on wobr0
+
+## status, with the rung up
+
+{
+  "address": "10.77.0.50/24",
+  "blind": [],
+  "chains": {
+    "arptables OUTPUT": 2,
+    "ebtables nat POSTROUTING": 2,
+    "ebtables nat PREROUTING": 4
+  },
+  "checked": 1797289546.3781471,
+  "covered": [
+    "10.77.0.50",
+    "10.77.0.9"
+  ],
+  "drift": [],
+  "intact": true,
+  "phase": "spoofed",
+  "rekeyed": 0,
+  "route": true,
+  "router": "10.77.0.1",
+  "rules": 8,
+  "uncovered": [],
+  "victim_ip": "10.77.0.20",
+  "victim_mac": "aa:bb:cc:dd:ee:ff"
+}
+
+## The teardown
+
+INFO    Tearing down NAC bypass rules
+INFO    Phase 1 — enabling EAPOL forwarding on bridge wobr0
+INFO    EAPOL forwarding enabled
+INFO    Going live — removing OUTPUT DROP rules
+INFO    NAC bypass rules cleared, the bridge forwards untouched
+
+## What the teardown could not undo
+
+[]

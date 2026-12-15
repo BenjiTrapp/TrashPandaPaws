@@ -1659,6 +1659,17 @@ def _dns_query(name: str, qtype: str, server: str, timeout: float = 10,
                 if length == 0:
                     offset += 1
                     break
+                if (length & 0xC0) == 0xC0:
+                    # A name may end in a pointer after one or more
+                    # labels, which is the shape a server writes for the
+                    # second record of a CNAME chain. The two high bits
+                    # mark it and the pointer is two bytes. Without this
+                    # the 0xC0 byte is read as a label length, the walk
+                    # skips 193 bytes, and the record this loop is about
+                    # is lost. The question section above already reads
+                    # it this way.
+                    offset += 2
+                    break
                 offset += 1 + length
 
         if offset + 10 > len(data):

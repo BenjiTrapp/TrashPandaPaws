@@ -140,6 +140,67 @@ class TestTheLaddersFigureStatesTheArithmetic(unittest.TestCase):
             "the figure states the inequality without its coefficient")
 
 
+class TestTheRecordedSessionKeepsItsShape(unittest.TestCase):
+    """A recording cannot be regenerated, so its *shape* is pinned.
+
+    `way_out_session.txt` holds a journal with real addresses and real
+    timings from a real kernel; no two runs produce the same text, so
+    there is nothing to compare byte for byte. What can be compared is
+    the set of keys `status` answers with -- and that is the thing that
+    goes stale: a field added to the property leaves the recording
+    showing an operator a smaller answer than the one they will get.
+    """
+
+    RECORDING = FIGURES / "way_out_session.txt"
+
+    def _status_keys(self):
+        from tools.capture_way_out import _status_keys
+
+        return _status_keys(self.RECORDING.read_text())
+
+    def test_the_recording_is_there_and_holds_a_status_block(self):
+        self.assertTrue(
+            self.RECORDING.exists(),
+            "there is no recorded session, so the page shows an "
+            "operator nothing of what this rung actually prints")
+        self.assertTrue(self._status_keys())
+
+    def test_its_status_keys_are_the_ones_the_property_answers(self):
+        from software.nac_bypass import NACBypass
+
+        nac = NACBypass({
+            "network": {"upstream_iface": "eth0",
+                        "downstream_iface": "eth1",
+                        "bridge_name": "br0"},
+            "nac_bypass": {"enabled": False},
+        })
+        self.assertEqual(
+            self._status_keys(), sorted(nac.status),
+            "`status` answers with keys the recorded session does not "
+            "show, so the page is one field behind the code. Re-record "
+            "with `python3 tools/capture_way_out.py`")
+
+    def test_the_recording_says_which_field_reads_differently(self):
+        # `phase` stops at "spoofed" because the capture drives the
+        # three phases directly; `_run_sequence` is what sets "active".
+        # A reader who is not told that reads it as a rung that never
+        # finished.
+        said = self.RECORDING.read_text()
+        self.assertIn("phase", said)
+        self.assertIn('stops at\n# "spoofed"', said,
+                      "the recording does not say why `phase` reads "
+                      "differently here than on a device")
+
+    def test_the_recording_shows_both_halves_of_a_session(self):
+        said = self.RECORDING.read_text()
+        for heading in ("## The climb", "## status, with the rung up",
+                        "## The teardown",
+                        "## What the teardown could not undo"):
+            self.assertIn(heading, said,
+                          "the recording is missing %r, so it shows half "
+                          "a session" % heading)
+
+
 class TestTheOtherTwoFiguresStayTrue(unittest.TestCase):
 
     def test_the_stage_figure_names_the_freshness_window(self):
