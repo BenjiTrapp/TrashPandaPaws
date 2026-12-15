@@ -1750,16 +1750,16 @@ fields `locked_accounts` / `lockout_detected`
 
 ### What stays open
 
-0. **The shape of `tasks.c2_task_id`.** `queue_task` returns one id per
+1. **The shape of `tasks.c2_task_id`.** `queue_task` returns one id per
    command and a `tasks` row is one dispatch that may run several, so the
    column as named does not fit the row (see 2.4). Settleable here, from
    this tree alone, and not settled: it needs a decision about which
    record is one-per-command, which is design rather than evidence.
 
-1. **Whether an OS-level firewall's rules filter packets as intended.**
+2. **Whether an OS-level firewall's rules filter packets as intended.**
    Needs an elevated Windows console or a root Linux kernel; the review
    ran read-only on macOS. Bears only on 1.1.
-2. **Whether ARES's teardown orphans rules in practice** — and a reviewer
+3. **Whether ARES's teardown orphans rules in practice** — and a reviewer
    narrowed this usefully: on the live path the guard forwards
    `uid_owner=None` (`ares/core/scope_firewall.py:1059`, passed on at `:1121`), so `:796`
    builds `--pid-owner`, not `--uid-owner` as ARES's own
@@ -1767,7 +1767,7 @@ fields `locked_accounts` / `lockout_detected`
    on the kernel, the apply fails at `:838-843` and `apply_rules` returns
    `[]` — fail-open — rather than orphaning anything. Settling which
    happens needs a kernel.
-3. ~~**Whether ARES's descriptor integrity assert fires as written.**~~
+4. ~~**Whether ARES's descriptor integrity assert fires as written.**~~
    **Settled, and the item was mis-described.** The assert
    (`ares/modules/descriptors.py:8787-8790`) is two `len()` checks, both
    against 62 — the list's length and the size of its `module_id` set —
@@ -1777,7 +1777,7 @@ fields `locked_accounts` / `lockout_detected`
    constructors survives its own `__post_init__`, which calls
    `issubclass(..., BaseModel)` at `:476`. That remains unchecked, and
    it is a different question from the one this item asked.
-4. **The six outcomes `_PREVIEW_CASES` does not reach** (listed under
+5. **The six outcomes `_PREVIEW_CASES` does not reach** (listed under
    4.1) — **mostly closed since, and the remainder is smaller than the
    item claims.** `test_the_preview_reports_the_same_code_as_the_run`
    (`software/tests/test_agent_router.py:1468`) now compares the
@@ -1790,7 +1790,7 @@ fields `locked_accounts` / `lockout_detected`
    unrecognised tier, and `check-failed`. The overclaim also sits in the
    test's own comment (`:1258-1260`, *"covers every branch"*), which is
    where a later reader would be misled.
-5. **The two missing tests this document found for itself** — one of
+6. **The two missing tests this document found for itself** — one of
    them narrower than an earlier draft said. The agent's non-root `USER`
    wants the shape at `software/tests/test_shipped_image.py:471-477`
    plus a compose assertion, and that half is confirmed unwritten
