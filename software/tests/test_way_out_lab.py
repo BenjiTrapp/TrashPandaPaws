@@ -156,8 +156,8 @@ class TestEveryScenarioIsOneOfTheFindings(unittest.TestCase):
     def test_the_six_scenarios_are_all_present(self):
         self.assertEqual(
             sorted(self.lab.SCENARIOS),
-            ["bounced", "flushed", "happy", "no-host", "reboot",
-             "renewed", "teardown"],
+            ["bounced", "flushed", "happy", "ipv6", "no-host",
+             "reboot", "renewed", "restored", "silent", "teardown"],
             "a scenario was added or removed without this test being "
             "told which finding it stands for")
 
@@ -194,7 +194,10 @@ class TestEveryScenarioIsOneOfTheFindings(unittest.TestCase):
                 "a reading of a kernel that has no bridge",
                 "a boot's rules accumulated",
                 "took an operator's own rule with it",
-                "an address the server has freed"):
+                "an address the server has freed",
+                "the silence window never closed",
+                "no default route at all",
+                "still on a member port while the rung is up"):
             # The source's own line breaks split these across string
             # literals, so the comparison is against the flattened text:
             # what matters is that the sentence exists, not how it is

@@ -304,8 +304,18 @@ class TestACampaignDrivesALiveBeacon(_LiveCase):
 
     async def test_the_beacon_interval_is_put_back_afterwards(self):
         await self._run(mock.MockClient([mock.text("nothing to do")]))
-        await _await_until(lambda: bool(self.env.completed_restores()),
-                           "the beacon to run the restore")
+
+        # **Waited for with its status, not for its existence.** A
+        # restore appears in the list before the beacon has reported how
+        # it went, so under load this read an entry whose `status` was
+        # still pending and failed on a race rather than on the
+        # behaviour. Wait for the thing the assertion is about.
+        def restored_ok():
+            done = self.env.completed_restores()
+            return bool(done) and done[-1]["status"] == "ok"
+
+        await _await_until(restored_ok,
+                           "the beacon to run the restore and report ok")
         task = self.env.completed_restores()[-1]
         self.assertEqual(task["status"], "ok")
         self.assertIn(str(_RESTORE_INTERVAL), task["output"])

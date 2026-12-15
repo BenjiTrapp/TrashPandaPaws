@@ -39,6 +39,12 @@ So each scenario below *is* one of those findings, run against real
   * `renewed`   -- the DHCP client renews onto another address: the
                    bridge follows it and stops squatting the one the
                    server has freed.
+  * `silent`    -- the window in which this implant's own output is
+                   dropped closes again, so it can reach its own router.
+  * `ipv6`      -- IPv6 goes off on both member ports while the rung is
+                   up and comes back afterwards.
+  * `restored`  -- a default route this rung displaced is put back by
+                   the teardown.
   * `teardown`  -- all six rules out, an operator's left alone, nothing
                    claimed that was not undone, and the host unharmed.
 
@@ -155,9 +161,33 @@ def member_macs(first="02:00:00:00:00:a1", second="02:00:00:00:00:b1"):
     sh("ip link set %s up" % DN)
 
 
+def _dhcpd_count():
+    """How many `dhcpd` processes are running, in any namespace.
+
+    The namespaces share this PID namespace, so one listing answers for
+    all of them -- which is the point: a server left in a namespace
+    nobody can name any more still answers on the wire.
+    """
+    return len([line for line in out("ps -eo args").splitlines()
+                if line.split(" ")[0].rsplit("/", 1)[-1] == "dhcpd"])
+
+
 # ── the topology ──
 
 def teardown_topology():
+    # **The DHCP server first, because deleting a namespace does not end
+    # its processes.** Measured: `ip netns del` only unlinks the name, so
+    # every scenario left its `dhcpd` running, and from the sixth one on
+    # several servers answered at once -- "the bridge got no address and
+    # route", five times, in a run whose first five scenarios had
+    # passed. A verdict that depends on how many scenarios ran before it
+    # is the species this project keeps finding in its own tests, and in
+    # CI it would have read as a defect in the component.
+    sh("pkill -f dhcpd")
+    for _ in range(10):
+        if _dhcpd_count() == 0:
+            break
+        time.sleep(0.5)
     for ns in (RT_NS, HO_NS):
         sh("ip netns del %s" % ns)
     sh("ip link del %s" % BR)
@@ -166,6 +196,16 @@ def teardown_topology():
     sh("ebtables -t nat -F POSTROUTING")
     sh("ebtables -t nat -F PREROUTING")
     sh("arptables -F OUTPUT")
+    # **And the silence rules, which leaked between scenarios.** A
+    # probe measured it: with `_go_live` neutered, six of the seven
+    # scenarios failed with *"the router namespace does not answer from
+    # wobr0, so this lab is not ready"* -- the previous scenario's
+    # `OUTPUT -j DROP` rules were still on the device, and a product
+    # defect came out looking like a broken lab. That is the inversion
+    # of what the readiness check exists for. The chains belong to this
+    # container, which the driver starts and discards.
+    for command in ("iptables", "ip6tables", "arptables"):
+        sh("%s -F OUTPUT" % command)
 
 
 def build_topology():
@@ -220,8 +260,41 @@ def start_dhcp():
     open("/run/wo/leases", "w").close()
     os.makedirs("/var/lib/dhcp", exist_ok=True)
     open("/var/lib/dhcp/dhcpd.leases", "w").close()
-    sh("dhcpd -4 -cf /run/wo/dhcpd.conf -lf /run/wo/leases "
-       "-pf /run/wo/pid wo-r0", ns=RT_NS)
+    # **And the pid file, which is per-invocation state.** Measured: the
+    # second scenario's server refused with *"There's already a DHCP
+    # server running."* while no `dhcpd` was running at all -- it reads
+    # the pid file and asks the kernel whether that pid exists, and in a
+    # container with this much process churn (tcpdump, ping, dhclient)
+    # the number had been handed to something else. That is the same
+    # species `_pid_file_names_a_client` guards in the component, here
+    # in the instrument.
+    for leftover in ("/run/wo/pid", "/run/wo/pid2"):
+        try:
+            os.unlink(leftover)
+        except OSError:
+            pass
+    started = sh("dhcpd -4 -cf /run/wo/dhcpd.conf -lf /run/wo/leases "
+                 "-pf /run/wo/pid wo-r0", ns=RT_NS)
+    # **One server, and only one, waited for rather than sampled.**
+    # `dhcpd` forks, so counting the instant after starting it reads
+    # zero; and two answering the same segment is how five scenarios in
+    # a row reported "the bridge got no address and route" after five
+    # that passed. Both halves are a deadline, because both are a race.
+    for _ in range(10):
+        running = _dhcpd_count()
+        if running == 1:
+            break
+        time.sleep(0.5)
+    if running != 1:
+        # **With what the server itself said**, because "it did not
+        # start" is a symptom and the next question is always why.
+        raise Fail("%d dhcpd process(es) are running, not one: either "
+                   "the server did not start or a previous scenario left "
+                   "one behind, and the client cannot tell two apart. "
+                   "dhcpd answered %s: %s"
+                   % (running, started.returncode,
+                      " ".join((started.stderr or started.stdout or "")
+                               .split())[:400]))
     # **Wait for the segment to answer before climbing.** A lab that is
     # not ready yet fails as "the bridge got no address and route",
     # which is a true sentence about the component and a false one about
@@ -555,6 +628,108 @@ def scenario_renewed():
            "pairs followed" % (first, second)
 
 
+def scenario_silent():
+    """The window where this implant's own output is dropped closes.
+
+    `apply_rewrite_rules` drops everything this device sends on the two
+    member ports and the bridge while the rules go in, so that no frame
+    leaves half-rewritten, and `_go_live` takes those nine rules back
+    out. A `_go_live` that does not run leaves the implant mute for
+    good -- and a probe showed the lab reporting that as *"this lab is
+    not ready"* on the **next** scenario rather than as a defect here.
+    """
+    nac = climb()
+    left = []
+    for command in ("iptables", "ip6tables", "arptables"):
+        listing = out("%s -S OUTPUT" % command) or out("%s -L OUTPUT" % command)
+        for device in (UP, DN, BR):
+            for line in listing.splitlines():
+                if device in line and "DROP" in line:
+                    left.append("%s: %s" % (command, line.strip()))
+    if left:
+        raise Fail("the silence window never closed, so nothing this "
+                   "implant sends can leave: %s" % "; ".join(left))
+    if loss(ROUTER) != 0:
+        raise Fail("this rung cannot reach its own router with the rules "
+                   "in and the silence lifted")
+    return "the nine OUTPUT drops are gone and the implant reaches its " \
+           "router"
+
+
+def scenario_ipv6():
+    """IPv6 goes off on both member ports, and comes back.
+
+    **What this does and does not claim.** That the flag is set while
+    the rung is up and restored afterwards is what this measures, on a
+    real kernel, through `/proc` -- which is where the unit tests only
+    simulate it. That turning it off *stops* the neighbour-discovery and
+    multicast frames an enslaved port sends under its own MAC is marked
+    in `nac_bypass.py` as **not measured**, because an enslaved port in
+    a container emits no IPv6 at all with the flag either way; a switch
+    answers that one, and `docs/WAY_OUT.md` says where to look.
+
+    A probe measured the gap this closes: with the flag never written,
+    all seven scenarios passed.
+    """
+    def flag(device):
+        return out("cat /proc/sys/net/ipv6/conf/%s/disable_ipv6" % device
+                   ).strip()
+
+    before = {device: flag(device) for device in (UP, DN)}
+    if set(before.values()) != {"0"}:
+        raise Fail("the member ports do not start with IPv6 on (%r), so "
+                   "this scenario proves nothing" % before)
+
+    nac = climb()
+    during = {device: flag(device) for device in (UP, DN)}
+    if set(during.values()) != {"1"}:
+        raise Fail("IPv6 is still on a member port while the rung is up "
+                   "(%r) -- that port can send neighbour and multicast "
+                   "frames under its own MAC, which no rule of this "
+                   "rung's can reach" % during)
+    if flag(BR) != "0":
+        raise Fail("IPv6 was turned off on the bridge as well, whose "
+                   "frames are rewritten anyway")
+
+    nac.stop()
+    after = {device: flag(device) for device in (UP, DN)}
+    if after != before:
+        raise Fail("the teardown left IPv6 %r where it found %r"
+                   % (after, before))
+    if nac._teardown_left:
+        raise Fail("the teardown could not undo something: %r"
+                   % (nac._teardown_left,))
+    return "IPv6 off on both ports while up (%s), back to %s after" % (
+        ",".join(sorted(during)), before[UP])
+
+
+def scenario_restored():
+    """A default route this rung displaced is put back by the teardown.
+
+    `configure_network` runs `ip route replace default`, which deletes
+    whatever the main table held -- an operator's own, if they pinned
+    one -- silently. The teardown replays what it recorded. A probe
+    showed no scenario noticing when that replay is dropped, which
+    leaves a device without the route it is managed over.
+    """
+    sh("ip route replace default via %s dev %s" % (ROUTER, BR), check=True)
+    before = out("ip route show default").strip()
+    if not before:
+        raise Fail("the lab could not put a default route in place, so "
+                   "this scenario proves nothing")
+    nac = climb()
+    nac.stop()
+    after = out("ip route show default").strip()
+    if not after:
+        raise Fail("the teardown left this device with no default route "
+                   "at all, which is this design's hardest anti-goal "
+                   "(it had %r)" % before)
+    if nac._teardown_left:
+        raise Fail("the teardown could not undo something: %r"
+                   % (nac._teardown_left,))
+    return "the default route this rung displaced is back (%s)" % after
+
+
 def scenario_teardown():
     sh("ebtables -t nat -A POSTROUTING -s 02:11:22:33:44:55 -o %s "
        "-j snat --to-source %s" % (BR, OPERATOR_MAC), check=True)
@@ -585,8 +760,11 @@ SCENARIOS = {
     "reboot": scenario_reboot,
     "no-host": scenario_no_host,
     "flushed": scenario_flushed,
+    "ipv6": scenario_ipv6,
     "bounced": scenario_bounced,
     "renewed": scenario_renewed,
+    "restored": scenario_restored,
+    "silent": scenario_silent,
     "teardown": scenario_teardown,
 }
 

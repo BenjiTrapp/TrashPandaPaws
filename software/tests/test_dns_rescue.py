@@ -938,6 +938,66 @@ class TestTheResolverMustReallyHaveAnswered(unittest.TestCase):
             beacon._maybe_rescue()
         self.assertEqual(sent, [])
 
+    def test_an_answer_whose_name_ends_in_a_pointer_is_read(self):
+        """The shape a server writes for the second half of a CNAME chain.
+
+        The answer parser walked labels until a zero byte and did not
+        look for a pointer among them -- so the 0xC0 byte was read as a
+        label length, the walk skipped 193 bytes, and the record was
+        lost. Measured below against a response built by hand: without
+        the fix the TXT record does not come back.
+
+        The question section has always read it this way; this is the
+        same three lines, in the loop beside it.
+        """
+        import struct
+        from unittest.mock import patch
+
+        from software.c2 import beacon as beacon_mod
+
+        name = b"\x01a\x07example\x00"
+        payload = b"the tasking"
+        header = struct.pack("!HHHHHH", 0x1234, 0x8180, 1, 1, 0, 0)
+        question = name + struct.pack("!HH", 16, 1)
+        # The answer's owner name: one label, then a pointer back to the
+        # question -- which is what a real server emits here.
+        owner = b"\x01a" + struct.pack("!H", 0xC000 | len(header))
+        rdata = bytes([len(payload)]) + payload
+        answer = owner + struct.pack("!HHIH", 16, 1, 60, len(rdata)) + rdata
+        response = header + question + answer
+
+        sent = []
+
+        class _Sock(object):
+            def __init__(self, *a, **k):
+                pass
+
+            def settimeout(self, _t):
+                pass
+
+            def sendto(self, data, _addr):
+                sent.append(data)
+
+            def recvfrom(self, _size):
+                return response, ("127.0.0.1", 53)
+
+            def close(self):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with patch.object(beacon_mod.socket, "socket", _Sock):
+            records = beacon_mod._dns_query("a.example", "TXT", "127.0.0.1",
+                                            timeout=1)
+        self.assertEqual(
+            records, [payload.decode("utf-8")],
+            "an answer whose name ends in a compression pointer was not "
+            "read, so a reply after a CNAME chain is dropped")
+
     def test_the_real_dns_query_reports_its_rcode(self):
         # Against the real parser, not a stub: a SERVFAIL header with no
         # answer section must set the status rather than look like silence.

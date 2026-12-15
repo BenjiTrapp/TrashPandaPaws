@@ -1330,6 +1330,92 @@ The beacon reads a portal URL's host with `urlsplit`, which is the
 reader urllib itself uses, so the string that is judged is the string
 the request goes to.
 
+## What a session actually looks like
+
+[`docs/figures/way_out_session.txt`](figures/way_out_session.txt) is a
+**recording**, not a derivation: one real climb and one real teardown on
+a real kernel, with that run's own addresses and timings — the journal
+from EAPOL forwarding to the lease, the `status` an operator reads once
+the rung is up, and the teardown with what it could and could not undo.
+`tools/capture_way_out.py` re-records it.
+
+Two things about it are worth saying out loud. **Its values cannot be
+pinned** — no two runs produce the same text — so what a test holds is
+its *shape*: the keys `status` answers with are compared against the
+live property, and a field added to `status` makes the recording stale
+and that test red. And **one field reads differently there than on a
+device**: `phase` stops at `spoofed`, because the capture drives the
+three phases directly. `active` is set afterwards by the sequence
+itself, once the bridge has an address and a route to use the rules
+with — last on purpose, so that the one durable record of this move
+cannot claim it worked over a bridge that cannot reach anything.
+
+**What is not recorded**, and is not invented either: the trail and the
+scout's document. Both come from the *other* process — the beacon
+walking the ladder with a scout publishing beside it — and capturing
+them truthfully needs that rig rather than this one. Their contents are
+described above.
+
+## Taking rung 4 to a switch
+
+Everything this page says about rung 4 was measured on a real kernel and
+**none of it on a switch**. Three things decide whether it works in the
+field and no container can ask them. This is the protocol for the thirty
+minutes that answer it, written out so the thirty minutes are not spent
+improvising — and so that whoever runs it knows in advance what each
+outcome means, including the ones that say stop.
+
+**What you need.** A managed switch with 802.1X and whatever port
+security or sticky-MAC policy the target environment runs; a laptop as
+the supplicant, authenticating normally; the drop box inline between
+them; and a second path to the drop box that does *not* go through that
+port — a serial console or its management address on another segment —
+because the whole point of the exercise is that the port may go away.
+
+**Before you arm it.** With the implant running and rung 4 still off,
+record four things, because every judgement below is a comparison
+against them: the switch's MAC address table for that port; the
+laptop's own connectivity (a ping to its default gateway, left
+running); `nac_bypass`'s `status`, which should read `phase: idle`; and
+whether the segment runs DHCP snooping, which is one `show ip dhcp
+snooping` away and decides which of two outcomes you are expecting.
+
+**Arming it.** Set `c2.way_out.enabled: true` and let the ladder reach
+rung 4 on its own — eleven hours dark on the shipped values — or, for a
+test, write the request file by hand the way the beacon would. Watch
+the journal: the sequence forwards EAPOL, waits ten seconds, captures
+one of the host's own SYNs for its MAC and address, installs six rules,
+and asks DHCP for a lease of its own. It should reach `phase: active`
+inside 130 seconds, and `main.py` gives up at 240.
+
+**What to watch, and what each answer means:**
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| Port up, laptop's ping unbroken, a lease on the bridge, `status` `intact: true` | The rung works as measured. The switch sees one MAC for two addresses. | Leave it up for an hour and read `status` again: `drift` names anything the reconciler had to repair, and `rekeyed` counts MAC changes under the rules. |
+| Port up, laptop fine, **no lease**, the sequence tears itself down | DHCP snooping dropped the exchange over the `chaddr` mismatch this page names as a residual. **This is the safe failure** and the one the design chose. | Confirm with the server's log, then record that this environment refuses the rung. Nothing to repair. |
+| Port **err-disabled** or the laptop loses its network | A premise is wrong: the port saw something other than one MAC. | **Abort.** Clear the port, `systemctl stop raccoon-implant`, and capture `ebtables -t nat -L` and `arptables -S` before anything is cleaned up — that listing is the finding. |
+| `status` `intact: false` with `uncovered` non-empty | An address on the bridge has no inbound rule and its traffic is going to the laptop's NIC. | Read `drift`: if the reconciler could not add a pair, the chain or its tool refused. Capture both and stop. |
+| `arpwatch` or the switch logging a MAC move | Expected, and the price this rung is priced at. | Record it. It is not a failure, it is the detection probability the arithmetic charges 0.8 for. |
+
+**The question the container could not ask.** This page marks one claim
+as *not measured*: that turning `disable_ipv6` off on the two member
+ports stops the neighbour-discovery and multicast frames an enslaved
+port otherwise sends under its **own** MAC. An enslaved port in a
+container emitted no IPv6 at all with the flag either way, so the
+before-and-after could not be staged. A switch answers it in one line:
+if the MAC address table for that port ever holds more than the host's
+address while the rung is active, those frames are getting out and the
+claim is false. Look there.
+
+**Afterwards.** `systemctl stop raccoon-implant` runs the teardown:
+six rules out, the lease released, the displaced default route back,
+and `_teardown_left` empty. Check the chains are clear and that any
+rule an administrator had of their own is still there — that is the
+promise the sweep's fingerprint exists to keep, and it is worth
+confirming once against a real configuration rather than only against
+the lab's.
+
 ## See also
 
 - [`docs/EGRESS_DECIDER.md`](EGRESS_DECIDER.md) — the policy this widens, and

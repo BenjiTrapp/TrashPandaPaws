@@ -4892,6 +4892,46 @@ class TestTheWayOutIsDocumentedAndShipsOff(unittest.TestCase):
         self.claim("turn this one on when you can watch the port",
                    "turn this one on",
                    "what to do with rung 4 until it has been watched")
+        # **The protocol for the one measurement nobody here can make.**
+        # Pinned because a page that says "untested on a switch" and
+        # does not say how to test it leaves the reader where it found
+        # them -- and because each row of that table is a decision an
+        # operator makes with the port in front of them.
+        self.claim("**its values cannot be\n  pinned**",
+                   "the keys `status` answers with are compared against "
+                   "the\n  live property",
+                   "what is pinned about the recorded session")
+        self.claim("**one field reads differently there than on a\n  "
+                   "device**",
+                   "`phase` stops at `spoofed`",
+                   "which field of the recording reads differently")
+        self.claim("**what is not recorded**, and is not invented either",
+                   "the trail and the\n  scout's document",
+                   "what the recording leaves out")
+        self.claim("both come from the *other* process",
+                   "needs that rig rather than this one",
+                   "why those two are not recorded here")
+        self.claim("**what you need.**",
+                   "a second path to the drop box that does *not* go "
+                   "through that\nport",
+                   "what the hardware test needs before it starts")
+        self.claim("**before you arm it.**",
+                   "every judgement below is a comparison\nagainst them",
+                   "what to record before rung 4 is armed")
+        self.claim("**the question the container could not ask.**",
+                   "sends under its **own** mac",
+                   "which claim is still unmeasured")
+        self.claim("a switch answers it in one line",
+                   "more than the host's\naddress while the rung is "
+                   "active",
+                   "how a switch answers that claim")
+        self.claim("**afterwards.**",
+                   "the displaced default route back",
+                   "what the teardown is checked for after the test")
+        self.claim("check the chains are clear",
+                   "any\n  rule an administrator had of their own is "
+                   "still there",
+                   "that an administrator's own rules survive the test")
         self.claim("**what *is* watched, on every commit:**",
                    "drives this component through discovery",
                    "what the real-kernel lab covers")

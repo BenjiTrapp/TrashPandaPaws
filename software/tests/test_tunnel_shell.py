@@ -105,6 +105,29 @@ def _wait_until(predicate, what, timeout=20.0):
                          % (timeout, what))
 
 
+def _stats_reach(front, timeout=20.0, **expected):
+    """Wait until `front.stats()` holds `expected`, then return it.
+
+    **Sampled once, this is the same race `flushed` was written
+    for.** The counters are incremented on the direction threads,
+    and a client that has the echoed bytes has only proved the
+    *inbound* count; the outbound one is written around the same
+    time by the other thread. Measured: a full-suite run under load
+    failed `bytes_out` while every other assertion in the test
+    passed, and the test passes in isolation in 15 seconds.
+
+    The deadline is the point: counters that never arrive still
+    fail, and the failure says which field and what it held.
+    """
+    def reached():
+        stats = front.stats()
+        return all(stats.get(field) == value
+                   for field, value in expected.items())
+
+    _wait_until(reached, "stats to reach %r (they are %r)"
+                % (expected, front.stats()), timeout=timeout)
+    return front.stats()
+
 def _drain(sock, timeout=3.0):
     """Everything the peer sent before it closed, and whether it closed."""
     sock.settimeout(timeout)
@@ -1091,6 +1114,47 @@ class TestTheListener(ShellFrontTestCase):
         self.assert_endpoint_healthy(endpoint)
 
 
+class TestTheCounterWaitIsLoadBearing(unittest.TestCase):
+    """`_stats_reach` against the race it was written for.
+
+    A mutation cannot prove this one: sampling the counters once
+    succeeds on an idle machine, which is why the defect only ever
+    showed up in a full-suite run under load. So the race is staged —
+    a front whose counters land two reads late — the way this file's
+    `written` and `sidecar` docstrings stage theirs with a delay in
+    front of the production write.
+    """
+
+    def test_it_waits_for_a_counter_that_lands_late(self):
+        reads = {"n": 0}
+
+        class _Front(object):
+            def stats(self):
+                reads["n"] += 1
+                if reads["n"] < 3:
+                    return {"bytes_out": 0, "bytes_in": 0}
+                return {"bytes_out": 7, "bytes_in": 14}
+
+        front = _Front()
+        got = _stats_reach(front, bytes_out=7, bytes_in=14)
+        self.assertEqual(got, {"bytes_out": 7, "bytes_in": 14})
+        self.assertGreaterEqual(
+            reads["n"], 3,
+            "the helper answered from the first read, so a counter that "
+            "lands late is still a failure")
+
+    def test_a_counter_that_never_lands_still_fails(self):
+        class _Front(object):
+            @staticmethod
+            def stats():
+                return {"bytes_out": 0, "bytes_in": 0}
+
+        with self.assertRaises(AssertionError) as caught:
+            _stats_reach(_Front(), bytes_out=7, timeout=0.5)
+        self.assertIn("stats to reach", str(caught.exception),
+                      "the failure does not say what it waited for")
+
+
 class TestWhatTheOperatorPanelReads(ShellFrontTestCase):
     def test_stats_counts_bytes_both_ways(self):
         _, front, endpoint = self.rig()
@@ -1099,11 +1163,12 @@ class TestWhatTheOperatorPanelReads(ShellFrontTestCase):
         expected = b"120x40|ls -la\n"
         self.assertEqual(client.exactly(len(expected)), expected)
 
-        stats = front.stats()
         # Out is toward the implant's terminal and in is back from it,
-        # both plaintext and both for the life of this object.
-        self.assertEqual(stats["bytes_out"], len(b"ls -la\n"))
-        self.assertEqual(stats["bytes_in"], len(expected))
+        # both plaintext and both for the life of this object. Waited
+        # for, not sampled: see `stats_reach`.
+        stats = _stats_reach(front,
+                                 bytes_out=len(b"ls -la\n"),
+                                 bytes_in=len(expected))
         self.assertEqual(stats["accepted"], 1)
         self.assertEqual(stats["carried"], 1)
         self.assertEqual(stats["sessions"], 1)
