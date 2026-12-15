@@ -756,7 +756,11 @@ cannot be recomputed. `raw_output` is not persisted at all
 
 **Dependencies: two heavy, one undeclared.** `jinja2>=3.1` is a **hard
 core dependency** (`pyproject.toml:46`) whose only import in the tree is
-`report_gen.py:28`. `weasyprint>=62.0` (`:98-100`) needs native
+`report_gen.py:28`. `weasyprint>=62.0` is the optional `[pdf]` extra
+(`pyproject.toml:98-100`), not a core dependency — a review of this
+document corrected the framing — but it is installed in the shipped image
+(`Dockerfile:38-44`), so "primary path" holds for that image and not for
+a plain `pip install`. It needs native
 GTK/Pango/Cairo — `Dockerfile:28-32` installs five such libraries. The
 README's *"no GTK deps on Windows/Linux"* (`README.md:79`) is **false for
 the primary path**: `_gen_pdf` (`:2039-2068`) tries WeasyPrint **first**
@@ -909,8 +913,9 @@ pure Python; `CapabilityGraph` is three dicts with no networkx
 `docs/AGENT.md:1709` — *"20 orchestrator turns is tight for four phases"*
 — is the strongest case *for* a planner: a deterministic chain spends no
 model turns deciding. But `docs/AGENT.md:1644` is why it would not help:
-a failover does not re-derive the budgets, so the turn limit is fixed at
-campaign-build time. A planner would reduce demand for turns without
+a failover does not re-derive the budgets, so the turn limit is worked
+out once at startup from the primary, and a run reads it from that one
+value for its whole life (`docs/AGENT.md:1644-1647`). A planner would reduce demand for turns without
 changing the limit, and the limit is what bites.
 
 **Effort if reconsidered: 20 days.**
@@ -1085,7 +1090,15 @@ has a precedent: `docs/AGENT.md:1737-1738` — `tasks.goal_id`.
 because there is one place this could have touched the C2. Writing
 `tasks.c2_task_id` needs the C2's task id, which could have meant an API
 change. It does not: `software/agent/c2client.py:311-324` `queue_task`
-already returns it.
+already returns it. **But a review of this document found the column
+does not fit the row as stated.** `queue_task` returns one id per
+*command* (`software/agent/executor/beacon.py:84`), while a `tasks`
+row is one orchestrator dispatch, which can run several commands. So
+`tasks.c2_task_id` as a single column holds the first, the last, or
+nothing defensible; the honest forms are a per-command row elsewhere
+or the column on whatever record is one-per-command. This is the one
+part of 2.4 whose shape is not settled, and it should be settled
+before the nine days are committed.
 
 **The migration contract.** `software/agent/store/schema.sql` is
 `CREATE TABLE IF NOT EXISTS`, so an existing store never re-runs it. The
@@ -1104,7 +1117,7 @@ Closing this deletes or rewrites: the `docs/AGENT.md:1724` bullet;
 satisfied by editing documentation** once five of seven `GAPS` entries
 go; `:5587`
 `test_the_agent_page_does_not_promise_a_findings_phase`; and `views.GAPS`
-with its six call sites. The governing policy is
+with its seven call sites — `software/agent/views.py:180` and `software/agent/graph.py:1023` in production, five in tests (`test_agent_views.py:1042`, `test_docs.py:5581` and `:5867`, `test_agent_graph.py:292` and `:384`); a review of this document counted six. The governing policy is
 `software/tests/test_docs.py:3799`, with the honest caveat that the
 four-attributions limit is **not** registered in `_OPEN_AGENT_LIMITS`
 (`:3788`), so those deletions follow the policy's reasoning rather than
@@ -1196,7 +1209,9 @@ which this layer deliberately is not.
 **Verdict: ADAPT. There is no implementation to adopt.** Fifth in the sequence.
 
 **Reason.** ARES has four lockout things and the typed one is dead (Area
-4); the live one is a seven-string substring match with
+4); the one that does run — and only with `ARES_DEBUG` set, for the six
+descriptor-less modules, like everything else in Area 1 — is a
+seven-string substring match with
 `failure_threshold=1`, attached **per module class** so 52 breakers do
 not know about each other, nothing persisted, and **no enforced
 per-account attempt cap**.
@@ -1212,9 +1227,13 @@ prices the *cumulative effect on one account*. That is a different axis
 from `p_detect`, which rises per detection.
 
 **The shape that works here:** a counter keyed on `(account, run)` in the
-agent's own store, consulted in `Router._screen` **before** the gate — in
-the slot `software/agent/executor/router.py:26-28` reserves. A lockout
-counter belongs with scope: it refuses on a fact, not on a price.
+agent's own store, consulted in `Router._screen` **before** the gate.
+`software/agent/executor/router.py:26-28` states the ordering rule a
+new check would follow — *"Scope comes before classification … the
+gate comes after it because the gate prices an action"* — rather than
+reserving a slot for one, as an earlier draft had it; a review of this
+document corrected the wording. A lockout counter belongs with scope:
+it refuses on a fact, not on a price.
 
 **Named conflict with the hard promises.** None directly. Reading a real
 `lockoutThreshold`, as ARES does at
@@ -1570,7 +1589,7 @@ exactly four distributions (`TestTheAgentsFileHasNotGrown`).
 
 ```openui-lang
 root = Stack([steps, note])
-steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1724. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and is constructed by keyword in four places, which is what a new field breaks. Promise 3 is not in play: the beacon copies WAY_OUT_TABLE, not RISK_TABLE.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
+steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1724. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns, but only three need the migration contract: tasks.beacon_agent_id and tasks.c2_task_id are already in schema.sql:27-28 and need no _ADDED_COLUMNS edit. ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and is constructed by keyword in four places, which is what a new field breaks. Promise 3 is not in play: the beacon copies WAY_OUT_TABLE, not RISK_TABLE.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
 note = Callout("4.1 and 3.1 are built. 2.4 is next and is the precondition for the remaining two.", "info", "Where this stands")
 ```
 
@@ -1582,12 +1601,24 @@ no promise collision, and was the best value over effort.
 **2.4 is next.** It closes a documented limit, the fix has a precedent in
 the tree, and it is the precondition for 2.1 and a soft one for 3.2 and
 4.6. Its *completion* is largely deletion — five artefacts, one of which
-(`test_docs.py:5538`) cannot be satisfied by editing documentation and
-must be rewritten — so do it while that mechanism is fresh.
+cannot be satisfied by editing documentation and must be rewritten: the
+`assertGreaterEqual(len(views_mod.GAPS), 5)` at
+`software/tests/test_docs.py:5581`, inside
+`test_the_agent_page_names_every_gap_the_views_report` (`:5571`). A
+review of this document corrected the anchor here, which had named the
+triage-status test instead. Do it while that mechanism is fresh.
 
 **3.1 is done.** Its only dependency, 4.1, was satisfied, and it touched
-none of 2.4's files. **The next item is 2.4, and it is now the only
-unblocked one.**
+none of 2.4's files. Its second half — persisting the code so a live
+refusal can be counted — is unbuilt and carries 2.4's migration
+contract, so it waits on 2.4 too.
+
+**2.4 is the only item with no precondition left.** 3.2's dependency on
+it is soft rather than hard: the counter can be built without the
+task attribution and would simply not be able to say *which* task locked
+an account. An earlier draft called 2.4 "the only unblocked one", which
+read as though 3.2 were blocked; it is not, it is merely poorer without
+2.4. A review of this document named the contradiction.
 
 ### What builds on it
 
@@ -1711,6 +1742,12 @@ fields `locked_accounts` / `lockout_detected`
 (`ares/sdk/contracts/declarative.py:90-92`).
 
 ### What stays open
+
+0. **The shape of `tasks.c2_task_id`.** `queue_task` returns one id per
+   command and a `tasks` row is one dispatch that may run several, so the
+   column as named does not fit the row (see 2.4). Settleable here, from
+   this tree alone, and not settled: it needs a decision about which
+   record is one-per-command, which is design rather than evidence.
 
 1. **Whether an OS-level firewall's rules filter packets as intended.**
    Needs an elevated Windows console or a root Linux kernel; the review
