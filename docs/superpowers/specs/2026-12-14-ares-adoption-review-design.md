@@ -88,8 +88,8 @@ most of what follows.
 | 1 | **The four pinned agent dependencies.** `aiohttp==3.13.5`, `croniter==7.0.0`, `requests==2.32.5`, `pyyaml==6.0.3` — `software/agent/requirements.txt:24-27` | The **form**: `software/tests/test_requirements_pins.py:64`, `:74`. The **presence** of the four: `software/tests/test_agent_deployment.py:78`, `:82`. The **count**: `TestTheAgentsFileHasNotGrown` in `test_requirements_pins.py` — **written on 2026-12-14 as part of this work**; before that, nothing |
 | 2 | **The eight of the implant.** `software/requirements.txt:31-38` | `software/tests/test_requirements_pins.py:122` `test_the_same_eight_distributions_and_no_more` |
 | 3 | **The stdlib-only beacon.** `software/c2/beacon.py:7` | `software/tests/test_way_out_handoff.py:1488` — an **AST walk**, not a text search |
-| 4 | **The C2 runs unchanged without the agent package.** | `software/tests/test_status_quo.py:98`, `:105`, `:127`, `:231` |
-| 5 | **Root privileges on the C2 host.** | For the **C2**: `software/tests/test_shipped_image.py:471`, `:502` — solid. For the **agent**: `software/tests/test_agent_deployment.py:138` only, and it is **weaker than it reads** — see below |
+| 4 | **The C2 runs unchanged without the agent package.** | `software/tests/test_status_quo.py:98` (imports the server with `software.agent=None`), `:105` (a literal `"software.agent"` substring check over `server.py` only), `:127`, `:231`. A review of this document added the three the draft left out, and they are the strongest: `TestExistingSuiteUnaffected` (`:52`), `TestC2WithoutAgentPackage` (`:92`), `TestC2WithoutAgentService` (`:138`) and `TestBeaconCompatibilityBothWays` (`:172`) |
+| 5 | **Root privileges on the C2 host.** | For the **C2**: `software/tests/test_shipped_image.py:471`, `:502` — solid. For the **agent**: `software/tests/test_agent_deployment.py:141` only, and it is **weaker than it reads** — see below |
 
 ### Promise 1's count was held by prose, and now is not
 
@@ -127,9 +127,12 @@ comment at `:19-20` says why — *"Responder and a raw-socket `nmap -sS`
 are what stop"* without it.
 `software/tests/test_shipped_image.py:502` requires that line to exist
 **and** `NET_RAW` **and** something beside it naming Responder. The
-images nevertheless declare a non-root default (`USER raccoon`,
+images nevertheless declare a non-root default (`USER raccoon` —
+the C2's at `software/c2/Dockerfile:276`, the agent's at
 `software/agent/Dockerfile:55`), so *"privilege stops being the default
-nobody chose"* (`software/tests/test_shipped_image.py:457-462`).
+nobody chose"* (`software/tests/test_shipped_image.py:457-462`). An
+earlier draft cited only the agent's line while discussing the C2's
+image; a review of this document caught it.
 
 So the promise is not "nothing may be root". It is: **the C2's root is
 already spent, named and justified; the agent's is not.** A candidate
@@ -138,7 +141,8 @@ with promise 4 instead. That fork decides candidate 1.1.
 
 **And the agent's half is held more weakly than it reads — a second
 missing test, found by the review of this document.**
-`software/tests/test_agent_deployment.py:138` is
+`software/tests/test_agent_deployment.py:141`, the single assertion of
+`test_the_image_does_not_run_as_root` (`:138`), is
 `assertRegex(self.df, r"(?im)^\s*USER\s+(?!root)\S+")`. The negative
 lookahead rejects the literal word `root` and **passes `USER 0` and
 `USER 0:0`**, which are the same thing; it also passes when a later
@@ -817,7 +821,7 @@ bypassable. Only real OS rules would bite, and those need root.
 *Promise 5, the agent half:* `is_elevated`
 (`ares/core/scope_firewall.py:634-645`) accepts only `geteuid()==0`. The
 agent image declares `USER raccoon` (`software/agent/Dockerfile:55`) and
-`software/tests/test_agent_deployment.py:138` requires a non-root `USER`
+`software/tests/test_agent_deployment.py:141` requires a non-root `USER`
 — but **that test is weaker than it reads**: its negative lookahead
 passes `USER 0` and `USER 0:0`, and nothing checks the agent's compose
 service. So the collision is with the **design** promise plus a regex
@@ -1557,7 +1561,7 @@ the off state is the tested one. Each needs a test asserting that with
 the switch off the promise holds: that the shipped configuration leaves
 it off (the shape of `software/tests/test_status_quo.py:231`), that the
 agent image still declares a non-root `USER`
-(`test_agent_deployment.py:138`), and that the agent's file still names
+(`test_agent_deployment.py:141`), and that the agent's file still names
 exactly four distributions (`TestTheAgentsFileHasNotGrown`).
 
 ---
@@ -1666,7 +1670,7 @@ after the citations were written.
    the suite green, which a reviewer confirmed by simulating it. The
    missing test was written before any candidate.
 2. **"Held by a test" was then false again, for promise 5's agent half.**
-   `test_agent_deployment.py:138`'s negative lookahead passes `USER 0`
+   `test_agent_deployment.py:141`'s negative lookahead passes `USER 0`
    and `USER 0:0`, and nothing checks the agent's compose service. The
    same error, one promise over — which is why the promise table now says
    what each test *asserts* rather than that one exists.
