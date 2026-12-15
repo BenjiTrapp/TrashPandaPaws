@@ -821,7 +821,10 @@ in `subprocess`. A socket-slot patch in the agent would constrain nothing
 a target ever sees, which is precisely how ARES's own primary layer is
 bypassable. Only real OS rules would bite, and those need root.
 
-**Named conflict with the hard promises.** Two, and they fork.
+**Named conflict with the hard promises.** Four, and they fork by where
+the feature would live: two on the agent side, two on the C2's. The
+first draft of this evaluation named two; the third and fourth came
+from the fifth review.
 *Promise 5, the agent half:* `is_elevated`
 (`ares/core/scope_firewall.py:634-645`) accepts only `geteuid()==0`. The
 agent image declares `USER raccoon` (`software/agent/Dockerfile:55`) and
