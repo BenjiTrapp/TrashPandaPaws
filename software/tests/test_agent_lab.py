@@ -869,6 +869,8 @@ class RunGuardTests(unittest.TestCase):
         with mock.patch.object(driver, "shutil") as sh, \
                 mock.patch.object(driver, "_compose_command",
                                   return_value=["docker-compose"]), \
+                mock.patch.object(driver, "_compose"), \
+                mock.patch.object(driver, "load_api_key"), \
                 mock.patch.object(driver, "up"), \
                 mock.patch.object(driver, "down"), \
                 mock.patch.object(
