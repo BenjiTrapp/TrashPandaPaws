@@ -812,7 +812,7 @@ collision is with the **design** promise, not a named test — a candidate
 whose only guard is a design promise needs a new test written alongside.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1670` — the executor is not told the C2 host's platform —
+`docs/AGENT.md:1712` — the executor is not told the C2 host's platform —
 which this makes worse, since a platform-dependent firewall on an unknown
 platform fails open exactly where it must not.
 
@@ -861,9 +861,9 @@ pure Python; `CapabilityGraph` is three dicts with no networkx
 (`ares/goal/engine.py:198-204`).
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1667` — *"20 orchestrator turns is tight for four phases"*
+`docs/AGENT.md:1709` — *"20 orchestrator turns is tight for four phases"*
 — is the strongest case *for* a planner: a deterministic chain spends no
-model turns deciding. But `docs/AGENT.md:1602` is why it would not help:
+model turns deciding. But `docs/AGENT.md:1644` is why it would not help:
 a failover does not re-derive the budgets, so the turn limit is fixed at
 campaign-build time. A planner would reduce demand for turns without
 changing the limit, and the limit is what bites.
@@ -912,7 +912,7 @@ reason ARES's per-module field could not be reconciled.
 column touch no dependency, no beacon import, no C2 code.
 
 **Named conflict with the documented Known limits.** This makes
-`docs/AGENT.md:1682` **worse before better**: a technique on a finding
+`docs/AGENT.md:1724` **worse before better**: a technique on a finding
 without a task or a phase is a technique nobody can place in the run. It
 must land after 2.4.
 
@@ -954,7 +954,7 @@ so adopting it would not collide either — the rejection is on the
 mechanism being inert.
 
 **Named conflict with the documented Known limits.** One, and it argues
-for keeping the priced version: `docs/AGENT.md:1682` records that a
+for keeping the priced version: `docs/AGENT.md:1724` records that a
 scored detection carries no task and no phase, and
 `software/agent/views.py:137-169` `GAPS` adds `knock-phase`. A per-tool
 label closes neither, because both are about what the detection and knock
@@ -991,7 +991,7 @@ it, which is 1.2, rejected.
 Python in the agent's own package.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1640` — `agent.defaults` is reference-only — means a
+`docs/AGENT.md:1715` — `agent.defaults` is reference-only — means a
 vocabulary in the YAML would not be read at runtime, so it must live in
 code. Held by `software/tests/test_agent_config.py:970`
 `test_defaults_block_matches_what_the_form_falls_back_to`.
@@ -1013,13 +1013,13 @@ dataclass declaring `attack_modules`, and the store is in-memory and
 never rehydrated.
 
 **Reason for adopting the problem statement.** Correlation needs findings
-that can be placed, and `docs/AGENT.md:1682` says exactly what is
+that can be placed, and `docs/AGENT.md:1724` says exactly what is
 missing. **Four attributions, five columns** —
-`docs/AGENT.md:1700-1701` spells five out and
+`docs/AGENT.md:1742-1743` spells five out and
 `software/agent/views.py:137-169` `GAPS` names them:
 `finding-task`, `finding-phase`, `task-beacon`, `detection-task`,
 `caller-name`. Two already exist in the schema and want writing. The fix
-has a precedent: `docs/AGENT.md:1695-1696` — `tasks.goal_id`.
+has a precedent: `docs/AGENT.md:1737-1738` — `tasks.goal_id`.
 
 **Named conflict with the hard promises.** None, and the reason matters
 because there is one place this could have touched the C2. Writing
@@ -1036,22 +1036,22 @@ at `:61`, and tested by the precedent itself
 contract"*). **Each column is three edits, not one.**
 
 **Named conflict with the documented Known limits — five artefacts.**
-Closing this deletes or rewrites: the `docs/AGENT.md:1682` bullet;
-`software/tests/test_docs.py:5558`
-`test_the_known_limits_record_the_four_unwritten_columns`; `:5538`
+Closing this deletes or rewrites: the `docs/AGENT.md:1724` bullet;
+`software/tests/test_docs.py:5591`
+`test_the_known_limits_record_the_four_unwritten_columns`; `:5571`
 `test_the_agent_page_names_every_gap_the_views_report`, whose
-`assertGreaterEqual(len(views_mod.GAPS), 5)` at `:5548` **cannot be
+`assertGreaterEqual(len(views_mod.GAPS), 5)` at `:5581` **cannot be
 satisfied by editing documentation** once five of seven `GAPS` entries
-go; `:5554`
+go; `:5587`
 `test_the_agent_page_does_not_promise_a_findings_phase`; and `views.GAPS`
 with its six call sites. The governing policy is
-`software/tests/test_docs.py:3739`, with the honest caveat that the
+`software/tests/test_docs.py:3799`, with the honest caveat that the
 four-attributions limit is **not** registered in `_OPEN_AGENT_LIMITS`
-(`:3755`), so those deletions follow the policy's reasoning rather than
+(`:3788`), so those deletions follow the policy's reasoning rather than
 its mechanism.
 
 **One correction from the review.** An earlier draft said the
-column-name loop at `:5544` *"also fails"*. It need not: it asserts the
+column-name loop at `:5577` *"also fails"*. It need not: it asserts the
 column names appear in the *"Reading a campaign back"* prose, and a fix
 can keep that prose while writing the columns. Only the `GAPS` count
 assertion is unsatisfiable by documentation.
@@ -1102,7 +1102,7 @@ metachars" a query rather than a grep.
 one column; if persisted it carries 2.4's three-edit contract.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1676` — answering a knock while paused is not wired, so
+`docs/AGENT.md:1718` — answering a knock while paused is not wired, so
 *"the buttons resolve nothing"* — is where a code pays for itself, since
 a paused knock is currently indistinguishable in the record from an
 answered one.
@@ -1150,7 +1150,7 @@ executor recorded first, the constraint `Router._resolve_host`
 or finding-derived, never looked up.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1682`: a finding carries no task, so "which task locked
+`docs/AGENT.md:1724`: a finding carries no task, so "which task locked
 this account" is not answerable. 2.4 is a soft precondition.
 
 **Effort: 7 days.** The counter is 2 days; deciding what counts as an
@@ -1182,8 +1182,8 @@ router, where `scan_for_detection` already runs, so it would stay clear
 of promises 3, 4 and 5 and need no fifth dependency.
 
 **Named conflict with the documented Known limits.** Two bound it.
-`docs/AGENT.md:1682` — a detection carries no task — means a hit could be
-recorded but not attributed to what triggered it. `docs/AGENT.md:1676` —
+`docs/AGENT.md:1724` — a detection carries no task — means a hit could be
+recorded but not attributed to what triggered it. `docs/AGENT.md:1718` —
 a paused knock resolves nothing — is the failure mode a detector reaches
 first, since the natural response to a suspected honeypot is to suspend
 and ask.
@@ -1237,8 +1237,8 @@ the case table is cheap and is listed under what stays open.
 change, no beacon change.
 
 **Named conflict with the documented Known limits.** Two it helps with,
-none it breaks. `docs/AGENT.md:1670` — the executor is not told the C2
-host's platform — becomes visible in a preview. `docs/AGENT.md:1668` —
+none it breaks. `docs/AGENT.md:1712` — the executor is not told the C2
+host's platform — becomes visible in a preview. `docs/AGENT.md:1710` —
 the model may override a per-program `timeout` — becomes inspectable
 before the command runs.
 
@@ -1293,8 +1293,8 @@ reason set out above. Since 2026-12-14 the count **does** have a test
 (`TestTheAgentsFileHasNotGrown`), so this collision is now held.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1676` is the real gap in this area and ARES has nothing
-for it: it has no approval gate. `docs/AGENT.md:1602` is adjacent — a
+`docs/AGENT.md:1718` is the real gap in this area and ARES has nothing
+for it: it has no approval gate. `docs/AGENT.md:1644` is adjacent — a
 resumed run gets a fresh budget (`orchestrator.py:575-582`) from a tier
 fixed at startup, so restoring a conversation would restore a plan the
 budgets no longer match.
@@ -1336,7 +1336,7 @@ lines for seven tool names, none a browser or GTK library — a silence
 that argues *for* the verdict.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1682` bites the *content*: a branded report would render
+`docs/AGENT.md:1724` bites the *content*: a branded report would render
 the same unattributed findings in more pages. Format is not the
 constraint here; attribution is, which is 2.4.
 
@@ -1368,7 +1368,7 @@ carry (a repo-wide grep returns zero). If persisted it carries 2.4's
 contract.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1682`, decisively: a confidence multiplied into a risk
+`docs/AGENT.md:1724`, decisively: a confidence multiplied into a risk
 score — as ARES does at `ares/core/campaign.py:70-86` — invites
 arithmetic across findings that carry no task and no phase. A categorical
 basis does not invite that.
@@ -1400,7 +1400,7 @@ Doing that here would mean the agent reaching a target directly, outside
 ARES check with evidential teeth is the one this architecture forbids.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1682`: filtering decides a finding is false without being
+`docs/AGENT.md:1724`: filtering decides a finding is false without being
 able to say which task produced it.
 
 **Effort: 0 days.**
@@ -1420,8 +1420,10 @@ binding fields so digests cannot be recomputed (Area 5).
 Here, evidence is kept and bounded (`EVIDENCE_LIMIT = 4000`,
 `software/agent/store/queries.py:144`) and
 `software/tests/test_agent_evidence.py:40` holds the first half. It is
-not hashed or signed, and `docs/AGENT.md:1003` already states that
-boundary.
+not hashed or signed, and **that boundary is nowhere stated**: a review
+checked `docs/AGENT.md` for it and found nothing, so the gap is
+undocumented as well as unclosed. Closing the candidate would therefore
+also add the first sentence that says what evidence is and is not.
 
 **Named conflict with the hard promises — it splits the candidate.** A
 bare content hash needs nothing: ARES's own `EvidenceRecord` uses only
@@ -1438,7 +1440,7 @@ accidental or after-the-fact edits. So the switch guards the
 *signature*, and a keyed digest is available without it.
 
 **Named conflict with the documented Known limits.**
-`docs/AGENT.md:1682` bounds what a hash could attest to: a digest over a
+`docs/AGENT.md:1724` bounds what a hash could attest to: a digest over a
 finding that cannot be tied to its task proves the bytes have not
 changed, not that they came from the action claimed. 2.4 is a
 precondition.
@@ -1486,7 +1488,7 @@ exactly four distributions (`TestTheAgentsFileHasNotGrown`).
 
 ```openui-lang
 root = Stack([steps, note])
-steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1682. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and the beacon holds a stdlib copy, so a field moves on both sides or promise 3 breaks.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
+steps = Steps([{title: "Dry-run preview (4.1)", markdown: "4 days. DONE 2026-12-14. Depended on nothing; mechanism entirely this repository's own.", status: "done"}, {title: "Five attribution columns (2.4)", markdown: "9 days. Closes docs/AGENT.md:1724. Precondition for 2.1 and a soft one for 3.2 and 4.6. Five columns at three edits each; ends by deleting or rewriting five artefacts, one of which no doc edit can satisfy.", status: "todo"}, {title: "MITRE technique on RISK_TABLE (2.1)", markdown: "4 days. Needs 2.4. The namedtuple is read from 23 test sites and the beacon holds a stdlib copy, so a field moves on both sides or promise 3 breaks.", status: "todo"}, {title: "Refusal codes (3.1)", markdown: "5 days. DONE 2026-12-14. Twelve codes on the refusal the model already reads; two of them provably unreachable and pinned as such.", status: "done"}, {title: "Account-lockout counter (3.2)", markdown: "7 days. Soft dependency on 2.4 for \"which task locked this account\".", status: "todo"}], "column")
 note = Callout("4.1 and 3.1 are built. 2.4 is next and is the precondition for the remaining two.", "info", "Where this stands")
 ```
 
@@ -1518,7 +1520,7 @@ may carry a fifth pinned dependency — and that is the operator's.
 | **2.4** | One per column asserting the value is written **at the moment the row is** (`software/tests/test_agent_goals.py:193`). One per column asserting its tuple is in `db._ADDED_COLUMNS` (`software/tests/test_agent_views.py:236`). `software/tests/test_agent_graph.py:313` `test_nothing_is_placed_by_timestamp` stays green with the new edges. Five artefacts deleted or rewritten, per 2.4. |
 | **2.1** | Every `RISK_TABLE` row either names a technique or says in its `reason` why it has none. Every id matches `T[0-9]{4}(\.[0-9]{3})?`. The beacon's stdlib copy and the server's table agree (`software/tests/test_way_out_gate.py`). The report names the technique for a finding that has one and omits the field for one that does not (`software/tests/test_agent_report.py:110`). |
 | **3.1** | Every refusal site produces exactly one code; every code is reachable from some site, both directions (`software/tests/test_agent_tools.py:279`). A hard-tier refusal's code survives into the approval row (`software/tests/test_agent_gate.py:1047`). A previewed refusal and a live refusal carry the same code — the property 4.1 already holds for the reason. |
-| **3.2** | A counter that does not count what must not be counted — one assertion per excluded pattern, in the shape of `software/agent/gate.py:138-143`. The refusal happens **before** the gate (`software/tests/test_agent_router.py:244` `TestCheckOrder`). The counter is per-run and a second run does not inherit it. |
+| **3.2** | A counter that does not count what must not be counted — one assertion per excluded pattern, in the shape of `software/agent/gate.py:138-143`. The refusal happens **before** the gate (`software/tests/test_agent_router.py:285` `TestCheckOrder`). The counter is per-run and a second run does not inherit it. |
 | **the four switches** | With the switch **off**, the promise holds: shipped configuration leaves it off, the image declares a non-root `USER`, and the agent's file names exactly four distributions. |
 
 ---
@@ -1567,8 +1569,9 @@ Smaller corrections, all applied: `ares/core/logger.py:31-32` imports
 `structlog`, so 1.1's "both first-party imports are stdlib" was wrong;
 the darwin trace's line numbers were off by one throughout; the
 `software/agent/gate.py` and `router.py` numbers were stale from before
-4.1 landed; `docs/AGENT.md:1003` does **not** state the
-evidence-hashing boundary, which turns out to be undocumented; and
+4.1 landed; the evidence-hashing boundary is **not** stated in
+`docs/AGENT.md` at all — a draft cited a line for it and the line says
+nothing of the kind, so the gap is undocumented as well as unclosed; and
 `LockoutCircuitBreaker` trips on three channels, not one — a typed
 `isinstance` branch, the substring match, and the structured result
 fields `locked_accounts` / `lockout_detected`
@@ -1609,6 +1612,6 @@ fields `locked_accounts` / `lockout_detected`
 - [`../plans/2026-12-14-dry-run-preview.md`](../plans/2026-12-14-dry-run-preview.md)
   — the plan 4.1 was built from
 - [`docs/AGENT.md`](../../AGENT.md) — the agent layer's guide, and the
-  Known limits at `:1565`
+  Known limits at `:1640`
 - [`2026-12-09-the-goals-reach-the-agent-design.md`](2026-12-09-the-goals-reach-the-agent-design.md)
   — `tasks.goal_id`, the precedent 2.4 follows
