@@ -530,9 +530,13 @@ runs it **asserts the failure**
 (`tests/unit/test_module_descriptor_readiness.py:14373-14378`).
 
 **Unverifiable.** All of Area 3 is static. `ares/modules/descriptors.py:22`
-imports `pydantic`, which is not installed here, so the integrity assert
-could not be observed firing nor the `OUTPUTS → ArtifactNormalizer` path
-watched end to end. (ARES's `requires-python = ">=3.11,<3.13"` at
+imports `pydantic`, which is not installed here, so the 62
+`ModuleDescriptor` constructors could not be watched surviving their own
+`__post_init__` — which calls `issubclass(..., BaseModel)` at `:476` —
+nor the `OUTPUTS → ArtifactNormalizer` path followed end to end. The
+integrity assert itself is **not** in this bucket: it is two `len()`
+checks at `:8787-8790`, both against 62, and both are settleable by
+counting, which a review did (see the open items). (ARES's `requires-python = ">=3.11,<3.13"` at
 `pyproject.toml:11` against this machine's 3.9.6 is context, not the
 obstacle: the file parses under 3.9.) Settleable by installing into a
 throwaway environment; not settled because the boundary was to install
