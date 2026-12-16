@@ -892,6 +892,34 @@ class TestTheSixRulesAndWhatTheyRewrite(unittest.TestCase):
             "a lease this sequence obtained and then refused is not "
             "recorded, so nothing releases it")
 
+    def test_a_second_climb_records_its_gateway_once(self):
+        """The restore runs this again at every boot.
+
+        `stop()` walks `_routes_taken` and deletes one default route per
+        entry, then reads the table to decide whether what is left is
+        residue -- so a duplicate makes the ledger able to claim two
+        routes where one existed. Found by a mutation sweep generated
+        from the file's own syntax tree: flipping `not in` to `in`
+        survived 204 tests, at this site and at the reconciler's.
+        """
+        nac, _ran, answer = self._configured()
+        self.assertTrue(answer)
+        self.assertEqual(nac._routes_taken, ["10.20.0.1"])
+
+        from software import nac_bypass as nac_mod
+
+        with patch.object(nac_mod, "_lease_fields",
+                          lambda _p: ("10.20.9.10", 16, "10.20.0.1")), \
+                patch.object(nac_mod, "_displaced_routes", lambda _b: []), \
+                patch.object(nac_mod, "_run_quiet", lambda *a, **k: True), \
+                patch.object(nac_mod, "_run", lambda *a, **k: _completed()):
+            self.assertTrue(nac.configure_network())
+        self.assertEqual(
+            nac._routes_taken.count("10.20.0.1"), 1,
+            "a second climb recorded the same gateway again, so the "
+            "teardown deletes it twice and may call it residue: %r"
+            % (nac._routes_taken,))
+
     def test_a_lease_with_no_router_is_not_configured(self):
         # Restored: the mutation survived. Without the guard the
         # sequence runs `ip route replace default via  dev br0` -- no
@@ -4389,6 +4417,33 @@ class TestTheReconciler(unittest.TestCase):
         self.assertTrue([s for s in did if "renewed from" in s],
                         "%r" % (did,))
         self.assertIn("squatting", " ".join(logs.output))
+
+    def test_a_renewed_router_is_recorded_once(self):
+        """`stop()` walks `_routes_taken` and deletes one default per entry.
+
+        A duplicate makes the teardown ask the kernel twice for a route
+        that is already gone, and then read the table to decide whether
+        it is residue -- so the ledger can claim two routes where one
+        existed. Found by a mutation sweep generated from the file's own
+        syntax tree rather than from a hypothesis: flipping `not in` to
+        `in` survived 203 tests.
+        """
+        nac, _ran, _state = self._active(
+            lease=("10.20.9.77", 16, "10.20.7.1"))
+        nac.reconcile()
+        self.assertEqual(nac._route_taken, "10.20.7.1")
+        self.assertEqual(
+            nac._routes_taken, ["10.20.0.1", "10.20.7.1"],
+            "the renewed router is not in the ledger exactly once: %r"
+            % (nac._routes_taken,))
+
+        # A second pass naming the same router again must not add it.
+        nac.reconcile()
+        self.assertEqual(
+            nac._routes_taken.count("10.20.7.1"), 1,
+            "a router this rung already recorded was recorded again, so "
+            "the teardown deletes it twice and may call it residue: %r"
+            % (nac._routes_taken,))
 
     def test_a_renewal_onto_the_hosts_own_address_is_refused(self):
         # The same refusal `configure_network` makes: a relay that read
