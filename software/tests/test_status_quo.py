@@ -315,16 +315,37 @@ class TestTheSuiteCannotSilentlyShrink(unittest.TestCase):
     """
 
     def test_no_test_class_is_defined_after_the_main_guard(self):
-        import re
+        """Parsed, not scanned, and that is a measured correction.
+
+        The first form searched the file's **text** for `^if __name__ ==
+        "__main__":` and then for a `^class` below it. A test module
+        that carries a small Python file as a string fixture -- which
+        `test_mutation_sweep.py` does, because the tool it drives has to
+        be shown a module guard to prove it skips one -- has that line
+        inside a string literal, and every class after the literal read
+        as an offender. The suite went red over a file whose classes
+        are all above its own guard.
+
+        The syntax tree cannot be fooled that way: a string is a
+        constant, and `ast` reports the guard only where it really is.
+        """
+        import ast
+
         offenders = {}
         for path in sorted(Path(__file__).parent.glob("test_*.py")):
-            text = path.read_text()
-            match = re.search(r'^if __name__ == ["\']__main__["\']:',
-                              text, re.M)
-            if not match:
+            tree = ast.parse(path.read_text())
+            guard = None
+            for node in tree.body:
+                if (isinstance(node, ast.If)
+                        and isinstance(node.test, ast.Compare)
+                        and isinstance(node.test.left, ast.Name)
+                        and node.test.left.id == "__name__"):
+                    guard = node.lineno
+            if guard is None:
                 continue
-            below = text[match.end():]
-            classes = re.findall(r"^class\s+(\w+)", below, re.M)
+            classes = [node.name for node in tree.body
+                       if isinstance(node, ast.ClassDef)
+                       and node.lineno > guard]
             if classes:
                 offenders[path.name] = classes
         self.assertEqual(offenders, {},
